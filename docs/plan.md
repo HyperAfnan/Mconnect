@@ -68,81 +68,75 @@ deck/
 
 The `protocol/v1.md` document should define message types, authentication, errors, command IDs, and version compatibility before either client implements the protocol.
 
-## 4. Implementation milestones
+## 4. Implementation phases (v1 Roadmap)
 
-## 01
+### Phase 1: Daemon Foundation & Local Identity
+*Desktop core skeleton & configuration baseline*
 
-Desktop daemon skeleton
+- Initialize Rust project with Tokio runtime in `linux/deckd`.
+- Implement TOML configuration loader reading from `~/.config/deck/config.toml` (with sensible defaults).
+- Generate and persist a unique, stable Linux device UUID (`identity.rs`).
+- Implement structured logging via `tracing` and `tracing-subscriber`.
+- Handle clean signal termination (`SIGINT` / `SIGTERM`) with safe resource deallocation.
+- Verify idle resource consumption (< 20MB RSS) running unprivileged.
 
-Foundation · First milestone
+**Done when:** The daemon starts from the terminal, loads/creates its configuration and device ID, logs structured events, and shuts down cleanly without root access.
 
-- Create the Rust binary with Tokio.
-- Load configuration from `~/.config/deck/config.toml`.
-- Generate and persist a unique Linux device ID.
-- Add structured logs and graceful shutdown.
-- Run it manually from the terminal.
+---
 
-Done when: the daemon starts, reports its identity, and exits cleanly without root access.
+### Phase 2: Network Discovery & QR Pairing Handshake
+*Zero-config discovery and one-time cryptographically backed pairing*
 
-## 02
+- Advertise `_deck._tcp.local.` via `mdns-sd` on Linux with hostname, port, and device ID TXT records.
+- Implement Android discovery using native `NsdManager` and build a discovery screen listing nearby machines.
+- Create CLI pairing command on Linux (`deckd pair`) generating a terminal QR code with endpoint, daemon ID, and short-lived one-time pairing token.
+- Implement Android camera QR scanner and pairing submission.
+- Prompt for explicit approval on the Linux desktop; store pinned certificate/public key in Android Keystore and trusted device credentials in `~/.config/deck/trusted_devices.toml`.
 
-Discovery and pairing
+**Done when:** The Android app automatically discovers the Arch laptop on the Wi-Fi network and completes a one-time secure pairing without manual IP entry.
 
-- Advertise `_deck._tcp.local.` from Linux.
-- Discover the service using Android NSD.
-- Display available machines in the app.
-- Implement one-time QR pairing with expiry and explicit approval.
-- Store trusted device credentials securely.
+---
 
-Done when: your phone finds your laptop without manually entering its IP address and can pair once.
+### Phase 3: Secure Transport & Resilient Reconnection
+*Authenticated persistent channel and robust connection lifecycle*
 
-## 03
+- Implement TLS + WebSocket server (`tokio-tungstenite` + `rustls`) on Linux.
+- Implement Android WebSocket client over TLS with pinned certificate validation.
+- Implement initial wire protocol handshake (`hello` / `welcome` / `auth_error`) with protocol version negotiation.
+- Add periodic `ping` / `pong` heartbeats to detect stale or dropped TCP sockets.
+- Implement client connection lifecycle state machine: Exponential backoff reconnection (1s, 2s, 4s, 8s, up to 30s max).
+- Handle Wi-Fi dropouts, IP address changes, and daemon restarts seamlessly.
 
-Secure persistent connection
+**Done when:** Toggling Wi-Fi off and on reconnects the phone automatically within seconds without requiring another QR scan.
 
-- Implement authenticated TLS and WebSocket transport.
-- Add protocol version negotiation.
-- Add ping/pong heartbeats and bounded reconnect backoff.
-- Handle stale IP addresses and daemon restarts.
-- Prevent duplicate connections and duplicate command execution.
+---
 
-Done when: disabling and re-enabling Wi-Fi reconnects the phone without another pairing scan.
+### Phase 4: Android Control Deck UI & Action Pipeline
+*Interactive dashboard, state management, and command feedback*
 
-## 04
+- Build Jetpack Compose dashboard featuring a responsive action tile grid.
+- Implement live connection status banner (Searching, Connecting, Connected to Host, Reconnecting).
+- Implement idempotent command dispatching with client-generated UUIDs (`command_id`).
+- Add command acknowledgement handling (`result`), tactile haptic feedback, and visual error states.
+- Support local layout persistence (save tile positions and action assignments).
 
-Desktop service installation
+**Done when:** Tapping a test tile on the Android screen dispatches an authenticated command and displays immediate visual & tactile acknowledgement.
 
-- Install `deckd` to a stable path under `~/.local/bin/` or `~/.local/share/deck/`.
-- Install a systemd user unit.
-- Add commands for starting, stopping, and inspecting logs.
-- Ensure configuration and credentials have appropriate permissions.
-- Test automatic startup and crash recovery.
+---
 
-Done when: the daemon survives app closure, restarts after a crash, and starts with the desktop session.
+### Phase 5: Native Linux Integrations, Metrics & Service Packaging
+*Real desktop control, live telemetry, and systemd automation*
 
-## 05
+- **PipeWire Integration:** Control sink volume and toggle mute.
+- **Application & Shortcut Launcher:** Launch configured allowlisted applications and trigger desktop shortcuts (strict allowlist, no arbitrary shell execution).
+- **Live Telemetry:** Event-driven RAM metrics streaming to phone with high-memory warnings.
+- **Desktop Service Installation:**
+  - Create systemd user service (`deckd.service`).
+  - Create native installer script (`packaging/install.sh`) to place binary in `~/.local/bin/`.
+  - Validate auto-start on desktop login and crash recovery.
 
-Initial Android control deck
+**Done when:** The deck replaces routine volume/app keyboard actions, streams real-time RAM metrics, and runs smoothly as a background systemd user service.
 
-- Build the Compose dashboard.
-- Display connection state and Linux machine name.
-- Add configurable action tiles.
-- Implement command acknowledgements and error feedback.
-- Persist the button layout locally.
-
-Done when: tapping a test tile on the phone triggers a visible, confirmed action on Linux.
-
-## 06
-
-Useful Linux actions
-
-- Set volume and mute through PipeWire.
-- Launch applications.
-- Trigger configured shortcuts.
-- Send live memory metrics to the phone.
-- Show high-memory alerts and allow selected processes to be terminated safely.
-
-Done when: the deck replaces several routine keyboard or mouse interactions.
 
 ## 5. Desktop setup experience
 
@@ -239,14 +233,12 @@ Before adding more features, verify these cases:
 
 I'd split the first implementation into four deliverables:
 
-A. Rust daemon + mDNS discovery + a manually testable connection endpoint.
+The implementation proceeds sequentially across the 5 defined phases:
 
-B. Android discovery screen + QR pairing + authenticated connection.
+1. **Phase 1: Daemon Foundation & Local Identity** — Rust skeleton, TOML config, unique persistent ID, signal handling.
+2. **Phase 2: Network Discovery & QR Pairing Handshake** — mDNS daemon broadcasting, Android NSD scanner, short-lived QR pairing.
+3. **Phase 3: Secure Transport & Resilient Reconnection** — TLS + WebSocket transport, heartbeat keepalive, exponential reconnect backoff.
+4. **Phase 4: Android Control Deck UI & Action Pipeline** — Compose button grid, status banners, command dispatching & acknowledgement.
+5. **Phase 5: Native Linux Integrations, Metrics & Service Packaging** — PipeWire volume/mute, app launching, live RAM telemetry, systemd user service.
 
-C. systemd installation + reconnect logic + security and resource tests.
-
-D. Customizable Compose button grid + first real Linux actions.
-
-My recommendation is to complete A through C before building the full dashboard. Once reconnection, authentication, and background service behavior are reliable, adding controls becomes much easier.
-
-The first concrete task is to create the repository and implement a tiny Rust daemon that advertises itself over mDNS, alongside an Android screen that lists discovered machines. No action execution yet. That gives you the first end-to-end proof that your old phone can reliably find your Arch laptop.
+Completing Phases 1 through 3 establishes an unbreakable network and security foundation before layering the UI and OS-level actions.

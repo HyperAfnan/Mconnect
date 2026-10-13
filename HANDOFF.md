@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Draft 01 Integration)
+2026-10-14 (v1 5-Phase Roadmap Structuring)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -11,7 +11,7 @@
 
 ## 🟢 Current State
 - Repository initialized with Git.
-- Master plan saved at [`docs/plan.md`](docs/plan.md).
+- Master plan restructured into **5 distinct phases** in [`docs/plan.md`](docs/plan.md).
 - Discovery & Connection specification document created at [`docs/discovery-and-connection.md`](docs/discovery-and-connection.md).
 - Initial protocol specification created at [`protocol/v1.md`](protocol/v1.md).
 - Guidelines established in [`AGENTS.md`](AGENTS.md).
@@ -19,22 +19,30 @@
 
 ---
 
-## 📝 Recent Changes
-- Added [`docs/discovery-and-connection.md`](docs/discovery-and-connection.md) documenting Draft 01 (architecture, mDNS, pairing flow, reconnection backoff, and state machines).
-- Cleaned up raw CSS export from draft and converted into structured Mermaid architecture & state diagrams.
-- Created [`protocol/v1.md`](protocol/v1.md) defining transport, message envelopes (`hello`, `welcome`, `ping`, `pair_request`, `command`, `result`, `event`).
-- Committed changes to Git.
+## 🗺️ v1 5-Phase Roadmap Summary
+1. **Phase 1: Daemon Foundation & Local Identity**
+   - Rust Tokio daemon (`linux/deckd`), TOML config (`~/.config/deck/config.toml`), persistent device UUID (`identity.rs`), structured logging, clean signal shutdown, RSS baseline.
+2. **Phase 2: Network Discovery & QR Pairing Handshake**
+   - mDNS advertiser (`mdns-sd`), Android NSD discovery UI, CLI QR generator (`deckd pair`), camera QR scan, desktop approval, key storage in Android Keystore & `trusted_devices.toml`.
+3. **Phase 3: Secure Transport & Resilient Reconnection**
+   - Authenticated TLS + WebSocket channel (`protocol/v1.md`), version negotiation, `ping`/`pong` keepalive, exponential reconnect backoff (1s -> 30s max), Wi-Fi drop resilience.
+4. **Phase 4: Android Control Deck UI & Action Pipeline**
+   - Jetpack Compose tile grid, connection status banner, idempotent command dispatch (`command_id`), haptic feedback, result acks, local layout persistence.
+5. **Phase 5: Native Linux Integrations, Metrics & Service Packaging**
+   - PipeWire volume & mute control, allowlisted app launcher, live RAM telemetry & alerts, systemd user unit (`deckd.service`), native install script (`packaging/install.sh`).
 
 ---
 
-## 🚀 Immediate Next Steps (Milestone 01)
-1. **Initialize Rust Daemon (`linux/deckd`):**
-   - Initialize Cargo project with Tokio, `tracing`, `serde`, and `serde_json`.
-   - Setup `config.rs` for `~/.config/deck/config.toml`.
-   - Setup `identity.rs` for persistent device UUID generation and loading.
-   - Setup signal handler for graceful shutdown.
-2. **Implement mDNS Discovery (`linux/deckd/src/discovery.rs`):**
-   - Integrate `mdns-sd` to advertise `_deck._tcp.local.`.
-3. **Android Client Foundation (`android/`):**
-   - Initialize Android project structure.
-   - Implement `NsdManager` service discovery listener.
+## 📝 Recent Changes
+- Restructured `docs/plan.md` to clearly organize the roadmap into 5 sequential phases with explicit "Done when" criteria.
+- Updated `HANDOFF.md` to maintain alignment across agent sessions.
+
+---
+
+## 🚀 Immediate Next Steps (Starting Phase 1)
+1. **Scaffold Linux Daemon (`linux/deckd`):**
+   - Run `cargo init linux/deckd`.
+   - Add dependencies in `linux/deckd/Cargo.toml`: `tokio`, `serde`, `toml`, `uuid`, `tracing`, `tracing-subscriber`.
+   - Implement `config.rs` to load and create default `~/.config/deck/config.toml`.
+   - Implement `identity.rs` to persist/read machine device UUID in `~/.config/deck/identity.json`.
+   - Setup `main.rs` with Tokio runtime, tracing logger, and `tokio::signal::ctrl_c()` graceful shutdown.
