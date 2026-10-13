@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Initial setup)
+2026-10-14 (Draft 01 Integration)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -11,30 +11,30 @@
 
 ## 🟢 Current State
 - Repository initialized with Git.
-- Master implementation plan saved at [`docs/plan.md`](docs/plan.md).
-- [`README.md`](README.md) and [`AGENTS.md`](AGENTS.md) created.
-- Project structure defined according to specification.
+- Master plan saved at [`docs/plan.md`](docs/plan.md).
+- Discovery & Connection specification document created at [`docs/discovery-and-connection.md`](docs/discovery-and-connection.md).
+- Initial protocol specification created at [`protocol/v1.md`](protocol/v1.md).
+- Guidelines established in [`AGENTS.md`](AGENTS.md).
+- [`README.md`](README.md) updated with complete references.
 
 ---
 
 ## 📝 Recent Changes
-- Initialized empty Git repository (`git init`).
-- Added [`docs/plan.md`](docs/plan.md) with complete 6-milestone implementation plan.
-- Added [`README.md`](README.md) introducing `desx`, architecture, and roadmap.
-- Added [`AGENTS.md`](AGENTS.md) specifying agent obligations, especially maintaining this `HANDOFF.md` file.
-- Created initial [`HANDOFF.md`](HANDOFF.md).
+- Added [`docs/discovery-and-connection.md`](docs/discovery-and-connection.md) documenting Draft 01 (architecture, mDNS, pairing flow, reconnection backoff, and state machines).
+- Cleaned up raw CSS export from draft and converted into structured Mermaid architecture & state diagrams.
+- Created [`protocol/v1.md`](protocol/v1.md) defining transport, message envelopes (`hello`, `welcome`, `ping`, `pair_request`, `command`, `result`, `event`).
+- Committed changes to Git.
 
 ---
 
 ## 🚀 Immediate Next Steps (Milestone 01)
-1. **Initialize Directory Structure:**
-   - `protocol/v1.md` (define initial message envelopes, hello, ping/pong, pairing handshake).
-   - `linux/deckd/` (initialize Rust cargo package).
-   - `android/` (initialize Android project scaffold).
-2. **Implement Milestone 01 (Rust Daemon Skeleton):**
-   - Setup `deckd` with Tokio and structured logging (`tracing`).
-   - Implement config loading from `~/.config/deck/config.toml`.
-   - Generate and persist unique Linux device ID (`identity.rs`).
-   - Implement graceful shutdown on `SIGINT`/`SIGTERM`.
-3. **Begin Milestone 02:**
-   - mDNS service advertisement (`_deck._tcp.local.`).
+1. **Initialize Rust Daemon (`linux/deckd`):**
+   - Initialize Cargo project with Tokio, `tracing`, `serde`, and `serde_json`.
+   - Setup `config.rs` for `~/.config/deck/config.toml`.
+   - Setup `identity.rs` for persistent device UUID generation and loading.
+   - Setup signal handler for graceful shutdown.
+2. **Implement mDNS Discovery (`linux/deckd/src/discovery.rs`):**
+   - Integrate `mdns-sd` to advertise `_deck._tcp.local.`.
+3. **Android Client Foundation (`android/`):**
+   - Initialize Android project structure.
+   - Implement `NsdManager` service discovery listener.
