@@ -16,6 +16,8 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6.0"
 thiserror = "2.0"
 hostname = "0.4"
+mdns-sd = "0.13"
+qrcode = { version = "0.14", default-features = false }
 
 [profile.release]
 opt-level = 3

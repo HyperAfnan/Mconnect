@@ -1,12 +1,16 @@
 mod config;
+mod discovery;
 mod identity;
+mod pairing;
 
 use clap::{Parser, Subcommand};
 use config::Config;
+use discovery::DiscoveryAdvertiser;
 use identity::DeviceIdentity;
+use pairing::{PairingSession, TrustedDevices};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[derive(Parser, Debug)]
@@ -36,6 +40,21 @@ enum Commands {
     },
     /// Verify configuration syntax and identity validity
     Check,
+    /// Generate a one-time QR code in the terminal to pair with the Android app
+    Pair {
+        /// Override the IP/host endpoint included in the QR code (default: auto-detected or 0.0.0.0)
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Token validity duration in seconds (default: 60)
+        #[arg(long, default_value = "60")]
+        timeout: u64,
+    },
+    /// List or manage trusted paired devices
+    Devices {
+        /// Revoke a device by its device ID
+        #[arg(long)]
+        revoke: Option<String>,
+    },
 }
 
 fn init_logging(default_level: &str) {
@@ -89,6 +108,7 @@ async fn main() -> ExitCode {
     if let Some(cmd) = cli.command {
         match cmd {
             Commands::Status { json } => {
+                let (trusted, _) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
                 if json {
                     let out = serde_json::json!({
                         "daemon_id": ident.daemon_id,
@@ -99,19 +119,21 @@ async fn main() -> ExitCode {
                         "bind_address": cfg.server.bind_address,
                         "port": cfg.server.port,
                         "require_approval": cfg.security.require_approval,
+                        "paired_devices_count": trusted.devices.len(),
                     });
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
                 } else {
                     println!("=========================================");
                     println!(" desx Linux Daemon (deckd) Status");
                     println!("=========================================");
-                    println!("Daemon ID:      {}", ident.daemon_id);
-                    println!("Device Name:    {}", cfg.device.resolved_name());
-                    println!("System Host:    {}", ident.hostname);
+                    println!("Daemon ID:       {}", ident.daemon_id);
+                    println!("Device Name:     {}", cfg.device.resolved_name());
+                    println!("System Host:     {}", ident.hostname);
                     println!("Listen Endpoint: {}:{}", cfg.server.bind_address, cfg.server.port);
-                    println!("Config Path:    {}", config_path.display());
-                    println!("Identity Path:  {}", identity_path.display());
-                    println!("Approval Req'd: {}", cfg.security.require_approval);
+                    println!("Paired Devices:  {}", trusted.devices.len());
+                    println!("Config Path:     {}", config_path.display());
+                    println!("Identity Path:   {}", identity_path.display());
+                    println!("Approval Req'd:  {}", cfg.security.require_approval);
                     println!("=========================================");
                 }
                 return ExitCode::SUCCESS;
@@ -121,16 +143,99 @@ async fn main() -> ExitCode {
                 println!("Device identity check passed: {}", ident.daemon_id);
                 return ExitCode::SUCCESS;
             }
+            Commands::Pair { endpoint, timeout } => {
+                let resolved_endpoint = endpoint.unwrap_or_else(|| {
+                    let host = if cfg.server.bind_address == "0.0.0.0" {
+                        // Attempt to find a non-loopback IP or use hostname
+                        "127.0.0.1".to_string()
+                    } else {
+                        cfg.server.bind_address.clone()
+                    };
+                    format!("{}:{}", host, cfg.server.port)
+                });
+
+                let session = PairingSession::new(
+                    resolved_endpoint.clone(),
+                    ident.daemon_id,
+                    cfg.device.resolved_name(),
+                    timeout,
+                );
+
+                match session.render_terminal_qr() {
+                    Ok(qr_art) => {
+                        println!("\n=== desx One-Time Pairing Code ===");
+                        println!("Scan this QR code using the desx Android App:\n");
+                        println!("{qr_art}");
+                        println!("\nDaemon ID:      {}", ident.daemon_id);
+                        println!("Device Name:    {}", cfg.device.resolved_name());
+                        println!("Endpoint:       {resolved_endpoint}");
+                        println!("Pairing Token:  {}", session.payload.pairing_token);
+                        println!("Valid For:      {} seconds", timeout);
+                        println!("==================================\n");
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to generate pairing QR code: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            Commands::Devices { revoke } => {
+                let (mut trusted, trusted_path) = match TrustedDevices::load_or_create(&config_dir) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        eprintln!("Failed to load trusted devices: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+
+                if let Some(dev_id) = revoke {
+                    if trusted.revoke(&dev_id) {
+                        if let Err(e) = trusted.save(&trusted_path) {
+                            eprintln!("Failed to save revoked devices list: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                        println!("Successfully revoked device: {dev_id}");
+                    } else {
+                        println!("Device ID '{dev_id}' not found in trusted devices.");
+                    }
+                    return ExitCode::SUCCESS;
+                }
+
+                println!("=========================================");
+                println!(" desx Trusted Paired Devices (Total: {})", trusted.devices.len());
+                println!("=========================================");
+                if trusted.devices.is_empty() {
+                    println!("No devices paired yet. Run 'deckd pair' to pair a phone.");
+                } else {
+                    for (i, dev) in trusted.devices.iter().enumerate() {
+                        println!("{}. Name: {} | ID: {} | Paired: {}s ago",
+                            i + 1,
+                            dev.device_name,
+                            dev.device_id,
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs()
+                                .saturating_sub(dev.paired_at_unix_secs)
+                        );
+                    }
+                }
+                println!("=========================================");
+                return ExitCode::SUCCESS;
+            }
         }
     }
 
     // Initialize structured logging with config level
     init_logging(&cfg.logging.level);
 
+    let friendly_name = cfg.device.resolved_name();
+
     info!(
         version = env!("CARGO_PKG_VERSION"),
         daemon_id = %ident.daemon_id,
-        friendly_name = %cfg.device.resolved_name(),
+        friendly_name = %friendly_name,
         bind = format!("{}:{}", cfg.server.bind_address, cfg.server.port),
         "Starting desx daemon (deckd)"
     );
@@ -138,7 +243,23 @@ async fn main() -> ExitCode {
     info!(config = %config_path.display(), "Configuration active");
     info!(identity = %identity_path.display(), "Device identity loaded");
 
-    // Phase 1: Wait for termination signals (SIGINT / SIGTERM)
+    // Phase 2: Start mDNS discovery advertisement
+    let mdns_advertiser = match DiscoveryAdvertiser::start(
+        &friendly_name,
+        cfg.server.port,
+        &ident.daemon_id,
+    ) {
+        Ok(adv) => {
+            info!("mDNS discovery active for '_deck._tcp.local.'");
+            Some(adv)
+        }
+        Err(e) => {
+            warn!(error = %e, "Could not initialize mDNS advertiser. Discovery will be unavailable");
+            None
+        }
+    };
+
+    // Wait for termination signals (SIGINT / SIGTERM)
     tokio::select! {
         sig = tokio::signal::ctrl_c() => {
             match sig {
@@ -149,6 +270,11 @@ async fn main() -> ExitCode {
         _ = wait_for_sigterm() => {
             info!("Received SIGTERM, initiating graceful shutdown...");
         }
+    }
+
+    // Phase 2: Explicitly stop mDNS advertisement
+    if let Some(adv) = mdns_advertiser {
+        adv.stop();
     }
 
     info!("Cleaning up resources and terminating deckd cleanly.");
