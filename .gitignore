@@ -1,0 +1,18 @@
+# Rust build artifacts
+target/
+**/target/
+
+# Android / Gradle artifacts
+.gradle/
+build/
+**/build/
+*.apk
+*.aab
+local.properties
+.idea/
+*.iml
+
+# OS and temporary files
+.DS_Store
+*.swp
+*~
