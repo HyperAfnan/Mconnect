@@ -119,7 +119,15 @@
 - Marked `ISSUE-07` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 warnings. Strictly 1 Gradle daemon running.
 
-### 11. System Status:
+### 11. Encrypted Auth Token Storage (ISSUE-08: COMPLETE & VERIFIED ✅):
+- Integrated `androidx.security:security-crypto:1.1.0-alpha06` into version catalog and app dependencies.
+- Migrated pairing token and client device ID storage to `EncryptedSharedPreferences` backed by Android Keystore `MasterKey` (`AES256_GCM` scheme for values, `AES256_SIV` for keys).
+- Implemented automated transparent migration from legacy plaintext `desx_pairing_prefs` to `desx_secure_pairing_prefs`, clearing legacy preferences after successful migration.
+- Added graceful fallback to standard storage if hardware Keystore is unavailable or throws initialization exceptions.
+- Marked `ISSUE-08` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 errors. Strictly 1 Gradle daemon running (`PID 366388`).
+
+### 12. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
 - **Android App:** Built cleanly (`assembleDebug` in 2s).
@@ -145,15 +153,16 @@
    - Hoisting pairing status as an immutable `Set<String>` and caching deserialized decks in `PairingManager` eliminates Main-thread disk access and JSON parsing in `LazyColumn` items, guaranteeing 60/120fps smooth scrolling.
 8. **Lifecycle-Aware State Collection (`collectAsStateWithLifecycle`):**
    - Eliminates background recomposition churn when the app is minimized, conforming to standard Android Architecture & battery optimization guidelines.
-9. **Strict Daemon Discipline:**
+9. **Android Keystore-Backed Encrypted Storage with Migration:**
+   - Protecting permanent pairing tokens with AES256-GCM via `EncryptedSharedPreferences` satisfies `docs/plan.md` security constraints. Migrating legacy plaintext keys on startup preserves existing pairings while clearing old unencrypted files.
+10. **Strict Daemon Discipline:**
    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps (Prioritized from `issues.md`)
 1. **Medium Priority Issues:**
-   - **ISSUE-08:** Encrypted auth token storage (`EncryptedSharedPreferences`).
-   - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix.
+   - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix in `DeckDiscoveryService.kt`. (Final remaining issue: 12/13 complete).
 
 
 

@@ -143,6 +143,8 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Permanent tokens are saved in unencrypted `SharedPreferences` as raw JSON strings, violating the Android Keystore requirement from `docs/plan.md`.
 - **Remediation:**
   Migrate token storage to `EncryptedSharedPreferences` (Jetpack Security).
+- **Resolution:**
+  Integrated `androidx.security:security-crypto:1.1.0-alpha06`. Initialized `EncryptedSharedPreferences` backed by Android Keystore `MasterKey` with `AES256_GCM` scheme for values and `AES256_SIV` for keys. Included automatic migration of legacy plaintext tokens from `desx_pairing_prefs` to `desx_secure_pairing_prefs` followed by clearing legacy prefs, with graceful fallback if hardware Keystore is unavailable.
 
 ---
 

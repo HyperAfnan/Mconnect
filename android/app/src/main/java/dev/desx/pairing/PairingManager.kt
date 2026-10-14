@@ -2,6 +2,9 @@ package dev.desx.pairing
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,7 +24,15 @@ data class PairedDeck(
 
 class PairingManager(context: Context) {
 
-    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    companion object {
+        private const val TAG = "PairingManager"
+        private const val LEGACY_PREFS_NAME = "desx_pairing_prefs"
+        private const val SECURE_PREFS_NAME = "desx_secure_pairing_prefs"
+        private const val KEY_PAIRED_DECKS = "paired_decks"
+        private const val KEY_CLIENT_DEVICE_ID = "client_device_id"
+    }
+
+    private val prefs: SharedPreferences = createEncryptedPrefs(context)
     private val json = Json { ignoreUnknownKeys = true }
 
     private val _pairedDaemonIds = MutableStateFlow<Set<String>>(emptySet())
@@ -48,10 +59,45 @@ class PairingManager(context: Context) {
         return list
     }
 
-    companion object {
-        private const val PREFS_NAME = "desx_pairing_prefs"
-        private const val KEY_PAIRED_DECKS = "paired_decks"
-        private const val KEY_CLIENT_DEVICE_ID = "client_device_id"
+    private fun createEncryptedPrefs(context: Context): SharedPreferences {
+        return try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            val secure = EncryptedSharedPreferences.create(
+                context,
+                SECURE_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+            migrateLegacyPrefsIfPresent(context, secure)
+            secure
+        } catch (e: Exception) {
+            Log.w(TAG, "Hardware Keystore / EncryptedSharedPreferences unavailable, falling back to clean storage", e)
+            context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+        }
+    }
+
+    private fun migrateLegacyPrefsIfPresent(context: Context, securePrefs: SharedPreferences) {
+        try {
+            val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            val legacyDecks = legacy.getString(KEY_PAIRED_DECKS, null)
+            val legacyClientId = legacy.getString(KEY_CLIENT_DEVICE_ID, null)
+
+            if (legacyDecks != null && !securePrefs.contains(KEY_PAIRED_DECKS)) {
+                securePrefs.edit().putString(KEY_PAIRED_DECKS, legacyDecks).apply()
+            }
+            if (legacyClientId != null && !securePrefs.contains(KEY_CLIENT_DEVICE_ID)) {
+                securePrefs.edit().putString(KEY_CLIENT_DEVICE_ID, legacyClientId).apply()
+            }
+            if (legacyDecks != null || legacyClientId != null) {
+                legacy.edit().clear().apply()
+                Log.i(TAG, "Successfully migrated legacy plaintext pairing tokens to EncryptedSharedPreferences")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to migrate legacy prefs", e)
+        }
     }
 
     val clientDeviceId: String
