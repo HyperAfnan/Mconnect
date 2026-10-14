@@ -80,7 +80,6 @@ fun DeckScreen(
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
-    var showAudioTuning by remember { mutableStateOf(false) }
     var pendingObsScene by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -105,434 +104,25 @@ fun DeckScreen(
                 .padding(16.dp)
         ) {
             if (discordState?.inVc == true) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = DeckSurface),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, if (discordState.isRecording) DeckDanger else DeckBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 16.dp)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(DeckSuccess)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Discord Voice Active",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                if (discordState.isRecording) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = DeckDanger.copy(alpha = 0.2f)
-                                    ) {
-                                        Text(
-                                            text = "REC VC",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = DeckDanger,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                if (discordState.isMicActive) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = DeckSuccess.copy(alpha = 0.2f)
-                                    ) {
-                                        Text(
-                                            text = "MIC ON",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = DeckSuccess,
-                                                fontWeight = FontWeight.Bold
-                                            ),
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        discordState.channelTitle?.let { title ->
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextSecondary,
-                                    fontSize = 12.sp
-                                ),
-                                maxLines = 1
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            // Record VC Button
-                            Button(
-                                onClick = { onToggleDiscordRecord { _, _ -> } },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (discordState.isRecording) DeckDanger else DeckSurfaceVariant,
-                                    contentColor = if (discordState.isRecording) Color.White else DeckDanger
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    Icons.Default.FiberManualRecord,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                 Text(
-                                    text = if (discordState.isRecording) "Stop Rec (${syncedChunksCount * 10}s)" else "Record VC",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-
-                            // Phone Mic Button
-                            Button(
-                                onClick = { onToggleDiscordMic { _, _ -> } },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (discordState.isMicActive) DeckSuccess else DeckSurfaceVariant,
-                                    contentColor = if (discordState.isMicActive) DeckDarkBg else DeckSuccess
-                                ),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    Icons.Default.Mic,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (discordState.isMicActive) "Mute Mic" else "Phone Mic",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-
-                        if (discordState.isMicActive) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Mic Input Level",
-                                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
-                                    )
-                                    Text(
-                                        text = if (micLevel > 0.05f) "Transmitting voice" else "Idle / Silence",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            color = if (micLevel > 0.05f) DeckSuccess else DeckTextSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                LinearProgressIndicator(
-                                    progress = { micLevel },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(3.dp)),
-                                    color = if (micLevel > 0.7f) DeckDanger else DeckSuccess,
-                                    trackColor = DeckSurfaceVariant,
-                                )
-
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    val gainPercent = (micGain * 100).toInt()
-                                    val dbValue = 20 * Math.log10(micGain.toDouble().coerceAtLeast(0.01))
-                                    val dbFormatted = String.format(java.util.Locale.US, "%.1f", dbValue)
-                                    Text(
-                                        text = "Volume Boost",
-                                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
-                                    )
-                                    Text(
-                                        text = "$gainPercent% (${if (dbValue >= 0) "+" else ""}$dbFormatted dB)",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            color = DeckAccent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    )
-                                }
-                                Slider(
-                                    value = micGain,
-                                    onValueChange = onSetMicGain,
-                                    valueRange = 0.5f..3.0f,
-                                    steps = 24,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = DeckAccent,
-                                        activeTrackColor = DeckAccent,
-                                        inactiveTrackColor = DeckSurfaceVariant
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(28.dp)
-                                )
-
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { showAudioTuning = !showAudioTuning }
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            Icons.Default.Tune,
-                                            contentDescription = null,
-                                            tint = DeckAccent,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Audio Tuning & DSP Settings",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                color = DeckAccent,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        )
-                                    }
-                                    Text(
-                                        text = if (showAudioTuning) "▲ Hide" else "▼ Show",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            color = DeckTextSecondary,
-                                            fontSize = 11.sp
-                                        )
-                                    )
-                                }
-
-                                if (showAudioTuning) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = DeckSurfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(10.dp)) {
-                                            // Mic Pickup Radius Mode
-                                            Text(
-                                                text = "Mic Pickup Mode",
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    color = DeckTextSecondary,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            )
-                                            Spacer(modifier = Modifier.height(6.dp))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                val isFarField = micSourceMode == MicSourceMode.CAMCORDER
-                                                FilterChip(
-                                                    selected = isFarField,
-                                                    onClick = { onSetMicSourceMode(MicSourceMode.CAMCORDER) },
-                                                    label = { Text("Desk (Far-Field)", fontSize = 11.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
-                                                        selectedLabelColor = DeckAccent
-                                                    ),
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                FilterChip(
-                                                    selected = !isFarField,
-                                                    onClick = { onSetMicSourceMode(MicSourceMode.MIC) },
-                                                    label = { Text("Handset (Close)", fontSize = 11.sp) },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
-                                                        selectedLabelColor = DeckAccent
-                                                    ),
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            HorizontalDivider(color = DeckDarkBg.copy(alpha = 0.5f))
-                                            Spacer(modifier = Modifier.height(8.dp))
-
-                                            // Hardware Noise Suppression Switch
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Noise Suppression",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = Color.White,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    )
-                                                    Text(
-                                                        text = "Hardware DSP filter for fans & hum",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = DeckTextSecondary,
-                                                            fontSize = 10.sp
-                                                        )
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = isNoiseSuppressionEnabled,
-                                                    onCheckedChange = onSetNoiseSuppression,
-                                                    modifier = Modifier.scale(0.8f)
-                                                )
-                                            }
-
-                                            Spacer(modifier = Modifier.height(6.dp))
-
-                                            // Acoustic Echo Cancellation Switch
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Echo Cancellation (AEC)",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = Color.White,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    )
-                                                    Text(
-                                                        text = "Removes desktop speaker reflections",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = DeckTextSecondary,
-                                                            fontSize = 10.sp
-                                                        )
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = isEchoCancellationEnabled,
-                                                    onCheckedChange = onSetEchoCancellation,
-                                                    modifier = Modifier.scale(0.8f)
-                                                )
-                                            }
-
-                                            Spacer(modifier = Modifier.height(6.dp))
-
-                                            // Software Noise Gate Switch
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = "Spectral Noise Gate",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = Color.White,
-                                                            fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    )
-                                                    Text(
-                                                        text = "Smoothly cuts silence below room floor",
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            color = DeckTextSecondary,
-                                                            fontSize = 10.sp
-                                                        )
-                                                    )
-                                                }
-                                                Switch(
-                                                    checked = isNoiseGateEnabled,
-                                                    onCheckedChange = onSetNoiseGate,
-                                                    modifier = Modifier.scale(0.8f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (discordState.isRecording) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(DeckDanger)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Streaming 10s audio segments to phone • $syncedChunksCount synced",
-                                    style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
-                                )
-                            }
-                        }
-
-                        if (lastSavedRecording != null) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = DeckSuccess.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.3f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.AudioFile,
-                                        contentDescription = null,
-                                        tint = DeckSuccess,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = lastSavedRecording,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            color = DeckSuccess,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 11.sp
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                DiscordVcCard(
+                    discordState = discordState,
+                    syncedChunksCount = syncedChunksCount,
+                    lastSavedRecording = lastSavedRecording,
+                    micLevelProvider = { micLevel },
+                    micGain = micGain,
+                    onSetMicGain = onSetMicGain,
+                    micSourceMode = micSourceMode,
+                    onSetMicSourceMode = onSetMicSourceMode,
+                    isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+                    onSetNoiseSuppression = onSetNoiseSuppression,
+                    isEchoCancellationEnabled = isEchoCancellationEnabled,
+                    onSetEchoCancellation = onSetEchoCancellation,
+                    isNoiseGateEnabled = isNoiseGateEnabled,
+                    onSetNoiseGate = onSetNoiseGate,
+                    onToggleDiscordRecord = onToggleDiscordRecord,
+                    onToggleDiscordMic = onToggleDiscordMic,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
             }
 
             if (obsState?.isRunning == true) {
@@ -1145,6 +735,493 @@ fun DeckTileButton(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         maxLines = 1
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MicLevelMeter(
+    micLevelProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    val level = micLevelProvider()
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Mic Input Level",
+                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+            )
+            Text(
+                text = if (level > 0.05f) "Transmitting voice" else "Idle / Silence",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = if (level > 0.05f) DeckSuccess else DeckTextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        LinearProgressIndicator(
+            progress = { level },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(3.dp)),
+            color = if (level > 0.7f) DeckDanger else DeckSuccess,
+            trackColor = DeckSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+fun AudioTuningSection(
+    micLevelProvider: () -> Float,
+    micGain: Float,
+    onSetMicGain: (Float) -> Unit,
+    micSourceMode: MicSourceMode,
+    onSetMicSourceMode: (MicSourceMode) -> Unit,
+    isNoiseSuppressionEnabled: Boolean,
+    onSetNoiseSuppression: (Boolean) -> Unit,
+    isEchoCancellationEnabled: Boolean,
+    onSetEchoCancellation: (Boolean) -> Unit,
+    isNoiseGateEnabled: Boolean,
+    onSetNoiseGate: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showAudioTuning by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        MicLevelMeter(micLevelProvider = micLevelProvider)
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val gainPercent = (micGain * 100).toInt()
+            val dbValue = 20 * Math.log10(micGain.toDouble().coerceAtLeast(0.01))
+            val dbFormatted = String.format(java.util.Locale.US, "%.1f", dbValue)
+            Text(
+                text = "Volume Boost",
+                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+            )
+            Text(
+                text = "$gainPercent% (${if (dbValue >= 0) "+" else ""}$dbFormatted dB)",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = DeckAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+        }
+        Slider(
+            value = micGain,
+            onValueChange = onSetMicGain,
+            valueRange = 0.5f..3.0f,
+            steps = 24,
+            colors = SliderDefaults.colors(
+                thumbColor = DeckAccent,
+                activeTrackColor = DeckAccent,
+                inactiveTrackColor = DeckSurfaceVariant
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+        )
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .clickable { showAudioTuning = !showAudioTuning }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = null,
+                    tint = DeckAccent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Audio Tuning & DSP Settings",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = DeckAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+            }
+            Text(
+                text = if (showAudioTuning) "▲ Hide" else "▼ Show",
+                style = MaterialTheme.typography.bodySmall.copy(
+                    color = DeckTextSecondary,
+                    fontSize = 11.sp
+                )
+            )
+        }
+
+        if (showAudioTuning) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = DeckSurfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text(
+                        text = "Mic Pickup Mode",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = DeckTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isFarField = micSourceMode == MicSourceMode.CAMCORDER
+                        FilterChip(
+                            selected = isFarField,
+                            onClick = { onSetMicSourceMode(MicSourceMode.CAMCORDER) },
+                            label = { Text("Desk (Far-Field)", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
+                                selectedLabelColor = DeckAccent
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = !isFarField,
+                            onClick = { onSetMicSourceMode(MicSourceMode.MIC) },
+                            label = { Text("Handset (Close)", fontSize = 11.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
+                                selectedLabelColor = DeckAccent
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HorizontalDivider(color = DeckDarkBg.copy(alpha = 0.5f))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Noise Suppression",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                            Text(
+                                text = "Hardware DSP filter for fans & hum",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = DeckTextSecondary,
+                                    fontSize = 10.sp
+                                )
+                            )
+                        }
+                        Switch(
+                            checked = isNoiseSuppressionEnabled,
+                            onCheckedChange = onSetNoiseSuppression,
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Echo Cancellation (AEC)",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                            Text(
+                                text = "Removes desktop speaker reflections",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = DeckTextSecondary,
+                                    fontSize = 10.sp
+                                )
+                            )
+                        }
+                        Switch(
+                            checked = isEchoCancellationEnabled,
+                            onCheckedChange = onSetEchoCancellation,
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Spectral Noise Gate",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            )
+                            Text(
+                                text = "Smoothly cuts silence below room floor",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = DeckTextSecondary,
+                                    fontSize = 10.sp
+                                )
+                            )
+                        }
+                        Switch(
+                            checked = isNoiseGateEnabled,
+                            onCheckedChange = onSetNoiseGate,
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DiscordVcCard(
+    discordState: DiscordVcStateData,
+    syncedChunksCount: Int,
+    lastSavedRecording: String?,
+    micLevelProvider: () -> Float,
+    micGain: Float,
+    onSetMicGain: (Float) -> Unit,
+    micSourceMode: MicSourceMode,
+    onSetMicSourceMode: (MicSourceMode) -> Unit,
+    isNoiseSuppressionEnabled: Boolean,
+    onSetNoiseSuppression: (Boolean) -> Unit,
+    isEchoCancellationEnabled: Boolean,
+    onSetEchoCancellation: (Boolean) -> Unit,
+    isNoiseGateEnabled: Boolean,
+    onSetNoiseGate: (Boolean) -> Unit,
+    onToggleDiscordRecord: ((Boolean, String) -> Unit) -> Unit,
+    onToggleDiscordMic: ((Boolean, String) -> Unit) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = DeckSurface),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, if (discordState.isRecording) DeckDanger else DeckBorder),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(DeckSuccess)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Discord Voice Active",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    if (discordState.isRecording) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = DeckDanger.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "REC VC",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = DeckDanger,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (discordState.isMicActive) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = DeckSuccess.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "MIC ON",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = DeckSuccess,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            discordState.channelTitle?.let { title ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        color = DeckTextSecondary,
+                        fontSize = 12.sp
+                    ),
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Record VC Button
+                Button(
+                    onClick = { onToggleDiscordRecord { _, _ -> } },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (discordState.isRecording) DeckDanger else DeckSurfaceVariant,
+                        contentColor = if (discordState.isRecording) Color.White else DeckDanger
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Default.FiberManualRecord,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (discordState.isRecording) "Stop Rec (${syncedChunksCount * 10}s)" else "Record VC",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+
+                // Phone Mic Button
+                Button(
+                    onClick = { onToggleDiscordMic { _, _ -> } },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (discordState.isMicActive) DeckSuccess else DeckSurfaceVariant,
+                        contentColor = if (discordState.isMicActive) DeckDarkBg else DeckSuccess
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Default.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (discordState.isMicActive) "Mute Mic" else "Phone Mic",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            if (discordState.isMicActive) {
+                Spacer(modifier = Modifier.height(10.dp))
+                AudioTuningSection(
+                    micLevelProvider = micLevelProvider,
+                    micGain = micGain,
+                    onSetMicGain = onSetMicGain,
+                    micSourceMode = micSourceMode,
+                    onSetMicSourceMode = onSetMicSourceMode,
+                    isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+                    onSetNoiseSuppression = onSetNoiseSuppression,
+                    isEchoCancellationEnabled = isEchoCancellationEnabled,
+                    onSetEchoCancellation = onSetEchoCancellation,
+                    isNoiseGateEnabled = isNoiseGateEnabled,
+                    onSetNoiseGate = onSetNoiseGate
+                )
+            }
+
+            if (discordState.isRecording) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(DeckDanger)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Streaming 10s audio segments to phone • $syncedChunksCount synced",
+                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                    )
+                }
+            }
+
+            if (lastSavedRecording != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = DeckSuccess.copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.AudioFile,
+                            contentDescription = null,
+                            tint = DeckSuccess,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = lastSavedRecording,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = DeckSuccess,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.sp
+                            )
+                        )
+                    }
                 }
             }
         }

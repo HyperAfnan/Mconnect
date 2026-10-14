@@ -61,10 +61,13 @@
   - Rust tests: 17/17 passing (`cargo test` in 0.13s).
   - Android build: `assembleDebug` passed cleanly in 10s.
 
-### 4. DeckScreen Monolith Decomposition (ISSUE-01: Step 1 COMPLETE ✅):
-- **Extracted `DeckHeader`:** Decoupled top bar, connection dot indicator, host name, RAM summary badge, and disconnect button into an isolated, memoizable `@Composable`.
-- **Extracted `SystemMetricsSheet`:** Encapsulated high-RAM process task killer, active task filtering, PID chips, and local process termination state (`killingPid`, `killedPids`) inside an isolated `ModalBottomSheet`.
-- **Build Verification:** Android `assembleDebug` succeeded in 4s. Only 1 Gradle daemon running.
+### 4. DeckScreen Monolith Decomposition (ISSUE-01: Steps 1 & 2 COMPLETE ✅):
+- **Step 1 (Extracted `DeckHeader` & `SystemMetricsSheet`):** Decoupled top bar and high-RAM process task killer into isolated `@Composable`s with localized kill state.
+- **Step 2 (Extracted `DiscordVcCard`, `AudioTuningSection`, & `MicLevelMeter`):**
+  - Implemented **Phase Deferral** for the high-frequency VU meter: passed `micLevelProvider: () -> Float` into `MicLevelMeter` so 25Hz audio ticks only recompose the 6dp progress bar, stopping recomposition storms on the rest of the screen.
+  - Encapsulated volume boost slider, dB calculations, and DSP switches (Noise Suppression, AEC, Noise Gate) into `AudioTuningSection`.
+  - Moved local accordion state `showAudioTuning` out of `DeckScreen` and into `AudioTuningSection`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 3s. Only 1 Gradle daemon running.
 
 ### 5. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
