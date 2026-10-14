@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
@@ -65,6 +66,10 @@ class MainActivity : ComponentActivity() {
                     val lastSavedRecording by connectionManager.lastSavedRecording.collectAsState()
                     val micLevel by connectionManager.micLevel.collectAsState()
                     val micGain by connectionManager.micGain.collectAsState()
+                    val micSourceMode by connectionManager.micSourceMode.collectAsState()
+                    val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsState()
+                    val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsState()
+                    val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -80,7 +85,18 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(Unit) {
                         val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
                         val savedGain = prefs.getFloat("mic_gain", 1.5f)
+                        val savedMode = prefs.getString("mic_mode", MicSourceMode.CAMCORDER.name) ?: MicSourceMode.CAMCORDER.name
+                        val savedNS = prefs.getBoolean("mic_ns", true)
+                        val savedAEC = prefs.getBoolean("mic_aec", true)
+                        val savedGate = prefs.getBoolean("mic_gate", true)
+
                         connectionManager.setMicGain(savedGain)
+                        try {
+                            connectionManager.setMicSourceMode(MicSourceMode.valueOf(savedMode))
+                        } catch (_: Exception) {}
+                        connectionManager.setNoiseSuppression(savedNS)
+                        connectionManager.setEchoCancellation(savedAEC)
+                        connectionManager.setNoiseGate(savedGate)
 
                         val paired = pairingManager.getPairedDecks().firstOrNull()
                         if (paired != null && connectionStatus == ConnectionStatus.DISCONNECTED) {
@@ -200,6 +216,30 @@ class MainActivity : ComponentActivity() {
                                     connectionManager.setMicGain(newGain)
                                     val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
                                     prefs.edit().putFloat("mic_gain", newGain).apply()
+                                },
+                                micSourceMode = micSourceMode,
+                                onSetMicSourceMode = { newMode ->
+                                    connectionManager.setMicSourceMode(newMode)
+                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                    prefs.edit().putString("mic_mode", newMode.name).apply()
+                                },
+                                isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+                                onSetNoiseSuppression = { enabled ->
+                                    connectionManager.setNoiseSuppression(enabled)
+                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                    prefs.edit().putBoolean("mic_ns", enabled).apply()
+                                },
+                                isEchoCancellationEnabled = isEchoCancellationEnabled,
+                                onSetEchoCancellation = { enabled ->
+                                    connectionManager.setEchoCancellation(enabled)
+                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                    prefs.edit().putBoolean("mic_aec", enabled).apply()
+                                },
+                                isNoiseGateEnabled = isNoiseGateEnabled,
+                                onSetNoiseGate = { enabled ->
+                                    connectionManager.setNoiseGate(enabled)
+                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                    prefs.edit().putBoolean("mic_gate", enabled).apply()
                                 },
                                 onToggleDiscordRecord = { callback ->
                                     connectionManager.toggleDiscordRecord { result ->

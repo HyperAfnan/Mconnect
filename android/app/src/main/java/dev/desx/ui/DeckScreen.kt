@@ -42,6 +42,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import dev.desx.audio.MicSourceMode
 import dev.desx.model.DiscordVcStateData
 import dev.desx.model.ObsStateData
 
@@ -58,6 +59,14 @@ fun DeckScreen(
     micLevel: Float = 0f,
     micGain: Float = 1.5f,
     onSetMicGain: (Float) -> Unit = {},
+    micSourceMode: MicSourceMode = MicSourceMode.CAMCORDER,
+    onSetMicSourceMode: (MicSourceMode) -> Unit = {},
+    isNoiseSuppressionEnabled: Boolean = true,
+    onSetNoiseSuppression: (Boolean) -> Unit = {},
+    isEchoCancellationEnabled: Boolean = true,
+    onSetEchoCancellation: (Boolean) -> Unit = {},
+    isNoiseGateEnabled: Boolean = true,
+    onSetNoiseGate: (Boolean) -> Unit = {},
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -71,6 +80,7 @@ fun DeckScreen(
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
+    var showAudioTuning by remember { mutableStateOf(false) }
     var killingPid by remember { mutableStateOf<Long?>(null) }
     val killedPids = remember { mutableStateListOf<Long>() }
     var pendingObsScene by remember { mutableStateOf<String?>(null) }
@@ -347,6 +357,188 @@ fun DeckScreen(
                                         .fillMaxWidth()
                                         .height(28.dp)
                                 )
+
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { showAudioTuning = !showAudioTuning }
+                                        .padding(vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            Icons.Default.Tune,
+                                            contentDescription = null,
+                                            tint = DeckAccent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Audio Tuning & DSP Settings",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                color = DeckAccent,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    }
+                                    Text(
+                                        text = if (showAudioTuning) "▲ Hide" else "▼ Show",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = DeckTextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
+
+                                if (showAudioTuning) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = DeckSurfaceVariant.copy(alpha = 0.5f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            // Mic Pickup Radius Mode
+                                            Text(
+                                                text = "Mic Pickup Mode",
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    color = DeckTextSecondary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                val isFarField = micSourceMode == MicSourceMode.CAMCORDER
+                                                FilterChip(
+                                                    selected = isFarField,
+                                                    onClick = { onSetMicSourceMode(MicSourceMode.CAMCORDER) },
+                                                    label = { Text("Desk (Far-Field)", fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
+                                                        selectedLabelColor = DeckAccent
+                                                    ),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                FilterChip(
+                                                    selected = !isFarField,
+                                                    onClick = { onSetMicSourceMode(MicSourceMode.MIC) },
+                                                    label = { Text("Handset (Close)", fontSize = 11.sp) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
+                                                        selectedLabelColor = DeckAccent
+                                                    ),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(8.dp))
+                                            HorizontalDivider(color = DeckDarkBg.copy(alpha = 0.5f))
+                                            Spacer(modifier = Modifier.height(8.dp))
+
+                                            // Hardware Noise Suppression Switch
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Noise Suppression",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = Color.White,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                    Text(
+                                                        text = "Hardware DSP filter for fans & hum",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = DeckTextSecondary,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = isNoiseSuppressionEnabled,
+                                                    onCheckedChange = onSetNoiseSuppression,
+                                                    modifier = Modifier.scale(0.8f)
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(6.dp))
+
+                                            // Acoustic Echo Cancellation Switch
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Echo Cancellation (AEC)",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = Color.White,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                    Text(
+                                                        text = "Removes desktop speaker reflections",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = DeckTextSecondary,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = isEchoCancellationEnabled,
+                                                    onCheckedChange = onSetEchoCancellation,
+                                                    modifier = Modifier.scale(0.8f)
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(6.dp))
+
+                                            // Software Noise Gate Switch
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Spectral Noise Gate",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = Color.White,
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    )
+                                                    Text(
+                                                        text = "Smoothly cuts silence below room floor",
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            color = DeckTextSecondary,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    )
+                                                }
+                                                Switch(
+                                                    checked = isNoiseGateEnabled,
+                                                    onCheckedChange = onSetNoiseGate,
+                                                    modifier = Modifier.scale(0.8f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 

@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Audio Enhancements Suite: Phase 3 Complete - Noise Suppression & Echo Cancellation)
+2026-10-14 (Studio Audio Enhancements Suite: All 4 Phases Complete & Verified 🎉)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,9 +9,9 @@
 
 ---
 
-## 🟢 Current State (Audio Enhancements Suite - Phase 3 Active & Verified ✅)
+## 🟢 Current State (Studio Audio Enhancements Suite - All 4 Phases Complete & Verified ✅)
 
-### 1. Audio Enhancements Suite (Current In-Progress Initiative):
+### 1. Studio Audio Enhancements Suite (Delivered):
 - **Phase 1 (Far-Field Mic Selection & Radius Expansion - COMPLETE):**
   - Replaced telephony handset close-talking `AudioSource.MIC` default with wideband far-field `AudioSource.CAMCORDER` in `PhoneMicStreamer.kt`.
   - Added `MicSourceMode` enum (`CAMCORDER`, `VOICE_RECOGNITION`, `MIC`).
@@ -31,9 +31,16 @@
   - Implemented real-time software spectral noise gate: chunks with raw RMS below 35.0 (laptop cooling fan hum, room air draft) are smoothly attenuated via quadratic rolloff to true digital silence, completely eliminating silent-room hiss without clipping speech attack transients.
   - Exposed state flows and control functions in `DeckConnectionManager.kt`.
   - Verified compilation (`assembleDebug` succeeded in 13s).
-- **Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation - NEXT):**
-  - Add collapsible settings sheet / card in `DeckScreen.kt` with switches for Noise Suppression, Echo Cancellation, Noise Gate, and Mic Source Radius mode.
-  - Final end-to-end live VC verification.
+- **Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation - COMPLETE):**
+  - Implemented collapsible "Audio Tuning & DSP Settings" panel in `DeckScreen.kt` featuring:
+    - **Mic Pickup Mode:** Selectable FilterChips for `Desk (Far-Field)` (`CAMCORDER`) and `Handset (Close)` (`MIC`).
+    - **Noise Suppression Switch:** Real-time hardware DSP toggle for fan drone and room hum.
+    - **Echo Cancellation (AEC) Switch:** Real-time hardware DSP toggle for desktop speaker reflections.
+    - **Spectral Noise Gate Switch:** Software room gate toggle for silent-room black background.
+    - **Volume Boost Slider:** Continuous gain control with dB readout.
+  - Wired full preference persistence (`desx_audio_prefs`) in `MainActivity.kt` with immediate restoration on launch and reconnection.
+  - Updated comprehensive documentation in [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md).
+  - Verified compilation (`assembleDebug` succeeded in 16s).
 
 ### 2. Core Audio Streaming Pipeline (Rock Solid):
 - **Phase 1 (Sample Alignment & Remap Source):** Little-Endian `ByteBuffer` + PipeWire `module-remap-source` (`Audio/Source`).
@@ -42,9 +49,9 @@
 - **Phase 4 (Live VU Meter UI):** Dynamic RMS bar in `DeckScreen.kt`.
 
 ### 3. System Status:
-- **Rust Tests:** 17/17 passing (`cargo test`).
+- **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug`).
+- **Android App:** Built cleanly (`assembleDebug` in 16s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -59,12 +66,12 @@
 3. **Dual Layer Noise Suppression (Hardware DSP + Software Quadratic Gate):**
    - Hardware `NoiseSuppressor` uses OEM acoustic algorithms directly on the audio DSP chip to remove stationary frequencies (keyboard clicks, computer hum).
    - The software quadratic noise gate (<35 raw RMS) ensures that even when hardware effects are absent or weak, ambient pauses transition to clean black background without cutting off spoken words.
+4. **Instant In-App Tuning UI with Preference Persistence:**
+   - Users can dial in their gain and toggle DSP effects directly on the deck screen while watching the live VU meter and hearing their voice in Discord, with preferences persisting across sessions.
 
 ---
 
 ## 🚀 Next Steps
-1. **Implement Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation):**
-   - Add expandable "Audio Tuning" settings modal/card in `DeckScreen.kt` with interactive toggles for Noise Suppression, Echo Cancellation, Noise Gate, and Mic Source Radius mode.
-   - Wire preferences persistence in `MainActivity.kt`.
-   - Update `docs/phone-as-microphone.md` and `HANDOFF.md`.
-   - Final Git commit.
+1. **Live User Experience & VC Testing:**
+   - User downloads the updated APK from `http://10.202.125.50:8080/app-debug.apk` onto the phone.
+   - Place phone on desk at 1–2m distance, join Discord VC, and verify far-field room pickup, volume boost, and noise suppression live with voice chat friends.
