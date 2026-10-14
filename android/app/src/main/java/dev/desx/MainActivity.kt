@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
                     val connectionStatus by connectionManager.status.collectAsState()
                     val connectedHost by connectionManager.connectedHost.collectAsState()
                     val liveMetrics by connectionManager.liveMetrics.collectAsState()
+                    val obsState by connectionManager.obsState.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     LaunchedEffect(connectionStatus) {
@@ -121,6 +122,7 @@ class MainActivity : ComponentActivity() {
                                 connectedHost = connectedHost,
                                 connectionStatus = connectionStatus,
                                 liveMetrics = liveMetrics,
+                                obsState = obsState,
                                 tiles = tiles,
                                 onTriggerAction = { action, callback ->
                                     connectionManager.sendCommand(action) { result ->
@@ -129,6 +131,26 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onKillProcess = { pid, callback ->
                                     connectionManager.killProcess(pid) { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onSetObsScene = { scene, callback ->
+                                    connectionManager.setObsScene(scene) { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onToggleObsRecord = { callback ->
+                                    connectionManager.toggleObsRecord { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onToggleObsVirtualCam = { callback ->
+                                    connectionManager.toggleObsVirtualCam { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onToggleObsWindow = { callback ->
+                                    connectionManager.toggleObsWindow { result ->
                                         callback(result.success, result.message)
                                     }
                                 },

@@ -58,6 +58,9 @@ class DeckConnectionManager(
     private val _liveMetrics = MutableStateFlow<SystemMetricsData?>(null)
     val liveMetrics: StateFlow<SystemMetricsData?> = _liveMetrics.asStateFlow()
 
+    private val _obsState = MutableStateFlow<ObsStateData?>(null)
+    val obsState: StateFlow<ObsStateData?> = _obsState.asStateFlow()
+
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
     private var isUserInitiatedDisconnect = false
@@ -210,6 +213,9 @@ class DeckConnectionManager(
                     if (event?.eventType == "system_metrics" && event.data != null) {
                         val metrics = json.decodeFromJsonElement<SystemMetricsData>(event.data)
                         _liveMetrics.value = metrics
+                    } else if (event?.eventType == "obs_state" && event.data != null) {
+                        val obs = json.decodeFromJsonElement<ObsStateData>(event.data)
+                        _obsState.value = obs
                     }
                 }
             }
@@ -220,6 +226,7 @@ class DeckConnectionManager(
 
     private fun handleDisconnect() {
         _liveMetrics.value = null
+        _obsState.value = null
         if (isUserInitiatedDisconnect) {
             _status.value = ConnectionStatus.DISCONNECTED
             return
@@ -283,6 +290,23 @@ class DeckConnectionManager(
             put("force", force)
         }
         sendCommand("process_kill", params, onResult)
+    }
+
+    fun setObsScene(scene: String, onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val params = buildJsonObject { put("scene", scene) }
+        sendCommand("obs_set_scene", params, onResult)
+    }
+
+    fun toggleObsRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("obs_toggle_record", null, onResult)
+    }
+
+    fun toggleObsVirtualCam(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("obs_toggle_virtual_cam", null, onResult)
+    }
+
+    fun toggleObsWindow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("obs_toggle_window", null, onResult)
     }
 
     fun disconnect() {

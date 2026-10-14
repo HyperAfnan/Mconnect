@@ -101,3 +101,16 @@ data class EventPayload(
     val data: JsonElement? = null
 )
 
+@Serializable
+data class ObsStateData(
+    @SerialName("is_running")
+    val isRunning: Boolean = false,
+    @SerialName("current_scene")
+    val currentScene: String? = null,
+    val scenes: List<String> = emptyList(),
+    @SerialName("is_recording")
+    val isRecording: Boolean = false,
+    @SerialName("is_virtual_cam")
+    val isVirtualCam: Boolean = false
+)
+

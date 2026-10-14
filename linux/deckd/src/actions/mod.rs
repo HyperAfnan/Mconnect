@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod audio;
 pub mod metrics;
+pub mod obs;
 pub mod processes;
 
 use tracing::{info, warn};
@@ -16,6 +17,31 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "app_launch_terminal" => apps::launch_terminal().await,
         "system_lock" => apps::lock_session().await,
         "process_kill" => processes::kill_process(params).await,
+        "obs_set_scene" => {
+            let scene = params
+                .get("scene")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing 'scene' parameter".to_string())?;
+            obs::set_current_scene(scene).await
+        }
+        "obs_toggle_record" => obs::toggle_record().await,
+        "obs_toggle_virtual_cam" => obs::toggle_virtual_cam().await,
+        "obs_toggle_source" => {
+            let scene = params
+                .get("scene")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing 'scene' parameter".to_string())?;
+            let item_id = params
+                .get("item_id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| "Missing 'item_id' parameter".to_string())?;
+            let enabled = params
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            obs::toggle_source(scene, item_id, enabled).await
+        }
+        "obs_toggle_window" => obs::toggle_obs_window().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

@@ -77,6 +77,17 @@ pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
                 };
                 let _ = event_tx.send(msg);
             }
+
+            let obs = super::obs::query_obs_state().await;
+            let obs_msg = WireMessage {
+                msg_type: "event".to_string(),
+                id: None,
+                payload: Some(serde_json::json!({
+                    "event_type": "obs_state",
+                    "data": obs
+                })),
+            };
+            let _ = event_tx.send(obs_msg);
         }
     }
 }

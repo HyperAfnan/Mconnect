@@ -38,8 +38,11 @@ import dev.desx.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import dev.desx.model.ObsStateData
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,9 +50,14 @@ fun DeckScreen(
     connectedHost: String?,
     connectionStatus: ConnectionStatus,
     liveMetrics: SystemMetricsData?,
+    obsState: ObsStateData? = null,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onSetObsScene: (String, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
+    onToggleObsRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onToggleObsVirtualCam: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onToggleObsWindow: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
@@ -132,6 +140,167 @@ fun DeckScreen(
                 .padding(padding)
                 .padding(16.dp)
         ) {
+            if (obsState?.isRunning == true) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DeckSurface),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, if (obsState.isRecording) DeckDanger else DeckBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(if (obsState.isRecording) DeckDanger else DeckAccent)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "OBS Studio",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                if (obsState.isRecording) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = DeckDanger.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "REC",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = DeckDanger,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (obsState.isVirtualCam) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = DeckAccent.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "CAM",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = DeckAccent,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            IconButton(
+                                onClick = { onToggleObsWindow { _, _ -> } },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.OpenInNew,
+                                    contentDescription = "Focus OBS Window",
+                                    tint = DeckTextSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onToggleObsRecord { _, _ -> } },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (obsState.isRecording) DeckDanger else DeckSurfaceVariant,
+                                    contentColor = if (obsState.isRecording) Color.White else DeckDanger
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.FiberManualRecord,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (obsState.isRecording) "Stop Rec" else "Record",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Button(
+                                onClick = { onToggleObsVirtualCam { _, _ -> } },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (obsState.isVirtualCam) DeckAccent else DeckSurfaceVariant,
+                                    contentColor = if (obsState.isVirtualCam) DeckDarkBg else DeckAccent
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.Videocam,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (obsState.isVirtualCam) "Stop Cam" else "Virtual Cam",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (obsState.scenes.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Scenes",
+                                style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary, fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(obsState.scenes) { scene ->
+                                    val isSelected = scene == obsState.currentScene
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (isSelected) DeckAccent else DeckSurfaceVariant,
+                                        border = BorderStroke(1.dp, if (isSelected) DeckAccent else DeckBorder),
+                                        modifier = Modifier.clickable {
+                                            onSetObsScene(scene) { _, _ -> }
+                                        }
+                                    ) {
+                                        Text(
+                                            text = scene,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                color = if (isSelected) DeckDarkBg else DeckTextPrimary,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
