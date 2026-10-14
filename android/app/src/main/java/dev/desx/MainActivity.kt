@@ -144,7 +144,9 @@ class MainActivity : ComponentActivity() {
                                 onConnectToDeck = { deck ->
                                     val paired = pairingManager.getPairedDecks().find { it.daemonId == deck.daemonId }
                                     if (paired != null) {
-                                        connectionManager.connect(paired.copy(lastKnownEndpoint = deck.endpoint))
+                                        val updated = paired.copy(lastKnownEndpoint = deck.endpoint)
+                                        pairingManager.updatePairedDeck(updated)
+                                        connectionManager.connect(updated)
                                     } else {
                                         currentScreen = ScreenState.PAIRING
                                     }
@@ -156,6 +158,7 @@ class MainActivity : ComponentActivity() {
                             PairingScreen(
                                 onBack = { currentScreen = ScreenState.DISCOVERY },
                                 onPairSuccess = { payload ->
+                                    pairingManager.savePairing(payload)
                                     val pairedDeck = PairedDeck(
                                         daemonId = payload.daemonId,
                                         deviceName = payload.deviceName,

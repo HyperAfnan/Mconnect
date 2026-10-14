@@ -153,12 +153,26 @@ class DeckConnectionManager(
             .url(wsUrl)
             .build()
 
-        activeWebSocket?.close(1000, "Reconnecting")
+        val oldSocket = activeWebSocket
+        activeWebSocket = null
+        try {
+            oldSocket?.cancel()
+        } catch (_: Exception) {}
+
+        reconnectJob?.cancel()
+        reconnectJob = null
 
         activeWebSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== activeWebSocket) {
+                    Log.d(TAG, "Ignoring onOpen for obsolete socket")
+                    webSocket.cancel()
+                    return
+                }
                 Log.i(TAG, "WebSocket opened with ${deck.deviceName}")
                 _status.value = ConnectionStatus.AUTHENTICATING
+                reconnectJob?.cancel()
+                reconnectJob = null
                 reconnectAttempt = 0
 
                 if (isPairingSession && !pendingPairingToken.isNullOrBlank()) {
@@ -194,22 +208,32 @@ class DeckConnectionManager(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== activeWebSocket) return
                 handleIncomingMessage(webSocket, text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== activeWebSocket) return
                 Log.i(TAG, "Server closing: $code / $reason")
                 webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== activeWebSocket) {
+                    Log.d(TAG, "Ignoring onClosed for obsolete socket")
+                    return
+                }
                 Log.i(TAG, "Connection closed cleanly: $code")
-                handleDisconnect()
+                handleDisconnect(webSocket)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== activeWebSocket) {
+                    Log.d(TAG, "Ignoring onFailure for obsolete socket: ${t.message}")
+                    return
+                }
                 Log.w(TAG, "WebSocket failure: ${t.message}")
-                handleDisconnect()
+                handleDisconnect(webSocket)
             }
         })
     }
@@ -242,6 +266,9 @@ class DeckConnectionManager(
                         _status.value = ConnectionStatus.CONNECTED
                         _connectedHost.value = welcome.hostname
                         _capabilities.value = welcome.capabilities
+                        reconnectJob?.cancel()
+                        reconnectJob = null
+                        reconnectAttempt = 0
                         Log.i(TAG, "Authenticated with ${welcome.hostname}, capabilities: ${welcome.capabilities}")
                     }
                 }
@@ -348,7 +375,14 @@ class DeckConnectionManager(
         }
     }
 
-    private fun handleDisconnect() {
+    private fun handleDisconnect(sourceSocket: WebSocket? = null) {
+        if (sourceSocket != null && sourceSocket !== activeWebSocket) {
+            return
+        }
+        activeWebSocket = null
+        reconnectJob?.cancel()
+        reconnectJob = null
+
         failPendingCallbacks("Connection lost")
         _liveMetrics.value = null
         _obsState.value = null
@@ -369,6 +403,7 @@ class DeckConnectionManager(
 
     private fun scheduleReconnect() {
         val deck = activeDeck ?: return
+        if (isUserInitiatedDisconnect) return
         reconnectJob?.cancel()
 
         val delayMs = BACKOFF_DELAYS_MS.getOrElse(reconnectAttempt) { BACKOFF_DELAYS_MS.last() }
@@ -378,7 +413,7 @@ class DeckConnectionManager(
 
         reconnectJob = scope.launch {
             delay(delayMs)
-            if (!isUserInitiatedDisconnect) {
+            if (!isUserInitiatedDisconnect && _status.value != ConnectionStatus.CONNECTED && activeWebSocket == null) {
                 initiateConnection(deck)
             }
         }
@@ -485,8 +520,10 @@ class DeckConnectionManager(
         isUserInitiatedDisconnect = true
         failPendingCallbacks("User disconnected")
         reconnectJob?.cancel()
-        activeWebSocket?.close(1000, "User disconnected")
+        reconnectJob = null
+        val socket = activeWebSocket
         activeWebSocket = null
+        socket?.close(1000, "User disconnected")
         _status.value = ConnectionStatus.DISCONNECTED
         _connectedHost.value = null
         _liveMetrics.value = null

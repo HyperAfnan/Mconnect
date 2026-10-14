@@ -141,8 +141,24 @@
 - **Cold Boot & Lifecycle:** App launched cleanly (`TotalTime: 1257ms`, `PID 25148`).
 - **Live Discovery & Pairing:** Discovered desktop daemon over Wi-Fi (`192.168.29.224:8765`), sent pair request, successfully authenticated with permanent token, and verified automatic camera hardware teardown via `DisposableEffect`.
 
-### 14. System Status:
-- **Physical Device:** Live, paired, and authenticated over Wi-Fi (`192.168.29.224:8765`).
+### 14. Resolution of WebSocket Drop & Reconnect Ping-Pong Loop (COMPLETE & TESTED LIVE ✅):
+- **Problem Diagnosed:** Device logcat and daemon journal showed connections completing successfully and then cleanly disconnecting and reconnecting every exactly 1000ms, causing UI flickering between `ScreenState.CONTROL_DECK` and `ScreenState.DISCOVERY`.
+- **Root Cause:**
+  1. In `DeckConnectionManager.kt`, replacing an old connection (`initiateConnection`) called `activeWebSocket?.close()`, which asynchronously triggered `onClosed`.
+  2. Because callbacks were not guarded by socket identity, the obsolete socket's `onClosed` invoked `handleDisconnect()`, scheduling a delayed reconnect coroutine.
+  3. `scheduleReconnect` did not verify whether the client was already `CONNECTED` or had an active socket. When the 1000ms timer fired, it closed the new working connection and looped infinitely.
+- **Fixes Applied:**
+  1. In `DeckConnectionManager.kt`:
+     - Explicitly nullified and canceled obsolete sockets (`oldSocket?.cancel()`) before creating new ones.
+     - Added identity checks (`if (webSocket !== activeWebSocket) return`) across all `WebSocketListener` callbacks (`onOpen`, `onMessage`, `onClosing`, `onClosed`, `onFailure`).
+     - Guarded `scheduleReconnect` execution with `!isUserInitiatedDisconnect && _status.value != ConnectionStatus.CONNECTED && activeWebSocket == null`.
+     - Canceled and cleared `reconnectJob` on `onOpen`, `"welcome"`, and `disconnect()`.
+  2. In `MainActivity.kt`:
+     - Updated `onConnectToDeck` to persist resolved mDNS endpoints directly to `PairingManager`.
+- **Live Verification:** Built and reinstalled via ADB. Monitored phone logcat and `journalctl --user -u deckd`: connection initialized immediately at `18:22:33` and remained continuously active and rock-solid with zero drops, zero reconnects, and perfectly stable UI.
+
+### 15. System Status:
+- **Physical Device:** Live, paired, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
 - **All 13 Issues Resolved:** 13/13 issues cataloged in `issues.md` completed, tested, and verified on real device.
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 505322`, 7.2MB RSS).
@@ -175,7 +191,9 @@
     - Setting `setReferenceCounted(false)` ensures that any discovery stop event unconditionally frees the Wi-Fi chip from multicast packet filtering suspension, preventing Wi-Fi hardware battery drain.
 11. **Explicit Root LifecycleOwner Composition Local:**
     - Providing both `androidx.lifecycle.compose.LocalLifecycleOwner` and `androidx.compose.ui.platform.LocalLifecycleOwner` at the root `setContent` level bridges the Compose BOM 2024.06.00 and Lifecycle 2.8.x architectural split, guaranteeing safe lifecycle-aware flow collection on Android 16.
-12. **Strict Daemon Discipline:**
+12. **Active WebSocket Guarding & Reconnect Idempotency:**
+    - Isolating socket listener callbacks with `webSocket !== activeWebSocket` and requiring `_status.value != ConnectionStatus.CONNECTED && activeWebSocket == null` before launching reconnections prevents obsolete socket closures from triggering endless connection-drop loops.
+13. **Strict Daemon Discipline:**
     - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
