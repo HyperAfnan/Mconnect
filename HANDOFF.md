@@ -194,9 +194,17 @@
   3. Permanently masked system config by creating user override symlink `~/.config/pipewire/pipewire.conf.d/10-audiorelay.conf -> /dev/null`, preventing automatic recreation on future reboots or service restarts.
   4. Verified via `pactl list short sinks` and `pactl list short sources` that zero AudioRelay devices exist on input or output endpoints.
 
-### 17. System Status:
+### 17. Noise Suppression Microphone Device Elimination (COMPLETE ✅):
+- **User Request:** Remove the noise suppression microphone device.
+- **Actions Taken:**
+  1. Located `~/.config/pipewire/pipewire.conf.d/90-webrtc-noise-suppression.conf` configuring `libpipewire-module-echo-cancel` with `noise_suppressed_mic` and `echo-cancel-source`/`sink` nodes (id 41, 42, 43).
+  2. Dynamically destroyed live nodes via `pw-cli destroy 42`.
+  3. Renamed config file to `90-webrtc-noise-suppression.conf.disabled` so PipeWire does not reload it across logins, restarts, or reboots.
+  4. Verified via `pactl list short sources` and `pactl list short sinks` that all echo-cancel and noise suppression virtual devices are eliminated.
+
+### 18. System Status:
 - **Physical Device:** Live, paired, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
-- **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero AudioRelay virtual devices present.
+- **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero virtual AudioRelay or echo-cancel devices present.
 - **Call Recording Pipeline:** 100% operational with desktop sink monitor + microphone mixing at 55-64 kbps stereo Opus. Verified live at -12.4 dB mean volume.
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.27s).
 - **Daemon Binary:** Running via systemd (`PID 524315`, 6.9MB RSS).
