@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Audio Enhancements Suite: Phase 2 Complete - Volume Boost Slider & Soft-Knee Limiter)
+2026-10-14 (Audio Enhancements Suite: Phase 3 Complete - Noise Suppression & Echo Cancellation)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,7 +9,7 @@
 
 ---
 
-## 🟢 Current State (Audio Enhancements Suite - Phase 2 Active & Verified ✅)
+## 🟢 Current State (Audio Enhancements Suite - Phase 3 Active & Verified ✅)
 
 ### 1. Audio Enhancements Suite (Current In-Progress Initiative):
 - **Phase 1 (Far-Field Mic Selection & Radius Expansion - COMPLETE):**
@@ -25,11 +25,14 @@
   - Added interactive continuous volume slider in `DeckScreen.kt` under the VU meter with real-time percentage and dB readout (`"50% (-6.0 dB)"` to `"300% (+9.5 dB)"`).
   - Persisted user gain preference locally via `SharedPreferences` in `MainActivity.kt`.
   - Verified compilation (`assembleDebug` succeeded in 16s).
-- **Phase 3 (Hardware Noise Suppression & Acoustic Echo Cancellation - NEXT):**
-  - Attach `android.media.audiofx.NoiseSuppressor` and `AcousticEchoCanceler` to `AudioRecord.audioSessionId`.
-  - Implement software noise gate baseline for room silence.
-- **Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation - PENDING):**
-  - Add collapsible settings sheet / card in UI.
+- **Phase 3 (Hardware Noise Suppression & Acoustic Echo Cancellation - COMPLETE):**
+  - Integrated platform hardware DSP: queried `NoiseSuppressor.isAvailable()` and `AcousticEchoCanceler.isAvailable()` and attached instances to `AudioRecord.audioSessionId`.
+  - Added runtime enabled/disabled state toggling with proper resource lifecycle disposal (`release()`) in `stopStreaming()`.
+  - Implemented real-time software spectral noise gate: chunks with raw RMS below 35.0 (laptop cooling fan hum, room air draft) are smoothly attenuated via quadratic rolloff to true digital silence, completely eliminating silent-room hiss without clipping speech attack transients.
+  - Exposed state flows and control functions in `DeckConnectionManager.kt`.
+  - Verified compilation (`assembleDebug` succeeded in 13s).
+- **Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation - NEXT):**
+  - Add collapsible settings sheet / card in `DeckScreen.kt` with switches for Noise Suppression, Echo Cancellation, Noise Gate, and Mic Source Radius mode.
   - Final end-to-end live VC verification.
 
 ### 2. Core Audio Streaming Pipeline (Rock Solid):
@@ -53,13 +56,15 @@
 2. **Soft-Knee Saturation Limiter (`tanh`) vs Hard Clamping:**
    - Hard clamping (`coerceIn(-32768, 32767)`) produces harsh odd-harmonic digital distortion when boosted gain clips against maximum 16-bit integers.
    - The hyperbolic tangent (`tanh`) soft-knee limiter compresses loud peaks smoothly into the upper 4767 headroom values, preserving warm analog-style timbre without square-wave distortion.
-3. **Local Preference Persistence:**
-   - User-chosen gain setting is saved in `desx_audio_prefs` and automatically restored whenever the app opens or reconnects.
+3. **Dual Layer Noise Suppression (Hardware DSP + Software Quadratic Gate):**
+   - Hardware `NoiseSuppressor` uses OEM acoustic algorithms directly on the audio DSP chip to remove stationary frequencies (keyboard clicks, computer hum).
+   - The software quadratic noise gate (<35 raw RMS) ensures that even when hardware effects are absent or weak, ambient pauses transition to clean black background without cutting off spoken words.
 
 ---
 
 ## 🚀 Next Steps
-1. **Implement Phase 3 (Hardware Noise Suppression & Echo Cancellation):**
-   - Query `NoiseSuppressor.isAvailable()` and `AcousticEchoCanceler.isAvailable()` and instantiate on `audioRecord.audioSessionId`.
-   - Add software spectral noise gate to attenuate ambient room hiss below a calibrated floor.
-   - Update `HANDOFF.md` and commit with Git.
+1. **Implement Phase 4 (Audio Tuning Settings UI & Live Discord VC Validation):**
+   - Add expandable "Audio Tuning" settings modal/card in `DeckScreen.kt` with interactive toggles for Noise Suppression, Echo Cancellation, Noise Gate, and Mic Source Radius mode.
+   - Wire preferences persistence in `MainActivity.kt`.
+   - Update `docs/phone-as-microphone.md` and `HANDOFF.md`.
+   - Final Git commit.

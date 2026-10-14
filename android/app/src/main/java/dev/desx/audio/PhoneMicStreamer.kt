@@ -33,6 +33,8 @@ class PhoneMicStreamer(
 ) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioRecord: AudioRecord? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     private var gainControl: AutomaticGainControl? = null
     private var opusEncoder: OpusEncoderWrapper? = null
     private var streamingJob: Job? = null
@@ -48,6 +50,15 @@ class PhoneMicStreamer(
     private val _gainFactor = MutableStateFlow(1.5f)
     val gainFactor: StateFlow<Float> = _gainFactor.asStateFlow()
 
+    private val _isNoiseSuppressionEnabled = MutableStateFlow(true)
+    val isNoiseSuppressionEnabled: StateFlow<Boolean> = _isNoiseSuppressionEnabled.asStateFlow()
+
+    private val _isEchoCancellationEnabled = MutableStateFlow(true)
+    val isEchoCancellationEnabled: StateFlow<Boolean> = _isEchoCancellationEnabled.asStateFlow()
+
+    private val _isNoiseGateEnabled = MutableStateFlow(true)
+    val isNoiseGateEnabled: StateFlow<Boolean> = _isNoiseGateEnabled.asStateFlow()
+
     fun setGainFactor(gain: Float) {
         val clamped = gain.coerceIn(0.5f, 3.0f)
         _gainFactor.value = clamped
@@ -62,6 +73,31 @@ class PhoneMicStreamer(
             stopStreaming()
             startStreaming()
         }
+    }
+
+    fun setNoiseSuppression(enabled: Boolean) {
+        _isNoiseSuppressionEnabled.value = enabled
+        try {
+            noiseSuppressor?.enabled = enabled
+            Log.i(TAG, "NoiseSuppressor enabled set to $enabled")
+        } catch (e: Exception) {
+            Log.w(TAG, "Error setting NoiseSuppressor enabled state", e)
+        }
+    }
+
+    fun setEchoCancellation(enabled: Boolean) {
+        _isEchoCancellationEnabled.value = enabled
+        try {
+            echoCanceler?.enabled = enabled
+            Log.i(TAG, "AcousticEchoCanceler enabled set to $enabled")
+        } catch (e: Exception) {
+            Log.w(TAG, "Error setting AcousticEchoCanceler enabled state", e)
+        }
+    }
+
+    fun setNoiseGate(enabled: Boolean) {
+        _isNoiseGateEnabled.value = enabled
+        Log.i(TAG, "Software NoiseGate enabled set to $enabled")
     }
 
     companion object {
@@ -142,6 +178,30 @@ class PhoneMicStreamer(
             val activeRecord = audioRecord ?: return false
             val sessionId = activeRecord.audioSessionId
 
+            // Hardware Noise Suppression
+            if (NoiseSuppressor.isAvailable()) {
+                try {
+                    noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
+                        enabled = _isNoiseSuppressionEnabled.value
+                    }
+                    Log.i(TAG, "Hardware NoiseSuppressor enabled=${_isNoiseSuppressionEnabled.value}")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not enable NoiseSuppressor", e)
+                }
+            }
+
+            // Hardware Acoustic Echo Cancellation
+            if (AcousticEchoCanceler.isAvailable()) {
+                try {
+                    echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
+                        enabled = _isEchoCancellationEnabled.value
+                    }
+                    Log.i(TAG, "Hardware AcousticEchoCanceler enabled=${_isEchoCancellationEnabled.value}")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not enable AcousticEchoCanceler", e)
+                }
+            }
+
             // Optional AGC for natural voice leveling
             if (AutomaticGainControl.isAvailable()) {
                 try {
@@ -176,10 +236,29 @@ class PhoneMicStreamer(
                     if (offset == shortBuffer.size) {
                         chunkCounter++
                         val currentGain = _gainFactor.value
+                        val gateEnabled = _isNoiseGateEnabled.value
+
+                        // Compute raw RMS of the incoming chunk before gain to evaluate ambient noise floor
+                        var rawSumSquares = 0.0
+                        for (i in 0 until shortBuffer.size) {
+                            val rawSample = shortBuffer[i]
+                            rawSumSquares += rawSample.toLong() * rawSample.toLong()
+                        }
+                        val rawRms = Math.sqrt(rawSumSquares / shortBuffer.size)
+
+                        // Soft noise gate: smoothly roll off silence/ambient noise floor below 35 RMS
+                        val gateFactor = if (gateEnabled && rawRms < 35.0) {
+                            val ratio = (rawRms / 35.0)
+                            ratio * ratio
+                        } else {
+                            1.0
+                        }
+
                         var sumSquares = 0.0
                         for (i in 0 until shortBuffer.size) {
                             val sample = shortBuffer[i]
-                            val amplified = sample * currentGain
+                            val gated = (sample * gateFactor).toFloat()
+                            val amplified = gated * currentGain
                             // Soft-knee limiter: smooth analog saturation above +/- 28000 to prevent digital clipping
                             val processed = when {
                                 amplified > 28000f -> 28000.0 + 4767.0 * Math.tanh((amplified - 28000.0) / 4767.0)
@@ -195,7 +274,7 @@ class PhoneMicStreamer(
                         }
                         if (chunkCounter % 50 == 0) {
                             val codecState = if (opusEncoder?.isAvailable() == true) "Opus (compressed)" else "PCM (fallback)"
-                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}, gain=${String.format(java.util.Locale.US, "%.2f", currentGain)}x, codec=$codecState")
+                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)} (raw=${String.format("%.1f", rawRms)}), gain=${String.format(java.util.Locale.US, "%.2f", currentGain)}x, NS=${_isNoiseSuppressionEnabled.value}, AEC=${_isEchoCancellationEnabled.value}, gate=$gateEnabled, codec=$codecState")
                         }
 
                         val encoder = opusEncoder
@@ -248,6 +327,20 @@ class PhoneMicStreamer(
             Log.w(TAG, "Error releasing Opus encoder", e)
         }
         opusEncoder = null
+
+        try {
+            noiseSuppressor?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing NoiseSuppressor", e)
+        }
+        noiseSuppressor = null
+
+        try {
+            echoCanceler?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing AcousticEchoCanceler", e)
+        }
+        echoCanceler = null
 
         try {
             gainControl?.release()

@@ -80,6 +80,9 @@ class DeckConnectionManager(
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
     val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
     val micGain: StateFlow<Float> = phoneMicStreamer.gainFactor
+    val isNoiseSuppressionEnabled: StateFlow<Boolean> = phoneMicStreamer.isNoiseSuppressionEnabled
+    val isEchoCancellationEnabled: StateFlow<Boolean> = phoneMicStreamer.isEchoCancellationEnabled
+    val isNoiseGateEnabled: StateFlow<Boolean> = phoneMicStreamer.isNoiseGateEnabled
 
     fun setMicSourceMode(mode: MicSourceMode) {
         phoneMicStreamer.setSourceMode(mode)
@@ -87,6 +90,18 @@ class DeckConnectionManager(
 
     fun setMicGain(gain: Float) {
         phoneMicStreamer.setGainFactor(gain)
+    }
+
+    fun setNoiseSuppression(enabled: Boolean) {
+        phoneMicStreamer.setNoiseSuppression(enabled)
+    }
+
+    fun setEchoCancellation(enabled: Boolean) {
+        phoneMicStreamer.setEchoCancellation(enabled)
+    }
+
+    fun setNoiseGate(enabled: Boolean) {
+        phoneMicStreamer.setNoiseGate(enabled)
     }
 
     private var reconnectAttempt = 0
