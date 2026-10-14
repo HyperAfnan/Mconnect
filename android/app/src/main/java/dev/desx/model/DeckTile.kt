@@ -3,7 +3,6 @@ package dev.desx.model
 import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -84,10 +83,5 @@ class DeckLayoutManager(context: Context) {
         } catch (e: Exception) {
             defaultTiles()
         }
-    }
-
-    fun saveTiles(tiles: List<DeckTile>) {
-        val raw = json.encodeToString(tiles)
-        prefs.edit().putString(KEY_TILES, raw).apply()
     }
 }

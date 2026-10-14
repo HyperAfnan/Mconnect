@@ -1,9 +1,3 @@
 <resources>
     <string name="app_name">desx</string>
-    <string name="discovery_title">Control Deck Discovery</string>
-    <string name="searching_hosts">Searching for Arch Linux hosts…</string>
-    <string name="no_hosts_found">No desx daemons found on this Wi-Fi yet.</string>
-    <string name="scan_qr_prompt">Scan Terminal QR Code</string>
-    <string name="pair_button">Pair Machine</string>
-    <string name="connect_button">Connect</string>
 </resources>

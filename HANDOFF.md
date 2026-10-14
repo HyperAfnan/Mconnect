@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Studio Audio Enhancements Suite: All 4 Phases Complete & Verified 🎉)
+2026-10-14 (Comprehensive Codebase Audit & Dead Code Removal / Protocol Alignment Complete ✅)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -48,30 +48,43 @@
 - **Phase 3 (Hardware Opus Compression & Decoding):** `MediaCodec` 48 kbps Opus on Android, native `opus = "0.4.0"` decoding on Linux.
 - **Phase 4 (Live VU Meter UI):** Dynamic RMS bar in `DeckScreen.kt`.
 
-### 3. System Status:
+### 3. Code Quality Audit & Dead Code Removal (Delivered ✅):
+- **Central Issue Tracker (`issues.md`):** Cataloged all 13 architectural bottlenecks, concurrency traps, and memory leaks across the Android app and protocol.
+- **Dead Code Cleanup (COMPLETE):**
+  - Removed unreferenced imports `DiscoveredDeck` from `PairingManager.kt` and `Icons.Filled.CheckCircle` from `PairingScreen.kt`.
+  - Removed 6 unused dead string resources from `strings.xml`.
+  - Removed dead persistence method `saveTiles()` and unused `encodeToString` from `DeckTile.kt`.
+- **Protocol Alignment (COMPLETE):**
+  - Aligned `protocol/v1.md` with active implementations: documented canonical `discord_vc_state` keys (`in_vc`, `channel_title`, `is_recording`, `is_mic_active`).
+  - Documented 1-byte adaptive audio frame prefixes (`0x01` Opus compressed vs `0x00` raw PCM fallback) and circular jitter buffer pipeline in `protocol/v1.md`.
+- **Build & Test Verification:**
+  - Rust tests: 17/17 passing (`cargo test` in 0.13s).
+  - Android build: `assembleDebug` passed cleanly in 10s.
+
+### 4. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 16s).
+- **Android App:** Built cleanly (`assembleDebug` in 10s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **AudioSource.CAMCORDER over MIC for Radius Expansion:**
-   - Handset `MIC` source activates the bottom phone microphone tuned with close-talking cardioid polar pattern and high-pass telephony filters, requiring the user to hold the phone within 5cm.
-   - `CAMCORDER` source activates the top/secondary microphone array configured for far-field omnidirectional room pickup (1-5m radius), ideal for a desk-mounted phone deck.
-2. **Soft-Knee Saturation Limiter (`tanh`) vs Hard Clamping:**
-   - Hard clamping (`coerceIn(-32768, 32767)`) produces harsh odd-harmonic digital distortion when boosted gain clips against maximum 16-bit integers.
-   - The hyperbolic tangent (`tanh`) soft-knee limiter compresses loud peaks smoothly into the upper 4767 headroom values, preserving warm analog-style timbre without square-wave distortion.
-3. **Dual Layer Noise Suppression (Hardware DSP + Software Quadratic Gate):**
-   - Hardware `NoiseSuppressor` uses OEM acoustic algorithms directly on the audio DSP chip to remove stationary frequencies (keyboard clicks, computer hum).
-   - The software quadratic noise gate (<35 raw RMS) ensures that even when hardware effects are absent or weak, ambient pauses transition to clean black background without cutting off spoken words.
-4. **Instant In-App Tuning UI with Preference Persistence:**
-   - Users can dial in their gain and toggle DSP effects directly on the deck screen while watching the live VU meter and hearing their voice in Discord, with preferences persisting across sessions.
+1. **Cataloging Technical Debt in `issues.md`:**
+   - Centralizing all 13 discovered issues in a standardized tracking document enables systematic prioritization from Critical (ISSUE-01 DeckScreen monolith) to High (ISSUE-02 camera executor leak, ISSUE-03 blocking disk I/O, ISSUE-04 callback memory leak).
+2. **Protocol Alignment over Code Divergence:**
+   - Instead of breaking running Rust/Android code, `protocol/v1.md` was updated to accurately specify the wire format and adaptive Opus audio framing (`0x01` / `0x00`) currently active in production.
+3. **Dead Code Elimination Prioritization:**
+   - Cleaned up unreferenced imports, dead strings, and unused layout persistence methods first, reducing build noise and compiler warnings.
 
 ---
 
-## 🚀 Next Steps
-1. **Live User Experience & VC Testing:**
-   - User downloads the updated APK from `http://10.202.125.50:8080/app-debug.apk` onto the phone.
-   - Place phone on desk at 1–2m distance, join Discord VC, and verify far-field room pickup, volume boost, and noise suppression live with voice chat friends.
+## 🚀 Next Steps (Prioritized from `issues.md`)
+1. **Fix High-Severity Concurrency & Memory Leaks:**
+   - **ISSUE-02:** Fix `PairingScreen.kt` camera thread executor leak using `DisposableEffect`.
+   - **ISSUE-03:** Offload `saveRecordingChunk` Base64 decoding and file write in `DeckConnectionManager.kt` to `Dispatchers.IO`.
+   - **ISSUE-04:** Add timeout eviction and disconnect cleanup to `pendingCommandCallbacks` in `DeckConnectionManager.kt`.
+2. **Optimize Audio Pipeline Buffer Allocations (ISSUE-05):**
+   - Cache `MediaCodec.BufferInfo` in `OpusEncoderWrapper.kt` and eliminate redundant `toByteString()` intermediate byte copies.
+3. **Modularize `DeckScreen.kt` Monolith (ISSUE-01):**
+   - Break the 948-line Composable into isolated subcomponents to stop full-screen recompositions from 25Hz VU meter updates.
