@@ -37,10 +37,12 @@ class DeckDiscoveryService(private val context: Context) {
             // Acquire MulticastLock to ensure mDNS packets are not filtered by Android power-saving
             if (multicastLock == null) {
                 multicastLock = wifiManager?.createMulticastLock("desx_mdns_lock")?.apply {
-                    setReferenceCounted(true)
+                    setReferenceCounted(false)
                 }
             }
-            multicastLock?.acquire()
+            if (multicastLock?.isHeld != true) {
+                multicastLock?.acquire()
+            }
 
             val listener = object : NsdManager.DiscoveryListener {
                 override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {

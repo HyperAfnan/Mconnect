@@ -155,6 +155,8 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   `multicastLock` is configured with `setReferenceCounted(true)`. If discovery is restarted multiple times, a single `release()` fails to release the lock.
 - **Remediation:**
   Change to `setReferenceCounted(false)` so a single `release()` unconditionally releases the hardware lock.
+- **Resolution:**
+  Changed `multicastLock` configuration to `setReferenceCounted(false)` and guarded `acquire()` with `if (multicastLock?.isHeld != true)`. A single call to `stopDiscovery()` unconditionally and safely releases the hardware multicast filter lock, preventing Wi-Fi chip battery drain across multiple discovery sessions.
 
 ---
 

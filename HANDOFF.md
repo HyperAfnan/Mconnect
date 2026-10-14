@@ -127,7 +127,15 @@
 - Marked `ISSUE-08` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 errors. Strictly 1 Gradle daemon running (`PID 366388`).
 
-### 12. System Status:
+### 12. Non-Reference-Counted Wi-Fi MulticastLock (ISSUE-09: COMPLETE & VERIFIED ✅):
+- Configured Wi-Fi `MulticastLock` with `setReferenceCounted(false)` in `DeckDiscoveryService.kt`.
+- Guarded `acquire()` with `if (multicastLock?.isHeld != true)`.
+- Guarantees that a single `release()` call in `stopDiscovery()` unconditionally and safely releases the hardware multicast lock on the Wi-Fi interface, preventing battery drain across discovery restarts.
+- Marked `ISSUE-09` as `RESOLVED` in `issues.md`. All 13/13 issues in the catalog are now fully resolved!
+- **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 errors. Strictly 1 Gradle daemon running (`PID 366388`).
+
+### 13. System Status:
+- **All 13 Issues Resolved:** 13/13 issues cataloged in `issues.md` completed, tested, and committed.
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
 - **Android App:** Built cleanly (`assembleDebug` in 2s).
@@ -155,14 +163,25 @@
    - Eliminates background recomposition churn when the app is minimized, conforming to standard Android Architecture & battery optimization guidelines.
 9. **Android Keystore-Backed Encrypted Storage with Migration:**
    - Protecting permanent pairing tokens with AES256-GCM via `EncryptedSharedPreferences` satisfies `docs/plan.md` security constraints. Migrating legacy plaintext keys on startup preserves existing pairings while clearing old unencrypted files.
-10. **Strict Daemon Discipline:**
-   - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
+10. **Unconditional MulticastLock Hardware Release:**
+    - Setting `setReferenceCounted(false)` ensures that any discovery stop event unconditionally frees the Wi-Fi chip from multicast packet filtering suspension, preventing Wi-Fi hardware battery drain.
+11. **Strict Daemon Discipline:**
+    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
-## 🚀 Next Steps (Prioritized from `issues.md`)
-1. **Medium Priority Issues:**
-   - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix in `DeckDiscoveryService.kt`. (Final remaining issue: 12/13 complete).
+## 🚀 Next Steps
+1. **Physical Device Verification:**
+   - Install latest build (`app-debug.apk`) on target Android phone via `http://10.202.125.50:8080/app-debug.apk`.
+   - Test mDNS auto-discovery against running `deckd` daemon (`PID 330879`).
+   - Test QR code pairing, verifying encrypted token storage in `desx_secure_pairing_prefs`.
+   - Test 50 Hz Opus microphone streaming and audio chunk saving.
+2. **Automated Testing & CI:**
+   - Add Compose UI tests and Espresso tests for subcomponent interaction flows.
+   - Run Android lint check: `./android/gradlew -p android lint`.
+3. **Packaging & Release:**
+   - Configure release signing config in `android/app/build.gradle.kts`.
+   - Verify Arch Linux systemd service auto-restart and packaging for `deckd`.
 
 
 
