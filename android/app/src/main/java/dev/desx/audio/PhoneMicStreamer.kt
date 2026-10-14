@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 import android.content.Context
 import android.media.AudioManager
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class PhoneMicStreamer(
     private val context: Context,
@@ -31,7 +33,8 @@ class PhoneMicStreamer(
         const val CHANNEL_CONFIG = AudioFormat.CHANNEL_IN_MONO
         const val AUDIO_FORMAT = AudioFormat.ENCODING_PCM_16BIT
         // 960 samples @ 48kHz = 20ms of audio, 16-bit mono = 1920 bytes
-        const val CHUNK_SIZE_BYTES = 1920
+        const val CHUNK_SAMPLES = 960
+        const val CHUNK_SIZE_BYTES = CHUNK_SAMPLES * 2
     }
 
     @SuppressLint("MissingPermission")
@@ -86,31 +89,34 @@ class PhoneMicStreamer(
             isStreaming.set(true)
 
             streamingJob = scope.launch {
-                val buffer = ByteArray(CHUNK_SIZE_BYTES)
+                val shortBuffer = ShortArray(CHUNK_SAMPLES)
+                val byteBuffer = ByteBuffer.allocate(CHUNK_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 var chunkCounter = 0
                 while (isActive && isStreaming.get()) {
                     var offset = 0
-                    while (offset < buffer.size && isActive && isStreaming.get()) {
-                        val bytesRead = activeRecord.read(buffer, offset, buffer.size - offset)
-                        if (bytesRead > 0) {
-                            offset += bytesRead
-                        } else if (bytesRead < 0) {
-                            Log.w(TAG, "AudioRecord read error: $bytesRead")
+                    while (offset < shortBuffer.size && isActive && isStreaming.get()) {
+                        val samplesRead = activeRecord.read(shortBuffer, offset, shortBuffer.size - offset)
+                        if (samplesRead > 0) {
+                            offset += samplesRead
+                        } else if (samplesRead < 0) {
+                            Log.w(TAG, "AudioRecord read error: $samplesRead")
                             break
                         }
                     }
-                    if (offset == buffer.size) {
+                    if (offset == shortBuffer.size) {
                         chunkCounter++
+                        byteBuffer.clear()
+                        var sumSquares = 0.0
+                        for (i in 0 until shortBuffer.size) {
+                            val sample = shortBuffer[i]
+                            byteBuffer.putShort(sample)
+                            sumSquares += sample.toLong() * sample.toLong()
+                        }
                         if (chunkCounter % 50 == 0) {
-                            var sumSquares = 0.0
-                            for (i in 0 until buffer.size step 2) {
-                                val s = ((buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)).toShort()
-                                sumSquares += s * s
-                            }
-                            val rms = Math.sqrt(sumSquares / (buffer.size / 2))
+                            val rms = Math.sqrt(sumSquares / shortBuffer.size)
                             Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}")
                         }
-                        onAudioChunk(buffer.copyOf())
+                        onAudioChunk(byteBuffer.array().copyOf())
                     }
                 }
             }

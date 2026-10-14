@@ -26,8 +26,8 @@ static RECORD_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
 static MIC_STDIN: LazyLock<Arc<Mutex<Option<ChildStdin>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-static MIC_MODULE_ID: LazyLock<Arc<Mutex<Option<String>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
+static MIC_MODULE_IDS: LazyLock<Arc<Mutex<Vec<String>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
 static PACAT_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
@@ -321,7 +321,7 @@ pub async fn toggle_vc_record() -> Result<String, String> {
     }
 }
 
-/// Sets up PipeWire virtual microphone sink and launches pacat feeder
+/// Sets up PipeWire virtual microphone sink, remaps to true source, and launches pacat feeder
 pub async fn start_phone_mic() -> Result<String, String> {
     let mut stdin_lock = MIC_STDIN.lock().await;
     if stdin_lock.is_some() {
@@ -333,7 +333,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
     if let Ok(output) = Command::new("pactl").arg("list").arg("short").arg("modules").output() {
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines() {
-            if line.contains("sink_name=desx_mic") {
+            if line.contains("desx_mic") {
                 if let Some(mod_id) = line.split_whitespace().next() {
                     let _ = Command::new("pactl").arg("unload-module").arg(mod_id).status();
                 }
@@ -342,46 +342,70 @@ pub async fn start_phone_mic() -> Result<String, String> {
     }
 
     // 1. Create PipeWire null sink with explicit mono format and rate
-    let output = Command::new("pactl")
+    let sink_out = Command::new("pactl")
         .arg("load-module")
         .arg("module-null-sink")
-        .arg("sink_name=desx_mic")
-        .arg("sink_properties=device.description=\"desx_Phone_Microphone\"")
+        .arg("sink_name=desx_mic_sink")
+        .arg("sink_properties=device.description=\"desx_Mic_Sink\"")
         .arg("rate=48000")
         .arg("channels=1")
         .arg("channel_map=mono")
         .output()
         .map_err(|e| format!("Failed to load null sink module: {}", e))?;
 
-    let module_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !module_id.chars().all(|c| c.is_ascii_digit()) {
-        warn!(output = %module_id, "Failed to load desx_mic null-sink");
-    } else {
-        let mut mod_lock = MIC_MODULE_ID.lock().await;
-        *mod_lock = Some(module_id);
+    let sink_mod_id = String::from_utf8_lossy(&sink_out.stdout).trim().to_string();
+    if !sink_mod_id.chars().all(|c| c.is_ascii_digit()) || sink_mod_id.is_empty() {
+        warn!(output = %sink_mod_id, "Failed to load desx_mic_sink");
+        return Err(format!("Failed to load null sink: {}", sink_mod_id));
     }
 
-    // 2. Set default source to desx_mic.monitor so Discord and apps pick it up
+    // 2. Create PipeWire remap source to register as a genuine Audio/Source (microphone)
+    let remap_out = Command::new("pactl")
+        .arg("load-module")
+        .arg("module-remap-source")
+        .arg("master=desx_mic_sink.monitor")
+        .arg("source_name=desx_mic")
+        .arg("source_properties=device.description=\"desx_Phone_Microphone\"")
+        .arg("channels=1")
+        .arg("channel_map=mono")
+        .output()
+        .map_err(|e| format!("Failed to load remap source module: {}", e))?;
+
+    let remap_mod_id = String::from_utf8_lossy(&remap_out.stdout).trim().to_string();
+    if !remap_mod_id.chars().all(|c| c.is_ascii_digit()) || remap_mod_id.is_empty() {
+        let _ = Command::new("pactl").arg("unload-module").arg(&sink_mod_id).status();
+        warn!(output = %remap_mod_id, "Failed to load desx_mic remap source");
+        return Err(format!("Failed to load remap source: {}", remap_mod_id));
+    }
+
+    {
+        let mut mod_lock = MIC_MODULE_IDS.lock().await;
+        mod_lock.clear();
+        mod_lock.push(remap_mod_id);
+        mod_lock.push(sink_mod_id);
+    }
+
+    // 3. Set default source to the remapped true microphone source 'desx_mic'
     let _ = Command::new("pactl")
         .arg("set-default-source")
-        .arg("desx_mic.monitor")
+        .arg("desx_mic")
         .status();
 
-    // 3. Normalize volume to 100% and ensure unmuted
-    let _ = Command::new("pactl").arg("set-sink-volume").arg("desx_mic").arg("100%").status();
-    let _ = Command::new("pactl").arg("set-source-volume").arg("desx_mic.monitor").arg("100%").status();
-    let _ = Command::new("pactl").arg("set-sink-mute").arg("desx_mic").arg("0").status();
-    let _ = Command::new("pactl").arg("set-source-mute").arg("desx_mic.monitor").arg("0").status();
+    // 4. Normalize volume to 100% and ensure unmuted on both sink and source
+    let _ = Command::new("pactl").arg("set-sink-volume").arg("desx_mic_sink").arg("100%").status();
+    let _ = Command::new("pactl").arg("set-source-volume").arg("desx_mic").arg("100%").status();
+    let _ = Command::new("pactl").arg("set-sink-mute").arg("desx_mic_sink").arg("0").status();
+    let _ = Command::new("pactl").arg("set-source-mute").arg("desx_mic").arg("0").status();
 
-    // 4. Spawn pacat feeder reading from stdin with low-latency parameters
+    // 5. Spawn pacat feeder reading from stdin into desx_mic_sink with 100ms latency headroom
     let mut child = Command::new("pacat")
         .arg("--playback")
-        .arg("--device=desx_mic")
+        .arg("--device=desx_mic_sink")
         .arg("--format=s16le")
         .arg("--rate=48000")
         .arg("--channels=1")
-        .arg("--latency-msec=20")
-        .arg("--process-time-msec=10")
+        .arg("--latency-msec=100")
+        .arg("--process-time-msec=40")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -403,7 +427,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
             .arg("Phone is now streaming microphone input to desktop")
             .spawn();
 
-        info!("Phone microphone active and feeding into desx_mic");
+        info!("Phone microphone active and feeding into desx_mic via desx_mic_sink");
         Ok("Phone microphone activated".to_string())
     } else {
         Err("Failed to open pacat stdin".to_string())
@@ -434,7 +458,7 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
     }
 }
 
-/// Stops phone microphone and cleans up PipeWire module
+/// Stops phone microphone and cleans up PipeWire modules
 pub async fn stop_phone_mic() -> Result<String, String> {
     {
         let mut stdin_lock = MIC_STDIN.lock().await;
@@ -449,12 +473,26 @@ pub async fn stop_phone_mic() -> Result<String, String> {
     }
     IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
 
-    let mut mod_lock = MIC_MODULE_ID.lock().await;
-    if let Some(mod_id) = mod_lock.take() {
-        let _ = Command::new("pactl")
-            .arg("unload-module")
-            .arg(&mod_id)
-            .status();
+    {
+        let mut mod_lock = MIC_MODULE_IDS.lock().await;
+        for mod_id in mod_lock.drain(..) {
+            let _ = Command::new("pactl")
+                .arg("unload-module")
+                .arg(&mod_id)
+                .status();
+        }
+    }
+
+    // Safety sweep for any lingering desx_mic modules
+    if let Ok(output) = Command::new("pactl").arg("list").arg("short").arg("modules").output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if line.contains("desx_mic") {
+                if let Some(mod_id) = line.split_whitespace().next() {
+                    let _ = Command::new("pactl").arg("unload-module").arg(mod_id).status();
+                }
+            }
+        }
     }
 
     let _ = Command::new("notify-send")
@@ -463,7 +501,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         .arg("Phone microphone stopped")
         .spawn();
 
-    info!("Phone microphone stopped");
+    info!("Phone microphone stopped and all virtual audio modules unloaded");
     Ok("Phone microphone stopped".to_string())
 }
 
@@ -486,5 +524,21 @@ mod tests {
         if state.in_vc {
             assert!(state.channel_title.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn test_phone_mic_lifecycle() {
+        let start_res = start_phone_mic().await;
+        assert!(start_res.is_ok(), "start_phone_mic failed: {:?}", start_res);
+        assert!(IS_MIC_ACTIVE.load(Ordering::SeqCst));
+
+        // Verify pactl recognizes the remapped source desx_mic
+        let output = std::process::Command::new("pactl").arg("list").arg("short").arg("sources").output().unwrap();
+        let sources = String::from_utf8_lossy(&output.stdout);
+        assert!(sources.contains("desx_mic"), "desx_mic source should exist in pactl sources: {}", sources);
+
+        let stop_res = stop_phone_mic().await;
+        assert!(stop_res.is_ok(), "stop_phone_mic failed: {:?}", stop_res);
+        assert!(!IS_MIC_ACTIVE.load(Ordering::SeqCst));
     }
 }

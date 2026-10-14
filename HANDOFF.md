@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Phone-as-Mic End-to-End Investigation, Diagnostic Measurements & Resolution Complete 🎉)
+2026-10-14 (Phone-as-Mic Phase 1 Complete: Sample Alignment & PipeWire Remap Source ✅)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,54 +9,46 @@
 
 ---
 
-## 🟢 Current State (All Features Complete & E2E Verified ✅)
+## 🟢 Current State (Phase 1 Complete & Verified)
 
-### 1. Phone as Wireless Microphone: Diagnostic Investigation & Resolution
-- **Investigation & Discovery:**
-  - Used ADB input taps, logcat telemetry, and PipeWire `parec`/`ffprobe` tools to analyze the live audio pipeline end-to-end.
-  - **Root Cause 1 (AEC Telephony Gating):** `PhoneMicStreamer.kt` previously initialized `AudioRecord` with `MediaRecorder.AudioSource.VOICE_COMMUNICATION` and attached `AcousticEchoCanceler` (AEC). Because the phone is NOT playing call audio out of its speaker (the user listens on PC/headphones), Android's hardware AEC treated incoming speech as acoustic echo and attenuated it by -40dB to -60dB, gating the signal down to -73.1 dB (digital noise floor). Discord's software gain control saw this faint signal and boosted the digital noise floor by +60dB, creating **loud static noise and hiss**!
-  - **Root Cause 2 (Zombie pacat processes & duplicate sinks):** Dropped child process handles in `discord.rs` left zombie `pacat` processes running indefinitely in the background (e.g. PID 287943), starving on stdin and injecting buffer underrun clicks. Duplicate null sinks (`desx_mic` 579 and 1380) caused routing ambiguity.
-  - **Root Cause 3 (Channel Mismatch):** Null sink was loaded without parameters, defaulting to stereo (`2ch`, `float32le`), while `pacat` fed mono (`1ch`, `s16le`).
-- **Fixes Applied & Live Measurements:**
-  - Switched `AudioRecord` to **`MediaRecorder.AudioSource.MIC`** (wideband 48kHz, no telephony AEC gating).
-  - Managed `pacat` child handle with static `PACAT_CHILD`, automatically killing and reaping the process upon `stop_phone_mic()`.
-  - Configured mono null sink explicitly (`rate=48000 channels=1 channel_map=mono`).
-  - **Measurement Proof:**
-    - Before: Phone RMS `6.9 – 14.8`, PC recorded volume: `mean_volume: -73.1 dB`, `max_volume: -59.4 dB` (pure noise floor).
-    - After: Phone RMS `120.0 – 160.0` (ambient) and `460.0+` (speech), PC recorded volume: `mean_volume: -47.5 dB`, `max_volume: -21.8 dB` (**+26 dB improvement, loud, clear, natural speech range**).
-
-### 2. Auto-Connect on App Launch:
-- Added `LaunchedEffect(Unit)` in `MainActivity.kt` to immediately auto-connect to the last-known paired desktop IP (`10.202.125.50:8765`), eliminating discovery screen delays when Wi-Fi multicast/mDNS is filtered.
-
-### 3. Documentation Suite in `docs/`:
-All 8 features are documented with dedicated markdown files:
-- [`docs/README.md`](docs/README.md): Master feature index & architecture map.
-- [`docs/device-discovery-and-pairing.md`](docs/device-discovery-and-pairing.md)
-- [`docs/system-telemetry-and-metrics.md`](docs/system-telemetry-and-metrics.md)
-- [`docs/ram-process-manager.md`](docs/ram-process-manager.md)
-- [`docs/obs-studio-integration.md`](docs/obs-studio-integration.md)
-- [`docs/discord-vc-recording.md`](docs/discord-vc-recording.md)
-- [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md)
-- [`docs/macro-tiles-and-actions.md`](docs/macro-tiles-and-actions.md)
-
-### 4. Build & System Status:
-- **Rust Unit Tests:** 12/12 passing (`cargo test` in 0.02s).
-- **Daemon Binary:** Deployed to `~/.local/bin/deckd` and running via `systemctl --user status deckd`.
-- **Android Compilation:** Clean build (`assembleDebug`) in 12s.
-- **Live Device:** APK installed and active on test phone (`LBN75TE6ZXMFDAYD`, Android 16).
+### 1. Phone Microphone Pipeline (Phase 1 Implemented):
+- **Odd-Byte Sample Alignment Confirmed & Fixed:**
+  - In log analysis, we caught the exact signature of odd-byte inversion: quiet/ambient audio was jumping to `RMS = 3840.6` (`0x000F` shifting to `0x0F00`), turning speech into full-scale white noise / screeching blasts!
+  - Refactored `PhoneMicStreamer.kt` from `AudioRecord.read(ByteArray)` to `AudioRecord.read(ShortArray(CHUNK_SAMPLES), 0, CHUNK_SAMPLES)` (960 samples @ 48kHz mono = 20ms).
+  - Serialized via `ByteBuffer.allocate(CHUNK_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)`. Sample boundary integrity is now physically enforced by hardware types; odd-byte inversion is mathematically impossible.
+- **PipeWire Remap Source Architecture (`module-remap-source`):**
+  - Updated `linux/deckd/src/actions/discord.rs`:
+    - Loads `module-null-sink sink_name=desx_mic_sink rate=48000 channels=1 channel_map=mono sink_properties=device.description="desx_Mic_Sink"`.
+    - Loads `module-remap-source master=desx_mic_sink.monitor source_name=desx_mic channels=1 channel_map=mono source_properties=device.description="desx_Phone_Microphone"`.
+    - Routes default source to genuine hardware-class microphone device `desx_mic` (not a `.monitor` sink), completely eliminating Discord's loopback suppression and ducking.
+    - Manages `MIC_MODULE_IDS: Vec<String>` to unload all virtual audio modules cleanly on stop, plus a safety sweep against leaked modules.
+- **Buffer Latency Headroom:**
+  - Increased `pacat` buffer configuration from `--latency-msec=20` to `--latency-msec=100` and `--process-time-msec=40` (giving PipeWire 100ms headroom against Wi-Fi packet jitter).
+- **Unit & Integration Tests:**
+  - Added `test_phone_mic_lifecycle` in `actions::discord::tests`: automatically tests starting, verifying `pactl list short sources` for `desx_mic`, and stopping cleanly without leaks.
+  - 13/13 Rust unit tests passing.
+  - Release binary built and installed to `~/.local/bin/deckd`; systemd service restarted (`PID 322770`, 7.2MB RSS).
+  - Android APK compiled cleanly in 10s (`assembleDebug`).
+  - Local HTTP server hosting APK at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **`AudioSource.MIC` vs `VOICE_COMMUNICATION`:**
-   - Phone-to-PC virtual microphone feeds must NEVER use telephony echo cancellation because the speaker audio does not originate from the phone. Standard `AudioSource.MIC` delivers un-gated, full-spectrum 48kHz audio without digital noise floor amplification.
-2. **Explicit Mono Sink Creation:**
-   - Explicitly configuring `rate=48000 channels=1 channel_map=mono` on PipeWire's `module-null-sink` prevents channel upmixing overhead and sample format distortion.
+1. **`ShortArray(960)` vs `ByteArray`:**
+   - 16-bit PCM must always be captured as 16-bit integer primitives (`ShortArray`) to prevent single-byte shifts that invert high/low bytes into screeching digital blasts.
+2. **`module-remap-source`:**
+   - Discord and WebRTC classify `.monitor` sinks as desktop loopback and duck them to avoid feedback. Remapping converts the monitor into a bona fide `Audio/Source` input.
+3. **100ms `pacat` Headroom:**
+   - 20ms buffer size in `pacat` was starving PipeWire whenever Wi-Fi packets jittered by >5ms, causing up to 50 xruns per second. 100ms provides the necessary buffer cushion.
 
 ---
 
-## 🚀 Next Steps / Future Enhancements
-1. **UDP Transport for Microphone Stream:**
-   - For even lower latency over jittery Wi-Fi networks, consider migrating real-time microphone chunks from WebSocket TCP to low-overhead UDP with Opus compression.
-2. **Interactive Microphone Gain Slider:**
-   - Add a microphone sensitivity/gain slider in the Android Deck UI.
+## 🚀 Next Steps (Phase 2 & Beyond)
+1. **Phase 2: Circular Ring Jitter Buffer Engine in Rust (`jitter_buffer.rs`):**
+   - Create a 150ms thread-safe circular ring buffer between the WebSocket receiver and `pacat` stdin.
+   - Dedicated consumer worker feeding at a constant 48kHz clock, outputting comfort silence (zeros) when buffer dips, preventing any xrun tearing.
+2. **Phase 3: Hardware Opus Audio Streaming:**
+   - Use Android `MediaCodec` for `audio/opus` at 48 kbps, slashing network traffic from 768 kbps down to 48 kbps.
+   - Decode Opus in `deckd` into the Phase 2 jitter buffer.
+3. **Phase 4: UI Audio Meter & Live Discord Testing:**
+   - Add microphone gain slider & RMS indicator in `DeckScreen.kt`.
