@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
                 ) {
                     var currentScreen by remember { mutableStateOf(ScreenState.DISCOVERY) }
                     val decks by discoveryService.discoveredDecks.collectAsState()
+                    val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsState()
                     val isSearching by discoveryService.isSearching.collectAsState()
                     val connectionStatus by connectionManager.status.collectAsState()
                     val connectedHost by connectionManager.connectedHost.collectAsState()
@@ -126,8 +127,8 @@ class MainActivity : ComponentActivity() {
                         ScreenState.DISCOVERY -> {
                             DiscoveryScreen(
                                 decks = decks,
+                                pairedDaemonIds = pairedDaemonIds,
                                 isSearching = isSearching,
-                                pairingManager = pairingManager,
                                 onRefresh = {
                                     discoveryService.stopDiscovery()
                                     discoveryService.startDiscovery()

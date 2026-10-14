@@ -24,15 +24,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.desx.model.DiscoveredDeck
-import dev.desx.pairing.PairingManager
 import dev.desx.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiscoveryScreen(
     decks: List<DiscoveredDeck>,
+    pairedDaemonIds: Set<String>,
     isSearching: Boolean,
-    pairingManager: PairingManager,
     onRefresh: () -> Unit,
     onOpenQrScanner: () -> Unit,
     onConnectToDeck: (DiscoveredDeck) -> Unit
@@ -108,7 +107,7 @@ fun DiscoveryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     items(decks, key = { it.instanceName }) { deck ->
-                        val isPaired = deck.daemonId.isNotEmpty() && pairingManager.isPaired(deck.daemonId)
+                        val isPaired = deck.daemonId.isNotEmpty() && deck.daemonId in pairedDaemonIds
                         DeckItemCard(
                             deck = deck,
                             isPaired = isPaired,

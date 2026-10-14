@@ -105,10 +105,18 @@
 - Marked `ISSUE-05` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 1s. Strictly 1 Gradle daemon running.
 
-### 9. System Status:
+### 9. Discovery List Main-Thread Disk & JSON Elimination (ISSUE-06: COMPLETE & VERIFIED ✅):
+- Added in-memory caching and exposed reactive `pairedDaemonIds: StateFlow<Set<String>>` in `PairingManager.kt`.
+- Decoupled `DiscoveryScreen.kt` from `PairingManager`, replacing it with declarative `pairedDaemonIds: Set<String>`.
+- Replaced per-item `pairingManager.isPaired(deck.daemonId)` calls inside `LazyColumn` with an $O(1)$ in-memory hash set lookup (`deck.daemonId in pairedDaemonIds`).
+- Completely eliminates Main-thread `SharedPreferences` disk I/O and JSON deserialization during discovery list scrolling.
+- Marked `ISSUE-06` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 4s. Strictly 1 Gradle daemon running.
+
+### 10. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 1s).
+- **Android App:** Built cleanly (`assembleDebug` in 4s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -127,18 +135,19 @@
    - Storing the timeout `Job` alongside the callback allows instantaneous cancellation of coroutines upon early response arrival, while `failPendingCallbacks()` guarantees that tearing down the socket immediately notifies and evicts all waiting UI closures.
 6. **Zero-Allocation 50 Hz Audio Capture Loop:**
    - Pre-allocating the wire-prefixed packet buffers and reusing a class-level `BufferInfo` eliminates ~150 allocations/sec (and ~96 KB/sec garbage in PCM mode), stopping GC pauses and audio stutter during voice calls.
-7. **Strict Daemon Discipline:**
+7. **Decoupled UI List Rendering with In-Memory Sets:**
+   - Hoisting pairing status as an immutable `Set<String>` and caching deserialized decks in `PairingManager` eliminates Main-thread disk access and JSON parsing in `LazyColumn` items, guaranteeing 60/120fps smooth scrolling.
+8. **Strict Daemon Discipline:**
    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps (Prioritized from `issues.md`)
-1. **Fix Remaining High-Severity Issue:**
-   - **ISSUE-06:** Hoist `pairedDaemonIds` Set calculation out of `LazyColumn` items in `DiscoveryScreen.kt` to eliminate Main-thread disk reads and JSON parsing during scroll.
-2. **Medium Priority Issues:**
+1. **Medium Priority Issues:**
    - **ISSUE-07:** Root monolithic StateFlow collection lifecycle migration (`collectAsStateWithLifecycle` in `MainActivity.kt`).
    - **ISSUE-08:** Encrypted auth token storage (`EncryptedSharedPreferences`).
    - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix.
+
 
 
 

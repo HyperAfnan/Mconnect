@@ -13,7 +13,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 | **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | RESOLVED |
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | RESOLVED |
 | **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | RESOLVED |
-| **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | OPEN |
+| **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | RESOLVED |
 | **ISSUE-07** | State / Architecture | `dev.desx.MainActivity.kt` | `setContent` | **MEDIUM** | OPEN |
 | **ISSUE-08** | Security / Storage | `dev.desx.pairing.PairingManager.kt` | `savePairing` | **MEDIUM** | OPEN |
 | **ISSUE-09** | Resource Trap | `dev.desx.discovery.DeckDiscoveryService.kt` | `multicastLock` | **MEDIUM** | OPEN |
@@ -115,6 +115,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Scrolling stutter and UI jank in discovery list.
 - **Remediation:**
   Compute `pairedDaemonIds: Set<String>` in a ViewModel/state holder and pass it as an immutable Set to `DiscoveryScreen`.
+- **Resolution:**
+  Added in-memory caching and exposed `pairedDaemonIds: StateFlow<Set<String>>` in `PairingManager`. Decoupled `DiscoveryScreen` by replacing raw `PairingManager` parameter with immutable `pairedDaemonIds: Set<String>`. Checking pairing status per list item is now an O(1) in-memory hash set lookup, eliminating Main-thread disk reads and JSON decoding during scroll.
+
 
 ---
 

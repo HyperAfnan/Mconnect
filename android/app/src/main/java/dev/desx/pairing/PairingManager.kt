@@ -2,6 +2,9 @@ package dev.desx.pairing
 
 import android.content.Context
 import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -21,6 +24,30 @@ class PairingManager(context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
+    private val _pairedDaemonIds = MutableStateFlow<Set<String>>(emptySet())
+    val pairedDaemonIds: StateFlow<Set<String>> = _pairedDaemonIds.asStateFlow()
+    private var cachedDecks: List<PairedDeck>? = null
+
+    init {
+        loadCachedDecks()
+    }
+
+    private fun loadCachedDecks(): List<PairedDeck> {
+        val raw = prefs.getString(KEY_PAIRED_DECKS, null)
+        val list = if (raw != null) {
+            try {
+                json.decodeFromString<List<PairedDeck>>(raw)
+            } catch (e: Exception) {
+                emptyList()
+            }
+        } else {
+            emptyList()
+        }
+        cachedDecks = list
+        _pairedDaemonIds.value = list.map { it.daemonId }.toSet()
+        return list
+    }
+
     companion object {
         private const val PREFS_NAME = "desx_pairing_prefs"
         private const val KEY_PAIRED_DECKS = "paired_decks"
@@ -38,12 +65,11 @@ class PairingManager(context: Context) {
         }
 
     fun getPairedDecks(): List<PairedDeck> {
-        val raw = prefs.getString(KEY_PAIRED_DECKS, null) ?: return emptyList()
-        return try {
-            json.decodeFromString<List<PairedDeck>>(raw)
-        } catch (e: Exception) {
-            emptyList()
-        }
+        return cachedDecks ?: loadCachedDecks()
+    }
+
+    fun getPairedDaemonIds(): Set<String> {
+        return _pairedDaemonIds.value
     }
 
     fun savePairing(payload: QrPayload, permanentToken: String = payload.pairingToken) {
@@ -57,6 +83,8 @@ class PairingManager(context: Context) {
                 authToken = permanentToken
             )
         )
+        cachedDecks = current
+        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
         val serialized = json.encodeToString(current)
         prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
     }
@@ -65,16 +93,20 @@ class PairingManager(context: Context) {
         val current = getPairedDecks().toMutableList()
         current.removeAll { it.daemonId == deck.daemonId }
         current.add(deck)
+        cachedDecks = current
+        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
         val serialized = json.encodeToString(current)
         prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
     }
 
     fun isPaired(daemonId: String): Boolean {
-        return getPairedDecks().any { it.daemonId == daemonId }
+        return daemonId in _pairedDaemonIds.value
     }
 
     fun removePairing(daemonId: String) {
         val current = getPairedDecks().filterNot { it.daemonId == daemonId }
+        cachedDecks = current
+        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
         val serialized = json.encodeToString(current)
         prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
     }
