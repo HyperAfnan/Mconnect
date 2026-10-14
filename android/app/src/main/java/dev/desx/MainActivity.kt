@@ -11,8 +11,10 @@ import androidx.compose.ui.Modifier
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
+import dev.desx.model.DeckLayoutManager
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
+import dev.desx.ui.DeckScreen
 import dev.desx.ui.DiscoveryScreen
 import dev.desx.ui.PairingScreen
 import dev.desx.ui.theme.DeckDarkBg
@@ -29,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var discoveryService: DeckDiscoveryService
     private lateinit var pairingManager: PairingManager
     private lateinit var connectionManager: DeckConnectionManager
+    private lateinit var layoutManager: DeckLayoutManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,6 +39,7 @@ class MainActivity : ComponentActivity() {
         discoveryService = DeckDiscoveryService(this)
         pairingManager = PairingManager(this)
         connectionManager = DeckConnectionManager(pairingManager)
+        layoutManager = DeckLayoutManager(this)
 
         setContent {
             DesxTheme {
@@ -48,12 +52,23 @@ class MainActivity : ComponentActivity() {
                     val isSearching by discoveryService.isSearching.collectAsState()
                     val connectionStatus by connectionManager.status.collectAsState()
                     val connectedHost by connectionManager.connectedHost.collectAsState()
+                    val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     LaunchedEffect(connectionStatus) {
-                        if (connectionStatus == ConnectionStatus.CONNECTED) {
-                            Toast.makeText(this@MainActivity, "Connected to $connectedHost", Toast.LENGTH_SHORT).show()
-                        } else if (connectionStatus == ConnectionStatus.AUTH_FAILED) {
-                            Toast.makeText(this@MainActivity, "Authentication failed. Please pair again.", Toast.LENGTH_LONG).show()
+                        when (connectionStatus) {
+                            ConnectionStatus.CONNECTED -> {
+                                currentScreen = ScreenState.CONTROL_DECK
+                            }
+                            ConnectionStatus.AUTH_FAILED -> {
+                                Toast.makeText(this@MainActivity, "Authentication failed. Re-pair device.", Toast.LENGTH_LONG).show()
+                                currentScreen = ScreenState.DISCOVERY
+                            }
+                            ConnectionStatus.DISCONNECTED -> {
+                                if (currentScreen == ScreenState.CONTROL_DECK) {
+                                    currentScreen = ScreenState.DISCOVERY
+                                }
+                            }
+                            else -> {}
                         }
                     }
 
@@ -93,18 +108,25 @@ class MainActivity : ComponentActivity() {
                                         authToken = payload.pairingToken
                                     )
                                     connectionManager.connect(pairedDeck)
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "Pairing saved! Connecting...",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    currentScreen = ScreenState.DISCOVERY
                                 }
                             )
                         }
 
                         ScreenState.CONTROL_DECK -> {
-                            // Implemented in Phase 4
+                            DeckScreen(
+                                connectedHost = connectedHost,
+                                connectionStatus = connectionStatus,
+                                tiles = tiles,
+                                onTriggerAction = { action, callback ->
+                                    connectionManager.sendCommand(action) { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onDisconnect = {
+                                    connectionManager.disconnect()
+                                    currentScreen = ScreenState.DISCOVERY
+                                }
+                            )
                         }
                     }
                 }
