@@ -2,6 +2,7 @@ package dev.desx.connection
 
 import android.os.Build
 import android.util.Log
+import dev.desx.audio.MicSourceMode
 import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
 import dev.desx.model.*
@@ -77,6 +78,11 @@ class DeckConnectionManager(
         sendAudioChunk(bytes)
     }
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
+    val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
+
+    fun setMicSourceMode(mode: MicSourceMode) {
+        phoneMicStreamer.setSourceMode(mode)
+    }
 
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null

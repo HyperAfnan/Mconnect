@@ -12,12 +12,20 @@ import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean
 
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Build
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+enum class MicSourceMode(val displayName: String, val audioSource: Int) {
+    CAMCORDER("Far-Field (Desk/Room)", MediaRecorder.AudioSource.CAMCORDER),
+    VOICE_RECOGNITION("Voice Recognition", MediaRecorder.AudioSource.VOICE_RECOGNITION),
+    MIC("Close-Talk (Handset)", MediaRecorder.AudioSource.MIC)
+}
 
 class PhoneMicStreamer(
     private val context: Context,
@@ -34,6 +42,19 @@ class PhoneMicStreamer(
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
+    private val _currentSourceMode = MutableStateFlow(MicSourceMode.CAMCORDER)
+    val currentSourceMode: StateFlow<MicSourceMode> = _currentSourceMode.asStateFlow()
+
+    fun setSourceMode(mode: MicSourceMode) {
+        if (_currentSourceMode.value == mode) return
+        _currentSourceMode.value = mode
+        Log.i(TAG, "Switched mic source mode to ${mode.displayName} (${mode.audioSource})")
+        if (isStreaming.get()) {
+            stopStreaming()
+            startStreaming()
+        }
+    }
+
     companion object {
         private const val TAG = "PhoneMicStreamer"
         const val SAMPLE_RATE = 48000
@@ -45,6 +66,55 @@ class PhoneMicStreamer(
     }
 
     @SuppressLint("MissingPermission")
+    private fun createAudioRecord(preferredSource: Int, bufferSize: Int): AudioRecord? {
+        val candidates = mutableListOf<Int>()
+        candidates.add(preferredSource)
+        if (!candidates.contains(MediaRecorder.AudioSource.CAMCORDER)) {
+            candidates.add(MediaRecorder.AudioSource.CAMCORDER)
+        }
+        if (!candidates.contains(MediaRecorder.AudioSource.VOICE_RECOGNITION)) {
+            candidates.add(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        }
+        if (!candidates.contains(MediaRecorder.AudioSource.MIC)) {
+            candidates.add(MediaRecorder.AudioSource.MIC)
+        }
+
+        for (source in candidates) {
+            try {
+                val record = AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    CHANNEL_CONFIG,
+                    AUDIO_FORMAT,
+                    bufferSize
+                )
+                if (record.state == AudioRecord.STATE_INITIALIZED) {
+                    Log.i(TAG, "AudioRecord initialized successfully with audioSource=$source")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && audioManager != null) {
+                        try {
+                            val inputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+                            for (dev in inputDevices) {
+                                if (dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                                    Log.d(TAG, "Available input builtin mic: id=${dev.id}, name=${dev.productName}")
+                                }
+                            }
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error inspecting audio devices", e)
+                        }
+                    }
+                    return record
+                } else {
+                    Log.w(TAG, "AudioRecord failed to initialize with audioSource=$source, releasing")
+                    record.release()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Exception creating AudioRecord for audioSource=$source", e)
+            }
+        }
+        return null
+    }
+
+    @SuppressLint("MissingPermission")
     fun startStreaming(): Boolean {
         if (isStreaming.get()) return true
 
@@ -52,32 +122,13 @@ class PhoneMicStreamer(
             val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             val bufferSize = minBufferSize.coerceAtLeast(CHUNK_SIZE_BYTES * 4)
 
-            // Standard MIC captures full 48kHz wideband audio without telephony echo gating
-            val record = AudioRecord(
-                MediaRecorder.AudioSource.MIC,
-                SAMPLE_RATE,
-                CHANNEL_CONFIG,
-                AUDIO_FORMAT,
-                bufferSize
-            )
-
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord failed to initialize with MIC, falling back to VOICE_RECOGNITION")
-                val fallbackRecord = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                    SAMPLE_RATE,
-                    CHANNEL_CONFIG,
-                    AUDIO_FORMAT,
-                    bufferSize
-                )
-                if (fallbackRecord.state != AudioRecord.STATE_INITIALIZED) {
-                    fallbackRecord.release()
-                    return false
-                }
-                audioRecord = fallbackRecord
-            } else {
-                audioRecord = record
+            // Primary source is CAMCORDER (desk/far-field pickup), fallback to VOICE_RECOGNITION, then MIC
+            val record = createAudioRecord(_currentSourceMode.value.audioSource, bufferSize)
+            if (record == null) {
+                Log.e(TAG, "Failed to initialize any AudioRecord source candidate")
+                return false
             }
+            audioRecord = record
 
             val activeRecord = audioRecord ?: return false
             val sessionId = activeRecord.audioSessionId
