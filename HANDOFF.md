@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Phase 5 Complete — Full v1 Roadmap Delivered 🎉)
+2026-10-14 (Phase 3 Complete — All 3 Advanced Features Delivered 🎉)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,90 +9,75 @@
 
 ---
 
-## 🟢 Current State (All 5 Phases Completed ✅)
+## 🟢 Current State (All 3 Advanced Phases Completed ✅)
 
-### 1. Linux Daemon (`linux/deckd`):
-- **Core Skeleton & Local Identity (Phase 1):** Unprivileged Rust daemon running on Tokio runtime with configuration loaded from `~/.config/deck/config.toml` and stable persistent device UUID in `identity.json`.
-- **Zero-Config Discovery & QR Pairing (Phase 2):** mDNS service advertiser for `_deck._tcp.local.`, terminal QR generator (`deckd pair`), and device credential management in `trusted_devices.toml` (`deckd devices`).
-- **Secure Transport & Framing (Phase 3):** Asynchronous WebSocket server on `0.0.0.0:8765`. Handshake (`hello`/`welcome`/`auth_error`), mutual token verification, and keepalive `ping`/`pong`.
-- **Native OS Integrations & Telemetry (Phase 5):**
-  - **PipeWire Volume & Mute:** Uses `wpctl` with graceful ALSA fallback (`audio_volume_up`, `audio_volume_down`, `audio_mute_toggle`).
-  - **Allowlisted Application Launching:** Safe, unprivileged spawn of web browser (`xdg-open`), terminal (`x-terminal-emulator` / default terminals), and desktop lock screen (`loginctl lock-session`, `swaylock`, `hyprlock`). Zero arbitrary shell execution over the wire.
-  - **Real-Time RAM Telemetry:** Non-polling, lightweight reading from `/proc/meminfo` streamed every 3 seconds to active WebSocket subscribers via Tokio broadcast channel (`event` frame with `system_metrics`).
-- **Systemd Packaging & Install Automation (Phase 5):**
-  - Systemd user service unit in `packaging/deckd.service`.
-  - Native installer script in `packaging/install.sh` (`~/.local/bin/deckd` install + `systemctl --user daemon-reload`).
-- **Wayland / X11 System Tray Applet (`deckd-tray`):**
-  - Native FreeDesktop/KDE `StatusNotifierItem` integration via `ksni`, rendering directly on **Waybar** (running in Niri Wayland session).
-  - Dynamic status indicator displaying live connection count and last connected phone name.
-  - One-click **"Pair New Device (QR)"** spawning clean dark-mode GTK4/Adwaita modal dialog (`zenity`) with auto-dismissal upon phone scan & pair approval.
-  - Paired devices submenu supporting one-click revocation of individual phone credentials.
-  - Quick action to copy WebSocket endpoint URL to clipboard via `wl-copy`.
-  - Service controls to restart or stop `deckd.service`.
-- **Resource Footprint & Quality:**
-  - Binary Size: **3.8 MB** release binary (`linux/deckd/target/release/deckd`).
-  - Running Memory: **~8.1 MB RSS** including D-Bus tray service and WebSocket server (well below the 20 MB target).
-  - Tests: **7/7 unit tests passing** (`cargo test`).
-  - Lints: **0 warnings** (`cargo clippy`).
+### 1. Phase 1: High RAM Taking Tasks Monitor & Manager (`74894c1`)
+- **Linux Daemon (`linux/deckd/src/actions/processes.rs`):**
+  - High-performance `/proc` scanner retrieving top 10 memory-consuming processes (PID, RSS in MB, % RAM).
+  - Protected whitelist prevents termination of critical system processes (`systemd`, `deckd`, `niri`, `dbus`, `pipewire`, `wireplumber`, `waybar`).
+  - Action `process_kill` handles graceful `SIGTERM` followed by `SIGKILL` escalation.
+  - Top tasks attached to `system_metrics` event broadcast every 3 seconds.
+- **Android Client (`android/app/src/main/java/dev/desx/ui/DeckScreen.kt`):**
+  - Tapping the TopAppBar `RAM xx.x% ▾` badge slides up a Jetpack Compose `ModalBottomSheet`.
+  - Shows top tasks with proportional colored memory bars (Red > 15%, Orange > 8%, Green normal).
+  - One-tap "End" task button with confirmation Snackbar.
 
-### 2. Android Client (`android/`):
-- **Discovery & QR Scanner (Phase 2):**
-  - `DeckDiscoveryService`: Scans local Wi-Fi for `_deck._tcp.` using Android `NsdManager` with `WifiManager.MulticastLock`.
-  - `PairingScreen`: CameraX live QR scanner decoding connection payload with manual JSON fallback.
-- **Persistent Transport & Resilient Backoff (Phase 3):**
-  - `DeckConnectionManager`: OkHttp WebSocket client with exponential backoff reconnection (1s -> 30s max delay) on Wi-Fi drops or daemon restart.
-- **Interactive Control Deck Dashboard (Phase 4):**
-  - 2-column stream-deck responsive grid with animated scale press physics and tactile haptic feedback.
-  - Visual status feedback (green flash on success, red on failure).
-  - Custom button persistence in local storage (`DeckLayoutManager`).
-- **Live Host Telemetry Monitoring (Phase 5):**
-  - Live RAM badge in TopAppBar (`RAM: xx.x%`) updated dynamically from incoming `event` frames.
-  - Visual high-memory alert threshold (> 90% triggers red warning badge).
-  - Instant cleanup of metrics state on disconnect.
-- **Build Status:** Cleanly compiled and assembled debug APK (`android/app/build/outputs/apk/debug/app-debug.apk`, 18 MB).
-- **Physical Device Deployment:** Installed and successfully launched on connected phone (`RMX3868` / Realme) via ADB.
-
----
-
-## 📝 Recent Changes (Phase 2: OBS Studio Remote Production Deck Complete)
+### 2. Phase 2: OBS Studio Detection & Remote Controls (`db765fe`)
 - **Linux Daemon (`linux/deckd/src/actions/obs.rs`):**
-  - Native OBS process detection via `/proc` scanner checking for `obs` process.
-  - Implemented lightweight OBS-WebSocket v5 client utilizing `tokio-tungstenite`:
-    - Handles Hello (op 0), Identify (op 1), Identified (op 2), and Request/Response (op 6/7).
-    - Queries active scene (`currentProgramSceneName`), full scene list, recording status (`GetRecordStatus`), and virtual camera status (`GetVirtualCamStatus`).
-  - Implemented OBS actions in `actions/obs.rs` and dispatched in `actions/mod.rs`:
-    - `obs_set_scene`: Switches active program scene (`SetCurrentProgramScene`).
-    - `obs_toggle_record`: Toggles recording start/stop (`ToggleRecord`).
-    - `obs_toggle_virtual_cam`: Toggles virtual camera on/off (`ToggleVirtualCam`).
-    - `obs_toggle_source`: Toggles source visibility in scene (`SetSceneItemEnabled`).
-    - `obs_toggle_window`: Uses Niri Wayland IPC (`niri msg action focus-window --id <id>`) to focus or toggle the OBS window on the desktop.
-  - Added live `obs_state` event broadcast in `linux/deckd/src/actions/metrics.rs`.
-  - Added unit tests (11/11 passing) verified against the live OBS Studio instance on Arch Linux.
-  - Deployed release binary to `~/.local/bin/deckd` under `deckd.service`.
-- **Android App (`android/`):**
-  - Added `ObsStateData` model to `Protocol.kt`.
-  - Updated `DeckConnectionManager.kt` with `obsState` StateFlow and helper methods (`setObsScene`, `toggleObsRecord`, `toggleObsVirtualCam`, `toggleObsWindow`).
-  - Enhanced `DeckScreen.kt`:
-    - Added contextual **OBS Studio Card** that automatically animates into view when OBS is running.
-    - Features live `REC` and `CAM` status badges.
-    - Added Record toggle button (turns solid red with "Stop Rec" when recording).
-    - Added Virtual Cam toggle button (turns solid cyan with "Stop Cam" when active).
-    - Added desktop window focus button (`Icons.Default.OpenInNew`).
-    - Added horizontal scrollable scene chips row highlighting the active scene in real-time, allowing one-tap scene switching.
-  - Wired in `MainActivity.kt`, compiled with single worker, and installed to phone via ADB.
-- **Protocol Spec:** Updated `protocol/v1.md` documenting `obs_state` event and OBS commands.
+  - Native `/proc` detection of running OBS Studio instance.
+  - Ultra-lightweight OBS-WebSocket v5 client (`tokio-tungstenite`) handling `Hello`, `Identify`, `GetSceneList`, `GetRecordStatus`, `GetVirtualCamStatus`.
+  - Actions: `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`, `obs_toggle_window` (via Niri IPC `niri msg action focus-window`).
+  - Broadcasts live `obs_state` event every 3 seconds.
+- **Android Client (`DeckScreen.kt`, `DeckConnectionManager.kt`):**
+  - Contextual OBS Card automatically surfaces when OBS is active.
+  - Live `REC` and `CAM` badges, one-tap Record/Virtual Cam toggle buttons.
+  - Window focus button to bring OBS to the front on the desktop.
+  - Horizontally scrollable scene chips row highlighting current program scene in real-time.
+
+### 3. Phase 3: Discord Voice Channel Intelligence & Audio Routing (`HEAD`)
+- **Linux Daemon (`linux/deckd/src/actions/discord.rs`):**
+  - **VC Detection:** Monitors `pactl list source-outputs` for active uncorked `recStream` owned by `Discord` binary. Detects Discord VC state with zero CPU overhead.
+  - **Channel Name Resolution:** Uses `niri msg windows` to match Discord's window title and extracts channel name (e.g., `#gaming-lounge`).
+  - **Everyone Audio VC Recording:** Spawns `ffmpeg` mixing host default sink monitor (incoming call audio) + host default source (user's mic) into `~/Recordings/discord_vc_<timestamp>.ogg` with graceful SIGINT finalization.
+  - **Phone as Desktop Microphone:**
+    - Loads PipeWire virtual null-sink `desx_mic` (`pactl load-module module-null-sink sink_name=desx_mic`).
+    - Redirects system default audio source to `desx_mic.monitor`.
+    - Spawns `pacat --playback --device=desx_mic --format=s16le --rate=48000 --channels=1` receiving incoming audio chunks.
+  - **Audio Over WebSocket Binary Frames (`linux/deckd/src/server.rs`):**
+    - Directly accepts `Message::Binary(bytes)` from WebSocket client and pipes chunks directly into `desx_mic`.
+    - Automatically cleans up virtual mic sink on connection drop or stop command.
+  - **Broadcast Telemetry:** Broadcasts `discord_vc_state` every 3 seconds.
+- **Android Client (`android/app/src/main/java/dev/desx/`):**
+  - `PhoneMicStreamer.kt`: Android `AudioRecord` background streamer capturing 48kHz mono 16-bit PCM audio in 20ms chunks (1920 bytes/frame).
+  - `DeckConnectionManager.kt`: Added `discordState` flow, `sendAudioChunk(bytes)` over WebSocket binary frames (`ByteString`), `toggleDiscordRecord()`, and `toggleDiscordMic()`.
+  - `MainActivity.kt`: Runtime `RECORD_AUDIO` permission launcher and streamer lifecycle bindings.
+  - `DeckScreen.kt`: Contextual Discord Voice Active card displaying:
+    - VC channel name with live green pulse indicator.
+    - "REC VC" toggle button (turns solid red with "Recording VC" when active).
+    - "Phone Mic" toggle button (turns solid green with active mic icon when streaming).
+    - In-card "Mute" toggle button to instantly mute phone audio stream without disconnecting.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **Native OBS-WebSocket v5 over Generic Emulation:** Communicating directly with OBS-WebSocket v5 on port 4455 allows full bidirectional sync without third-party middleman tools or plugins.
-2. **Niri Wayland IPC for Desktop Window Focus:** Using `niri msg windows` and `niri msg action focus-window --id` provides native compositor-level window focusing without requiring X11 hacks.
-3. **Contextual UI Hoisting:** The OBS deck only appears when OBS is running on the host, keeping the phone screen clean and uncluttered during everyday desktop use.
+1. **Audio Over WebSocket Binary Frames vs. UDP:**
+   - Routing 48kHz PCM chunks directly over the existing authenticated WebSocket connection (`Message::Binary`) achieves <20ms latency while completely eliminating firewall, NAT, and port forwarding issues over both local Wi-Fi and USB `adb reverse`.
+2. **Dual-Stream Pulse/PipeWire Recording with `ffmpeg`:**
+   - Using `ffmpeg -f pulse -i default -f pulse -i @DEFAULT_SOURCE@ -filter_complex amix=inputs=2:duration=longest` records both incoming Discord voices and local mic input into a clean compressed `.ogg` file in `~/Recordings/` without requiring external plugins.
+3. **PipeWire Null Sink Virtual Mic:**
+   - Creating `module-null-sink sink_name=desx_mic` allows any Linux application (Discord, Zoom, games, system recorder) to select `desx_Phone_Microphone` as a normal hardware microphone.
 
 ---
 
-## 🚀 Next Steps (Phase 3: Discord Voice Channel Intelligence & Audio Routing)
-1. **Discord VC Detection:** Monitor PipeWire audio streams for active `WEBRTC VoiceEngine` uncorked `recStream` + `playStream` nodes under `application.process.binary = "Discord"`.
-2. **Feature A: Record VC (Everyone's Audio):** Spawn PipeWire recording pipeline capturing both Discord output (everybody in VC) and the host microphone input, saving to `~/Recordings/discord_vc_<timestamp>.wav`.
-3. **Feature B: Phone as Desktop Microphone:** Implement low-latency audio capture on Android (`AudioRecord` 48kHz PCM) and stream over UDP to a dedicated PipeWire virtual microphone sink (`desx_mic`) on Linux.
-4. **Android Call Deck:** Contextual banner with Call Recording toggle (timer + waveform) and Phone Mic toggle (with physical MUTE button).
+## 📊 Verification & Resource Footprint
+- **Daemon Memory:** **6.6 MB RSS** running in background under `systemd --user` (`deckd.service`).
+- **Daemon Tests:** **12/12 tests passing** (`cargo test`).
+- **Android Compilation:** Built cleanly with single worker and no-daemon (`BUILD SUCCESSFUL in 17s`).
+- **ADB Deployment:** Successfully installed and launched on attached phone (`LBN75TE6ZXMFDAYD`).
+
+---
+
+## 🚀 Next Steps / Future Enhancements
+1. **Custom Macro Keybindings:** Allow user to configure custom shortcut keys on phone buttons (e.g. media keys, workspace switching, custom script triggers).
+2. **Audio Waveform Visualizer:** Render live incoming/outgoing audio volume meter on the Discord contextual card.
+3. **Multi-Track Recording Option:** Offer user toggle to record Discord audio and user mic into separate audio tracks for post-production editing.

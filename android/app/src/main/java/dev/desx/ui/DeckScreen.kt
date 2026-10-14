@@ -42,6 +42,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import dev.desx.model.DiscordVcStateData
 import dev.desx.model.ObsStateData
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,6 +52,7 @@ fun DeckScreen(
     connectionStatus: ConnectionStatus,
     liveMetrics: SystemMetricsData?,
     obsState: ObsStateData? = null,
+    discordState: DiscordVcStateData? = null,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -58,6 +60,8 @@ fun DeckScreen(
     onToggleObsRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleObsVirtualCam: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleObsWindow: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onToggleDiscordRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onToggleDiscordMic: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
@@ -140,6 +144,136 @@ fun DeckScreen(
                 .padding(padding)
                 .padding(16.dp)
         ) {
+            if (discordState?.inVc == true) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = DeckSurface),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, if (discordState.isRecording) DeckDanger else DeckBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(DeckSuccess)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Discord Voice Active",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                if (discordState.isRecording) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = DeckDanger.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "REC VC",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = DeckDanger,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (discordState.isMicActive) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = DeckSuccess.copy(alpha = 0.2f)
+                                    ) {
+                                        Text(
+                                            text = "MIC ON",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = DeckSuccess,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        discordState.channelTitle?.let { title ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = DeckTextSecondary,
+                                    fontSize = 12.sp
+                                ),
+                                maxLines = 1
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            // Record VC Button
+                            Button(
+                                onClick = { onToggleDiscordRecord { _, _ -> } },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (discordState.isRecording) DeckDanger else DeckSurfaceVariant,
+                                    contentColor = if (discordState.isRecording) Color.White else DeckDanger
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.FiberManualRecord,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (discordState.isRecording) "Stop VC Rec" else "Record VC",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            // Phone Mic Button
+                            Button(
+                                onClick = { onToggleDiscordMic { _, _ -> } },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (discordState.isMicActive) DeckSuccess else DeckSurfaceVariant,
+                                    contentColor = if (discordState.isMicActive) DeckDarkBg else DeckSuccess
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (discordState.isMicActive) "Mute Mic" else "Phone Mic",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (obsState?.isRunning == true) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = DeckSurface),

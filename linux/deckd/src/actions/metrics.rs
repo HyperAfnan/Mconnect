@@ -88,6 +88,17 @@ pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
                 })),
             };
             let _ = event_tx.send(obs_msg);
+
+            let discord = super::discord::detect_discord_state();
+            let discord_msg = WireMessage {
+                msg_type: "event".to_string(),
+                id: None,
+                payload: Some(serde_json::json!({
+                    "event_type": "discord_vc_state",
+                    "data": discord
+                })),
+            };
+            let _ = event_tx.send(discord_msg);
         }
     }
 }

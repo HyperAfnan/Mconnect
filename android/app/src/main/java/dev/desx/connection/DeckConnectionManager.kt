@@ -2,6 +2,7 @@ package dev.desx.connection
 
 import android.os.Build
 import android.util.Log
+import dev.desx.audio.PhoneMicStreamer
 import dev.desx.model.*
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import okhttp3.*
+import okio.ByteString.Companion.toByteString
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -60,6 +62,13 @@ class DeckConnectionManager(
 
     private val _obsState = MutableStateFlow<ObsStateData?>(null)
     val obsState: StateFlow<ObsStateData?> = _obsState.asStateFlow()
+
+    private val _discordState = MutableStateFlow<DiscordVcStateData?>(null)
+    val discordState: StateFlow<DiscordVcStateData?> = _discordState.asStateFlow()
+
+    val phoneMicStreamer = PhoneMicStreamer { bytes ->
+        sendAudioChunk(bytes)
+    }
 
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
@@ -216,6 +225,9 @@ class DeckConnectionManager(
                     } else if (event?.eventType == "obs_state" && event.data != null) {
                         val obs = json.decodeFromJsonElement<ObsStateData>(event.data)
                         _obsState.value = obs
+                    } else if (event?.eventType == "discord_vc_state" && event.data != null) {
+                        val discord = json.decodeFromJsonElement<DiscordVcStateData>(event.data)
+                        _discordState.value = discord
                     }
                 }
             }
@@ -227,6 +239,8 @@ class DeckConnectionManager(
     private fun handleDisconnect() {
         _liveMetrics.value = null
         _obsState.value = null
+        _discordState.value = null
+        phoneMicStreamer.stopStreaming()
         if (isUserInitiatedDisconnect) {
             _status.value = ConnectionStatus.DISCONNECTED
             return
@@ -307,6 +321,30 @@ class DeckConnectionManager(
 
     fun toggleObsWindow(onResult: ((CommandResultPayload) -> Unit)? = null) {
         sendCommand("obs_toggle_window", null, onResult)
+    }
+
+    fun sendAudioChunk(bytes: ByteArray) {
+        val ws = activeWebSocket ?: return
+        ws.send(bytes.toByteString(0, bytes.size))
+    }
+
+    fun toggleDiscordRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("discord_record_toggle", null, onResult)
+    }
+
+    fun toggleDiscordMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val isCurrentlyActive = _discordState.value?.isMicActive == true
+        if (isCurrentlyActive) {
+            phoneMicStreamer.stopStreaming()
+            sendCommand("discord_mic_stop", null, onResult)
+        } else {
+            val started = phoneMicStreamer.startStreaming()
+            if (started) {
+                sendCommand("discord_mic_start", null, onResult)
+            } else {
+                onResult?.invoke(CommandResultPayload(false, "discord_mic_start", "Microphone permission required or recording failed"))
+            }
+        }
     }
 
     fun disconnect() {

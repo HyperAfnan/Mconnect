@@ -114,3 +114,15 @@ data class ObsStateData(
     val isVirtualCam: Boolean = false
 )
 
+@Serializable
+data class DiscordVcStateData(
+    @SerialName("in_vc")
+    val inVc: Boolean = false,
+    @SerialName("channel_title")
+    val channelTitle: String? = null,
+    @SerialName("is_recording")
+    val isRecording: Boolean = false,
+    @SerialName("is_mic_active")
+    val isMicActive: Boolean = false
+)
+

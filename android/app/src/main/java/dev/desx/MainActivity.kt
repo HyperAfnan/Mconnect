@@ -1,13 +1,18 @@
 package dev.desx
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
@@ -54,7 +59,18 @@ class MainActivity : ComponentActivity() {
                     val connectedHost by connectionManager.connectedHost.collectAsState()
                     val liveMetrics by connectionManager.liveMetrics.collectAsState()
                     val obsState by connectionManager.obsState.collectAsState()
+                    val discordState by connectionManager.discordState.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
+
+                    val recordAudioLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission()
+                    ) { isGranted ->
+                        if (isGranted) {
+                            connectionManager.toggleDiscordMic()
+                        } else {
+                            Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
+                        }
+                    }
 
                     LaunchedEffect(connectionStatus) {
                         when (connectionStatus) {
@@ -152,6 +168,21 @@ class MainActivity : ComponentActivity() {
                                 onToggleObsWindow = { callback ->
                                     connectionManager.toggleObsWindow { result ->
                                         callback(result.success, result.message)
+                                    }
+                                },
+                                discordState = discordState,
+                                onToggleDiscordRecord = { callback ->
+                                    connectionManager.toggleDiscordRecord { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
+                                onToggleDiscordMic = { callback ->
+                                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                        connectionManager.toggleDiscordMic { result ->
+                                            callback(result.success, result.message)
+                                        }
+                                    } else {
+                                        recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 },
                                 onDisconnect = {

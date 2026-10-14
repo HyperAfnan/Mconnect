@@ -313,6 +313,11 @@ async fn handle_connection(
                             }
                         }
                     }
+                    Message::Binary(bytes) => {
+                        if authenticated_device_id.is_some() {
+                            crate::actions::discord::write_phone_mic_chunk(&bytes).await;
+                        }
+                    }
                     Message::Ping(data) => {
                         ws.send(Message::Pong(data)).await?;
                     }
@@ -327,6 +332,7 @@ async fn handle_connection(
     }
 
     if authenticated_device_id.is_some() {
+        let _ = crate::actions::discord::stop_phone_mic().await;
         {
             let mut count = state.connected_count.lock().unwrap();
             *count = count.saturating_sub(1);

@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod audio;
+pub mod discord;
 pub mod metrics;
 pub mod obs;
 pub mod processes;
@@ -42,6 +43,12 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
             obs::toggle_source(scene, item_id, enabled).await
         }
         "obs_toggle_window" => obs::toggle_obs_window().await,
+        "discord_record_toggle" => discord::toggle_vc_record().await,
+        "discord_record_start" => discord::start_vc_record().await,
+        "discord_record_stop" => discord::stop_vc_record().await,
+        "discord_mic_toggle" => discord::toggle_phone_mic().await,
+        "discord_mic_start" => discord::start_phone_mic().await,
+        "discord_mic_stop" => discord::stop_phone_mic().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))
