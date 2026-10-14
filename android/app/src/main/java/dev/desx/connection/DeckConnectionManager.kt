@@ -79,9 +79,14 @@ class DeckConnectionManager(
     }
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
     val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
+    val micGain: StateFlow<Float> = phoneMicStreamer.gainFactor
 
     fun setMicSourceMode(mode: MicSourceMode) {
         phoneMicStreamer.setSourceMode(mode)
+    }
+
+    fun setMicGain(gain: Float) {
+        phoneMicStreamer.setGainFactor(gain)
     }
 
     private var reconnectAttempt = 0

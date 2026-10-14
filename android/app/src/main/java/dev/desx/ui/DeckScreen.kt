@@ -56,6 +56,8 @@ fun DeckScreen(
     syncedChunksCount: Int = 0,
     lastSavedRecording: String? = null,
     micLevel: Float = 0f,
+    micGain: Float = 1.5f,
+    onSetMicGain: (Float) -> Unit = {},
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -307,6 +309,43 @@ fun DeckScreen(
                                         .clip(RoundedCornerShape(3.dp)),
                                     color = if (micLevel > 0.7f) DeckDanger else DeckSuccess,
                                     trackColor = DeckSurfaceVariant,
+                                )
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    val gainPercent = (micGain * 100).toInt()
+                                    val dbValue = 20 * Math.log10(micGain.toDouble().coerceAtLeast(0.01))
+                                    val dbFormatted = String.format(java.util.Locale.US, "%.1f", dbValue)
+                                    Text(
+                                        text = "Volume Boost",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                                    )
+                                    Text(
+                                        text = "$gainPercent% (${if (dbValue >= 0) "+" else ""}$dbFormatted dB)",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = DeckAccent,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                }
+                                Slider(
+                                    value = micGain,
+                                    onValueChange = onSetMicGain,
+                                    valueRange = 0.5f..3.0f,
+                                    steps = 24,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = DeckAccent,
+                                        activeTrackColor = DeckAccent,
+                                        inactiveTrackColor = DeckSurfaceVariant
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
                                 )
                             }
                         }

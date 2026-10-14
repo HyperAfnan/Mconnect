@@ -45,6 +45,15 @@ class PhoneMicStreamer(
     private val _currentSourceMode = MutableStateFlow(MicSourceMode.CAMCORDER)
     val currentSourceMode: StateFlow<MicSourceMode> = _currentSourceMode.asStateFlow()
 
+    private val _gainFactor = MutableStateFlow(1.5f)
+    val gainFactor: StateFlow<Float> = _gainFactor.asStateFlow()
+
+    fun setGainFactor(gain: Float) {
+        val clamped = gain.coerceIn(0.5f, 3.0f)
+        _gainFactor.value = clamped
+        Log.d(TAG, "Mic gain updated to ${String.format(java.util.Locale.US, "%.2f", clamped)}x")
+    }
+
     fun setSourceMode(mode: MicSourceMode) {
         if (_currentSourceMode.value == mode) return
         _currentSourceMode.value = mode
@@ -166,10 +175,19 @@ class PhoneMicStreamer(
                     }
                     if (offset == shortBuffer.size) {
                         chunkCounter++
+                        val currentGain = _gainFactor.value
                         var sumSquares = 0.0
                         for (i in 0 until shortBuffer.size) {
                             val sample = shortBuffer[i]
-                            sumSquares += sample.toLong() * sample.toLong()
+                            val amplified = sample * currentGain
+                            // Soft-knee limiter: smooth analog saturation above +/- 28000 to prevent digital clipping
+                            val processed = when {
+                                amplified > 28000f -> 28000.0 + 4767.0 * Math.tanh((amplified - 28000.0) / 4767.0)
+                                amplified < -28000f -> -28000.0 - 4768.0 * Math.tanh((-28000.0 - amplified) / 4768.0)
+                                else -> amplified.toDouble()
+                            }.toInt().coerceIn(-32768, 32767).toShort()
+                            shortBuffer[i] = processed
+                            sumSquares += processed.toLong() * processed.toLong()
                         }
                         val rms = Math.sqrt(sumSquares / shortBuffer.size)
                         if (chunkCounter % 2 == 0) {
@@ -177,7 +195,7 @@ class PhoneMicStreamer(
                         }
                         if (chunkCounter % 50 == 0) {
                             val codecState = if (opusEncoder?.isAvailable() == true) "Opus (compressed)" else "PCM (fallback)"
-                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}, codec=$codecState")
+                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}, gain=${String.format(java.util.Locale.US, "%.2f", currentGain)}x, codec=$codecState")
                         }
 
                         val encoder = opusEncoder

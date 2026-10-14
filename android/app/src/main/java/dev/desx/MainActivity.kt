@@ -1,6 +1,7 @@
 package dev.desx
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
                     val syncedChunksCount by connectionManager.syncedChunksCount.collectAsState()
                     val lastSavedRecording by connectionManager.lastSavedRecording.collectAsState()
                     val micLevel by connectionManager.micLevel.collectAsState()
+                    val micGain by connectionManager.micGain.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -76,6 +78,10 @@ class MainActivity : ComponentActivity() {
                     }
 
                     LaunchedEffect(Unit) {
+                        val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                        val savedGain = prefs.getFloat("mic_gain", 1.5f)
+                        connectionManager.setMicGain(savedGain)
+
                         val paired = pairingManager.getPairedDecks().firstOrNull()
                         if (paired != null && connectionStatus == ConnectionStatus.DISCONNECTED) {
                             connectionManager.connect(paired)
@@ -189,6 +195,12 @@ class MainActivity : ComponentActivity() {
                                 syncedChunksCount = syncedChunksCount,
                                 lastSavedRecording = lastSavedRecording,
                                 micLevel = micLevel,
+                                micGain = micGain,
+                                onSetMicGain = { newGain ->
+                                    connectionManager.setMicGain(newGain)
+                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                    prefs.edit().putFloat("mic_gain", newGain).apply()
+                                },
                                 onToggleDiscordRecord = { callback ->
                                     connectionManager.toggleDiscordRecord { result ->
                                         callback(result.success, result.message)
