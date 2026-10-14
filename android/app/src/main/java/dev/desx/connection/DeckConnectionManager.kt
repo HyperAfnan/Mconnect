@@ -111,7 +111,13 @@ class DeckConnectionManager(
     private var reconnectJob: Job? = null
     private var isUserInitiatedDisconnect = false
 
-    private val pendingCommandCallbacks = ConcurrentHashMap<String, (CommandResultPayload) -> Unit>()
+    private data class PendingCommand(
+        val action: String,
+        val callback: (CommandResultPayload) -> Unit,
+        val timeoutJob: Job
+    )
+
+    private val pendingCommandCallbacks = ConcurrentHashMap<String, PendingCommand>()
 
     companion object {
         private const val TAG = "DeckConnection"
@@ -243,6 +249,7 @@ class DeckConnectionManager(
                     val err = wire.payload?.let { json.decodeFromJsonElement<AuthErrorPayload>(it) }
                     Log.e(TAG, "Authentication failed: ${err?.code} - ${err?.message}")
                     _status.value = ConnectionStatus.AUTH_FAILED
+                    failPendingCallbacks("Authentication failed: ${err?.message}")
                     webSocket.close(1000, "Auth failed")
                 }
                 "pong" -> {
@@ -251,7 +258,9 @@ class DeckConnectionManager(
                 "result" -> {
                     val result = wire.payload?.let { json.decodeFromJsonElement<CommandResultPayload>(it) }
                     if (result != null && wire.id != null) {
-                        pendingCommandCallbacks.remove(wire.id)?.invoke(result)
+                        val pending = pendingCommandCallbacks.remove(wire.id)
+                        pending?.timeoutJob?.cancel()
+                        pending?.callback?.invoke(result)
                     }
                 }
                 "event" -> {
@@ -324,7 +333,23 @@ class DeckConnectionManager(
         }
     }
 
+    private fun failPendingCallbacks(reason: String) {
+        val callbacks = pendingCommandCallbacks.toMap()
+        pendingCommandCallbacks.clear()
+        callbacks.forEach { (_, pending) ->
+            pending.timeoutJob.cancel()
+            try {
+                pending.callback.invoke(
+                    CommandResultPayload(false, pending.action, reason)
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Error notifying pending callback", e)
+            }
+        }
+    }
+
     private fun handleDisconnect() {
+        failPendingCallbacks("Connection lost")
         _liveMetrics.value = null
         _obsState.value = null
         _discordState.value = null
@@ -372,7 +397,14 @@ class DeckConnectionManager(
 
         val cmdId = "cmd-${UUID.randomUUID()}"
         if (onResult != null) {
-            pendingCommandCallbacks[cmdId] = onResult
+            val timeoutJob = scope.launch {
+                delay(10_000L)
+                val expired = pendingCommandCallbacks.remove(cmdId)
+                expired?.callback?.invoke(
+                    CommandResultPayload(false, action, "Command timed out after 10s")
+                )
+            }
+            pendingCommandCallbacks[cmdId] = PendingCommand(action, onResult, timeoutJob)
         }
 
         val cmd = WireMessage(
@@ -451,6 +483,7 @@ class DeckConnectionManager(
 
     fun disconnect() {
         isUserInitiatedDisconnect = true
+        failPendingCallbacks("User disconnected")
         reconnectJob?.cancel()
         activeWebSocket?.close(1000, "User disconnected")
         activeWebSocket = null

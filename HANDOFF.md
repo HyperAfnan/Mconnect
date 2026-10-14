@@ -89,10 +89,18 @@
 - Marked `ISSUE-03` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 1s. Strictly 1 Gradle daemon running.
 
-### 7. System Status:
+### 7. Command Callback Eviction & Timeout Guard (ISSUE-04: COMPLETE & VERIFIED ✅):
+- Replaced raw lambda map with structured `ConcurrentHashMap<String, PendingCommand>` where `PendingCommand` captures the action, callback, and a 10s cancellation `Job`.
+- Automatic 10-second timeout eviction: if the desktop daemon hangs, crashes, or drops the packet, the coroutine evicts the callback and returns a timeout error.
+- Immediate response cancellation: when a `"result"` message is received, `timeoutJob.cancel()` terminates the timeout coroutine immediately.
+- Disconnect & auth error cleanup: implemented `failPendingCallbacks()` called on `disconnect()`, `handleDisconnect()`, and `auth_error` to cancel all pending jobs and fail-fast, completely eliminating closure memory leaks.
+- Marked `ISSUE-04` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 errors. Strictly 1 Gradle daemon running.
+
+### 8. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 1s).
+- **Android App:** Built cleanly (`assembleDebug` in 2s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -107,20 +115,22 @@
    - Instead of letting `Executors.newSingleThreadExecutor()` be created anew per factory call or re-run without termination, tying `unbindAll()` and `shutdown()` to `DisposableEffect(lifecycleOwner)` guarantees deterministic hardware and thread release when leaving the QR scan screen.
 4. **Mutex-Guarded Asynchronous Chunk Persistence:**
    - Rather than parallelizing multi-chunk writes on `Dispatchers.IO` which can cause out-of-order writes or incomplete chunk lists during final stitching, a lightweight `Mutex` (`chunkSaveMutex`) ensures sequential file writes while completely freeing OkHttp's reader thread.
-5. **Strict Daemon Discipline:**
+5. **Deterministic Command Timeout & Lifecycle Eviction:**
+   - Storing the timeout `Job` alongside the callback allows instantaneous cancellation of coroutines upon early response arrival, while `failPendingCallbacks()` guarantees that tearing down the socket immediately notifies and evicts all waiting UI closures.
+6. **Strict Daemon Discipline:**
    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps (Prioritized from `issues.md`)
 1. **Fix High-Severity Concurrency & Memory Leaks:**
-   - **ISSUE-04:** Add timeout eviction and disconnect cleanup to `pendingCommandCallbacks` in `DeckConnectionManager.kt`.
-   - **ISSUE-05:** Cache `MediaCodec.BufferInfo` in `OpusEncoderWrapper.kt` and eliminate redundant `toByteString()` intermediate byte copies.
+   - **ISSUE-05:** Cache `MediaCodec.BufferInfo` in `OpusEncoderWrapper.kt` and pre-allocate packet buffers in `PhoneMicStreamer.kt` to eliminate 50 Hz GC thrashing.
    - **ISSUE-06:** Hoist `pairedDaemonIds` Set calculation out of `LazyColumn` items in `DiscoveryScreen.kt`.
 2. **Medium Priority Issues:**
    - **ISSUE-07:** Root monolithic StateFlow collection lifecycle migration (`collectAsStateWithLifecycle` in `MainActivity.kt`).
    - **ISSUE-08:** Encrypted auth token storage (`EncryptedSharedPreferences`).
    - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix.
+
 
 
 

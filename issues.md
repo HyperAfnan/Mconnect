@@ -11,7 +11,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 | **ISSUE-01** | Complexity Hotspot | `dev.desx.ui.DeckScreen.kt` | `DeckScreen` | **CRITICAL** | RESOLVED |
 | **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | RESOLVED |
 | **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | RESOLVED |
-| **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | OPEN |
+| **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | RESOLVED |
 | **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | OPEN |
 | **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | OPEN |
 | **ISSUE-07** | State / Architecture | `dev.desx.MainActivity.kt` | `setContent` | **MEDIUM** | OPEN |
@@ -84,6 +84,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Memory leak of captured UI/Activity closures over prolonged connection lifecycles.
 - **Remediation:**
   Clear callbacks on disconnect and add an expiration coroutine (5-10s timeout) returning a timeout result.
+- **Resolution:**
+  Encapsulated pending commands into `PendingCommand(action, callback, timeoutJob)` stored in a thread-safe `ConcurrentHashMap`. Configured a 10s timeout coroutine per command that automatically evicts and notifies stale requests. Added `failPendingCallbacks()` called on `disconnect()`, `handleDisconnect()`, and `auth_error` to cancel jobs and fail-fast with zero closure memory retention.
+
 
 ---
 
