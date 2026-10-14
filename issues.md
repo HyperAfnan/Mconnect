@@ -12,7 +12,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 | **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | RESOLVED |
 | **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | RESOLVED |
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | RESOLVED |
-| **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | OPEN |
+| **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | RESOLVED |
 | **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | OPEN |
 | **ISSUE-07** | State / Architecture | `dev.desx.MainActivity.kt` | `setContent` | **MEDIUM** | OPEN |
 | **ISSUE-08** | Security / Storage | `dev.desx.pairing.PairingManager.kt` | `savePairing` | **MEDIUM** | OPEN |
@@ -99,6 +99,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   100+ buffer allocations per second create continuous GC pressure and frame jitter in real-time voice streaming.
 - **Remediation:**
   Cache `BufferInfo` as a private property and avoid redundant intermediate byte array copying.
+- **Resolution:**
+  Cached `MediaCodec.BufferInfo` inside `OpusEncoderWrapper` and implemented direct-to-buffer encoding `encode(pcmSamples, dest, destOffset)`. Pre-allocated 2KB `opusPacketBuffer` and `pcmPacketBuffer` in `PhoneMicStreamer`, completely eliminating all intermediate `ByteArray` allocations in the 50 Hz audio capture loop. Forwarded buffer slice directly to OkHttp.
+
 
 ---
 

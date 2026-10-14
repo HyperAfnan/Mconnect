@@ -35,14 +35,16 @@ class OpusEncoderWrapper(
         }
     }
 
+    private val bufferInfo = MediaCodec.BufferInfo()
+
     fun isAvailable(): Boolean = isInitialized && codec != null
 
-    fun encode(pcmSamples: ShortArray): ByteArray? {
-        val encoder = codec ?: return null
+    fun encode(pcmSamples: ShortArray, dest: ByteArray, destOffset: Int): Int {
+        val encoder = codec ?: return -1
         try {
             val inputBufferIndex = encoder.dequeueInputBuffer(2000)
             if (inputBufferIndex >= 0) {
-                val inputBuffer = encoder.getInputBuffer(inputBufferIndex) ?: return null
+                val inputBuffer = encoder.getInputBuffer(inputBufferIndex) ?: return -1
                 inputBuffer.clear()
                 val shortBuffer = inputBuffer.asShortBuffer()
                 shortBuffer.put(pcmSamples)
@@ -50,20 +52,28 @@ class OpusEncoderWrapper(
                 encoder.queueInputBuffer(inputBufferIndex, 0, bytesSize, System.nanoTime() / 1000, 0)
             }
 
-            val bufferInfo = MediaCodec.BufferInfo()
             val outputBufferIndex = encoder.dequeueOutputBuffer(bufferInfo, 2000)
             if (outputBufferIndex >= 0) {
-                val outputBuffer = encoder.getOutputBuffer(outputBufferIndex) ?: return null
-                val outBytes = ByteArray(bufferInfo.size)
-                outputBuffer.position(bufferInfo.offset)
-                outputBuffer.get(outBytes, 0, bufferInfo.size)
+                val outputBuffer = encoder.getOutputBuffer(outputBufferIndex) ?: return -1
+                val size = bufferInfo.size
+                if (size > 0 && destOffset + size <= dest.size) {
+                    outputBuffer.position(bufferInfo.offset)
+                    outputBuffer.get(dest, destOffset, size)
+                    encoder.releaseOutputBuffer(outputBufferIndex, false)
+                    return size
+                }
                 encoder.releaseOutputBuffer(outputBufferIndex, false)
-                return outBytes
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error encoding Opus frame", e)
         }
-        return null
+        return -1
+    }
+
+    fun encode(pcmSamples: ShortArray): ByteArray? {
+        val temp = ByteArray(2048)
+        val size = encode(pcmSamples, temp, 0)
+        return if (size > 0) temp.copyOf(size) else null
     }
 
     fun release() {

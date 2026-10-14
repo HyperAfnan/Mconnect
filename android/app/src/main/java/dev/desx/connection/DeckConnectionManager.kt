@@ -77,8 +77,8 @@ class DeckConnectionManager(
     private val _discordState = MutableStateFlow<DiscordVcStateData?>(null)
     val discordState: StateFlow<DiscordVcStateData?> = _discordState.asStateFlow()
 
-    val phoneMicStreamer = PhoneMicStreamer(context) { bytes ->
-        sendAudioChunk(bytes)
+    val phoneMicStreamer = PhoneMicStreamer(context) { bytes, offset, length ->
+        sendAudioChunk(bytes, offset, length)
     }
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
     val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
@@ -452,9 +452,9 @@ class DeckConnectionManager(
         sendCommand("obs_toggle_source", params, onResult)
     }
 
-    fun sendAudioChunk(bytes: ByteArray) {
+    fun sendAudioChunk(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size) {
         val ws = activeWebSocket ?: return
-        ws.send(bytes.toByteString(0, bytes.size))
+        ws.send(bytes.toByteString(offset, length))
     }
 
     fun toggleDiscordRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {

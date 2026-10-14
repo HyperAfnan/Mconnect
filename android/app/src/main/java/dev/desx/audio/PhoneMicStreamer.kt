@@ -29,8 +29,17 @@ enum class MicSourceMode(val displayName: String, val audioSource: Int) {
 
 class PhoneMicStreamer(
     private val context: Context,
-    private val onAudioChunk: (ByteArray) -> Unit
+    private val onAudioChunk: (ByteArray, Int, Int) -> Unit
 ) {
+    constructor(context: Context, legacyOnAudioChunk: (ByteArray) -> Unit) : this(
+        context,
+        { bytes, offset, length -> legacyOnAudioChunk(bytes.copyOfRange(offset, offset + length)) }
+    )
+
+    // Pre-allocated packet buffers to eliminate 50 Hz GC allocations
+    private val opusPacketBuffer = ByteArray(1 + 2048).apply { this[0] = 0x01 }
+    private val pcmPacketBuffer = ByteArray(1 + CHUNK_SIZE_BYTES).apply { this[0] = 0x00 }
+
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioRecord: AudioRecord? = null
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -278,28 +287,24 @@ class PhoneMicStreamer(
                         }
 
                         val encoder = opusEncoder
-                        val opusBytes = if (encoder != null && encoder.isAvailable()) {
-                            encoder.encode(shortBuffer)
+                        val encodedSize = if (encoder != null && encoder.isAvailable()) {
+                            encoder.encode(shortBuffer, opusPacketBuffer, 1)
                         } else {
-                            null
+                            -1
                         }
 
-                        if (opusBytes != null && opusBytes.isNotEmpty()) {
+                        if (encodedSize > 0) {
                             // Wire prefix 0x01: Opus compressed frame (~80-120 bytes)
-                            val packet = ByteArray(1 + opusBytes.size)
-                            packet[0] = 0x01
-                            System.arraycopy(opusBytes, 0, packet, 1, opusBytes.size)
-                            onAudioChunk(packet)
+                            onAudioChunk(opusPacketBuffer, 0, 1 + encodedSize)
                         } else {
                             // Fallback wire prefix 0x00: Raw 16-bit PCM (1920 bytes)
-                            byteBuffer.clear()
+                            var offset = 1
                             for (i in 0 until shortBuffer.size) {
-                                byteBuffer.putShort(shortBuffer[i])
+                                val sample = shortBuffer[i].toInt()
+                                pcmPacketBuffer[offset++] = (sample and 0xFF).toByte()
+                                pcmPacketBuffer[offset++] = ((sample shr 8) and 0xFF).toByte()
                             }
-                            val packet = ByteArray(1 + CHUNK_SIZE_BYTES)
-                            packet[0] = 0x00
-                            System.arraycopy(byteBuffer.array(), 0, packet, 1, CHUNK_SIZE_BYTES)
-                            onAudioChunk(packet)
+                            onAudioChunk(pcmPacketBuffer, 0, 1 + CHUNK_SIZE_BYTES)
                         }
                     }
                 }
