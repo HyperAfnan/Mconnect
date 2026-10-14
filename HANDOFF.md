@@ -54,39 +54,45 @@
 
 ---
 
-## 📝 Recent Changes (Phase 1: High RAM Tasks & Process Manager Complete)
-- **Linux Daemon (`linux/deckd/src/actions/processes.rs`):**
-  - High-performance, zero-fork `/proc` memory parser inspecting `/proc/[pid]/statm` and `/proc/[pid]/comm`.
-  - Calculates RSS in MB and memory percentage against total host RAM.
-  - Implemented `get_top_ram_processes`: filters small threads (< 20MB) and returns top 10 memory consumers sorted descending.
-  - Implemented `kill_process`: sends `SIGTERM` / `SIGKILL` to target PID with strict safety whitelist preventing termination of systemd, deckd, niri, sway, pipewire, wireplumber, waybar, or PID <= 2.
-  - Updated `linux/deckd/src/actions/metrics.rs`: attaches top `tasks` list to the existing 3-second `system_metrics` event broadcast.
-  - Dispatched `process_kill` in `linux/deckd/src/actions/mod.rs`.
-  - Added unit tests (9/9 passing) and verified with `cargo clippy` (0 warnings).
-  - Built release binary and deployed to `~/.local/bin/deckd` under `deckd.service`.
+## 📝 Recent Changes (Phase 2: OBS Studio Remote Production Deck Complete)
+- **Linux Daemon (`linux/deckd/src/actions/obs.rs`):**
+  - Native OBS process detection via `/proc` scanner checking for `obs` process.
+  - Implemented lightweight OBS-WebSocket v5 client utilizing `tokio-tungstenite`:
+    - Handles Hello (op 0), Identify (op 1), Identified (op 2), and Request/Response (op 6/7).
+    - Queries active scene (`currentProgramSceneName`), full scene list, recording status (`GetRecordStatus`), and virtual camera status (`GetVirtualCamStatus`).
+  - Implemented OBS actions in `actions/obs.rs` and dispatched in `actions/mod.rs`:
+    - `obs_set_scene`: Switches active program scene (`SetCurrentProgramScene`).
+    - `obs_toggle_record`: Toggles recording start/stop (`ToggleRecord`).
+    - `obs_toggle_virtual_cam`: Toggles virtual camera on/off (`ToggleVirtualCam`).
+    - `obs_toggle_source`: Toggles source visibility in scene (`SetSceneItemEnabled`).
+    - `obs_toggle_window`: Uses Niri Wayland IPC (`niri msg action focus-window --id <id>`) to focus or toggle the OBS window on the desktop.
+  - Added live `obs_state` event broadcast in `linux/deckd/src/actions/metrics.rs`.
+  - Added unit tests (11/11 passing) verified against the live OBS Studio instance on Arch Linux.
+  - Deployed release binary to `~/.local/bin/deckd` under `deckd.service`.
 - **Android App (`android/`):**
-  - Extended wire model in `Protocol.kt` with `ProcessTask` data class and updated `SystemMetricsData`.
-  - Updated `DeckConnectionManager.kt` with `killProcess(pid, force)` sending structured `process_kill` command with PID parameters.
+  - Added `ObsStateData` model to `Protocol.kt`.
+  - Updated `DeckConnectionManager.kt` with `obsState` StateFlow and helper methods (`setObsScene`, `toggleObsRecord`, `toggleObsVirtualCam`, `toggleObsWindow`).
   - Enhanced `DeckScreen.kt`:
-    - Made RAM badge in TopAppBar interactive (`RAM xx.x% ▾`).
-    - Added `ModalBottomSheet` displaying live top RAM-consuming tasks with PID tags, MB usage, percentage, and colored memory load indicators.
-    - Added "End" button per task with confirmation feedback via `Snackbar`.
-  - Wired callback in `MainActivity.kt`.
-  - Successfully compiled debug APK with single worker and deployed to connected phone via ADB.
-- **Protocol Spec:** Updated `protocol/v1.md` documenting `process_kill` action and `tasks` array in `system_metrics` event.
+    - Added contextual **OBS Studio Card** that automatically animates into view when OBS is running.
+    - Features live `REC` and `CAM` status badges.
+    - Added Record toggle button (turns solid red with "Stop Rec" when recording).
+    - Added Virtual Cam toggle button (turns solid cyan with "Stop Cam" when active).
+    - Added desktop window focus button (`Icons.Default.OpenInNew`).
+    - Added horizontal scrollable scene chips row highlighting the active scene in real-time, allowing one-tap scene switching.
+  - Wired in `MainActivity.kt`, compiled with single worker, and installed to phone via ADB.
+- **Protocol Spec:** Updated `protocol/v1.md` documenting `obs_state` event and OBS commands.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **Direct `/proc` Parsing over Shell Subprocess:** Reading `/proc/[pid]/statm` directly in Rust takes < 50ms with zero child process overhead, avoiding spawning `ps` or `top` in a loop.
-2. **Aggregated Telemetry in `system_metrics`:** Merging the top tasks list into the existing 3-second `system_metrics` broadcast minimizes WebSocket framing overhead and keeps the phone UI in lockstep with the host.
-3. **Strict Termination Whitelist:** Hardcoded protection for init, daemon, compositor, audio servers, and display bars prevents accidental desktop crash from the phone.
-4. **Single-Worker Gradle Builds:** Android builds remain strictly constrained to `workers.max=1` and `-Xmx1536m` to respect memory limits.
+1. **Native OBS-WebSocket v5 over Generic Emulation:** Communicating directly with OBS-WebSocket v5 on port 4455 allows full bidirectional sync without third-party middleman tools or plugins.
+2. **Niri Wayland IPC for Desktop Window Focus:** Using `niri msg windows` and `niri msg action focus-window --id` provides native compositor-level window focusing without requiring X11 hacks.
+3. **Contextual UI Hoisting:** The OBS deck only appears when OBS is running on the host, keeping the phone screen clean and uncluttered during everyday desktop use.
 
 ---
 
-## 🚀 Next Steps (Phase 2: OBS Studio Remote Production Deck)
-1. **Daemon Detection:** Detect whether OBS Studio is running (via `/proc` scanning or trying socket port `4455`).
-2. **OBS-WebSocket Client:** Connect to OBS WebSocket v5 (auto-extracting port and auth from `~/.config/obs-studio/plugin_config/obs-websocket/config.json`).
-3. **OBS Actions:** Implement `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`, and desktop window focus via `niri msg action focus-window`.
-4. **Android Contextual Deck:** Render dedicated OBS Studio controls that automatically appear when OBS is active.
+## 🚀 Next Steps (Phase 3: Discord Voice Channel Intelligence & Audio Routing)
+1. **Discord VC Detection:** Monitor PipeWire audio streams for active `WEBRTC VoiceEngine` uncorked `recStream` + `playStream` nodes under `application.process.binary = "Discord"`.
+2. **Feature A: Record VC (Everyone's Audio):** Spawn PipeWire recording pipeline capturing both Discord output (everybody in VC) and the host microphone input, saving to `~/Recordings/discord_vc_<timestamp>.wav`.
+3. **Feature B: Phone as Desktop Microphone:** Implement low-latency audio capture on Android (`AudioRecord` 48kHz PCM) and stream over UDP to a dedicated PipeWire virtual microphone sink (`desx_mic`) on Linux.
+4. **Android Call Deck:** Contextual banner with Call Recording toggle (timer + waveform) and Phone Mic toggle (with physical MUTE button).
