@@ -73,6 +73,15 @@ data class CommandResultPayload(
 )
 
 @Serializable
+data class ProcessTask(
+    val pid: Long = 0,
+    val name: String = "",
+    @SerialName("rss_mb")
+    val rssMb: Long = 0,
+    val percent: Float = 0f
+)
+
+@Serializable
 data class SystemMetricsData(
     @SerialName("ram_total_mb")
     val ramTotalMb: Long = 0,
@@ -81,7 +90,8 @@ data class SystemMetricsData(
     @SerialName("ram_percent")
     val ramPercent: Float = 0f,
     @SerialName("high_memory_warning")
-    val highMemoryWarning: Boolean = false
+    val highMemoryWarning: Boolean = false,
+    val tasks: List<ProcessTask> = emptyList()
 )
 
 @Serializable

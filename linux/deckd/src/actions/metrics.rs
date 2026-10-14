@@ -6,12 +6,16 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use crate::protocol::WireMessage;
 
+use super::processes::{get_top_ram_processes, ProcessTask};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemMetrics {
     pub ram_total_mb: u64,
     pub ram_used_mb: u64,
     pub ram_percent: f32,
     pub high_memory_warning: bool,
+    #[serde(default)]
+    pub tasks: Vec<ProcessTask>,
 }
 
 pub fn read_ram_metrics() -> Option<SystemMetrics> {
@@ -37,11 +41,14 @@ pub fn read_ram_metrics() -> Option<SystemMetrics> {
     let ram_percent = (used_kb as f32 / total_kb as f32) * 100.0;
     let high_memory_warning = ram_percent > 90.0;
 
+    let tasks = get_top_ram_processes(10, ram_total_mb);
+
     Some(SystemMetrics {
         ram_total_mb,
         ram_used_mb,
         ram_percent: (ram_percent * 10.0).round() / 10.0,
         high_memory_warning,
+        tasks,
     })
 }
 

@@ -38,6 +38,9 @@ import dev.desx.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeckScreen(
@@ -46,9 +49,16 @@ fun DeckScreen(
     liveMetrics: SystemMetricsData?,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
+    onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
     onDisconnect: () -> Unit
 ) {
+    var showTasksSheet by remember { mutableStateOf(false) }
+    var killingPid by remember { mutableStateOf<Long?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -89,14 +99,16 @@ fun DeckScreen(
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = ramBadgeBg,
-                            modifier = Modifier.padding(end = 4.dp)
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clickable { showTasksSheet = true }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "RAM ${metrics.ramPercent}%",
+                                    text = "RAM ${metrics.ramPercent}% ▾",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         color = ramBadgeText,
                                         fontWeight = FontWeight.Bold
@@ -133,6 +145,164 @@ fun DeckScreen(
                             onTriggerAction(tile.action, callback)
                         }
                     )
+                }
+            }
+        }
+    }
+
+    if (showTasksSheet && liveMetrics != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showTasksSheet = false },
+            containerColor = DeckSurface,
+            contentColor = DeckTextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 32.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "High RAM Tasks",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Host Memory: ${liveMetrics.ramUsedMb} MB / ${liveMetrics.ramTotalMb} MB (${liveMetrics.ramPercent}%)",
+                            style = MaterialTheme.typography.bodyMedium.copy(color = DeckTextSecondary, fontSize = 13.sp)
+                        )
+                    }
+                    IconButton(onClick = { showTasksSheet = false }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = DeckTextSecondary)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                if (liveMetrics.tasks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("No high memory processes detected", color = DeckTextSecondary)
+                    }
+                } else {
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(liveMetrics.tasks, key = { it.pid }) { task ->
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = DeckSurfaceVariant),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = task.name,
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = DeckTextPrimary
+                                                )
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(4.dp),
+                                                color = DeckDarkBg
+                                            ) {
+                                                Text(
+                                                    text = "PID ${task.pid}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        color = DeckTextSecondary,
+                                                        fontSize = 10.sp
+                                                    ),
+                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            val memColor = if (task.percent > 5f) DeckDanger else if (task.percent > 2f) DeckWarning else DeckAccent
+                                            Text(
+                                                text = "${task.rssMb} MB",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = memColor
+                                                )
+                                            )
+                                            Text(
+                                                text = " • ${task.percent}% RAM",
+                                                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary)
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        val progress = (task.percent / 15f).coerceIn(0.05f, 1f)
+                                        val barColor = if (task.percent > 5f) DeckDanger else if (task.percent > 2f) DeckWarning else DeckAccent
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.9f)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp)),
+                                            color = barColor,
+                                            trackColor = DeckDarkBg
+                                        )
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            killingPid = task.pid
+                                            onKillProcess(task.pid) { success, msg ->
+                                                killingPid = null
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        message = if (success) "Ended ${task.name}" else "Failed: $msg",
+                                                        duration = SnackbarDuration.Short
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        enabled = killingPid != task.pid,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = DeckDanger.copy(alpha = 0.2f),
+                                            contentColor = DeckDanger
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        if (killingPid == task.pid) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = DeckDanger
+                                            )
+                                        } else {
+                                            Text("End", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

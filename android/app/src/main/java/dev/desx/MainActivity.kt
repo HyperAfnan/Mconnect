@@ -127,6 +127,11 @@ class MainActivity : ComponentActivity() {
                                         callback(result.success, result.message)
                                     }
                                 },
+                                onKillProcess = { pid, callback ->
+                                    connectionManager.killProcess(pid) { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
                                 onDisconnect = {
                                     connectionManager.disconnect()
                                     currentScreen = ScreenState.DISCOVERY

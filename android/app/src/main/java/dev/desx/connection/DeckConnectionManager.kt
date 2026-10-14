@@ -11,8 +11,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.put
 import okhttp3.*
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -247,7 +250,11 @@ class DeckConnectionManager(
         }
     }
 
-    fun sendCommand(action: String, onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun sendCommand(
+        action: String,
+        params: JsonObject? = null,
+        onResult: ((CommandResultPayload) -> Unit)? = null
+    ) {
         val ws = activeWebSocket
         if (_status.value != ConnectionStatus.CONNECTED || ws == null) {
             onResult?.invoke(CommandResultPayload(false, action, "Not connected to daemon"))
@@ -263,11 +270,19 @@ class DeckConnectionManager(
             type = "command",
             id = cmdId,
             payload = json.encodeToJsonElement(
-                CommandPayload(action = action)
+                CommandPayload(action = action, params = params)
             )
         )
 
         ws.send(json.encodeToString(cmd))
+    }
+
+    fun killProcess(pid: Long, force: Boolean = false, onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val params = buildJsonObject {
+            put("pid", pid)
+            put("force", force)
+        }
+        sendCommand("process_kill", params, onResult)
     }
 
     fun disconnect() {
