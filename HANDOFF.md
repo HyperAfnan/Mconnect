@@ -54,35 +54,39 @@
 
 ---
 
-## 📝 Recent Changes (Tray Applet & Device Unpairing)
-- **Linux Wayland System Tray Applet (`linux/deckd/src/tray/`):**
-  - Integrated native `ksni::Tray` (StatusNotifierItem over D-Bus) directly into `Waybar` on Niri compositor.
-  - Implemented dynamic tray icon status: displays active connected phone or ready status in real-time.
-  - Implemented one-click **"📱 Pair New Device (QR Code)"** menu item launching a crisp QR code window via `feh` with fallback to `zenity --info` and `xdg-open`.
-  - Added auto-dismissal when the phone scans and the daemon approves pairing, sending desktop notification via `notify-send`.
-  - Added paired devices submenu with one-click revocation per device.
-  - Added "🔗 Copy WebSocket URL" action via `wl-copy`.
-  - Added service lifecycle actions (`Restart deckd.service`, `Stop deckd.service`).
-- **Device Unpairing & Clean Reset:**
-  - Revoked all trusted device tokens in `~/.config/deck/trusted_devices.toml` using `deckd devices --revoke`. Confirmed 0 trusted devices.
-  - Reinstalled the Android APK via ADB (`adb uninstall dev.desx && adb install ...`) to purge all cached Keystore tokens and pairing state from the phone.
-  - Restarted `deckd.service` to apply changes.
-  - Re-launched `dev.desx` into the clean Discovery / Pair screen.
-- **Linux Daemon & Android Core (Phases 1-5):**
-  - Audio control, app launcher, live RAM telemetry via `/proc/meminfo`, systemd user service packaging.
-  - Android control deck grid with haptic feedback, live RAM telemetry badge, camera QR scanner, and auto-reconnecting WebSocket transport.
+## 📝 Recent Changes (Phase 1: High RAM Tasks & Process Manager Complete)
+- **Linux Daemon (`linux/deckd/src/actions/processes.rs`):**
+  - High-performance, zero-fork `/proc` memory parser inspecting `/proc/[pid]/statm` and `/proc/[pid]/comm`.
+  - Calculates RSS in MB and memory percentage against total host RAM.
+  - Implemented `get_top_ram_processes`: filters small threads (< 20MB) and returns top 10 memory consumers sorted descending.
+  - Implemented `kill_process`: sends `SIGTERM` / `SIGKILL` to target PID with strict safety whitelist preventing termination of systemd, deckd, niri, sway, pipewire, wireplumber, waybar, or PID <= 2.
+  - Updated `linux/deckd/src/actions/metrics.rs`: attaches top `tasks` list to the existing 3-second `system_metrics` event broadcast.
+  - Dispatched `process_kill` in `linux/deckd/src/actions/mod.rs`.
+  - Added unit tests (9/9 passing) and verified with `cargo clippy` (0 warnings).
+  - Built release binary and deployed to `~/.local/bin/deckd` under `deckd.service`.
+- **Android App (`android/`):**
+  - Extended wire model in `Protocol.kt` with `ProcessTask` data class and updated `SystemMetricsData`.
+  - Updated `DeckConnectionManager.kt` with `killProcess(pid, force)` sending structured `process_kill` command with PID parameters.
+  - Enhanced `DeckScreen.kt`:
+    - Made RAM badge in TopAppBar interactive (`RAM xx.x% ▾`).
+    - Added `ModalBottomSheet` displaying live top RAM-consuming tasks with PID tags, MB usage, percentage, and colored memory load indicators.
+    - Added "End" button per task with confirmation feedback via `Snackbar`.
+  - Wired callback in `MainActivity.kt`.
+  - Successfully compiled debug APK with single worker and deployed to connected phone via ADB.
+- **Protocol Spec:** Updated `protocol/v1.md` documenting `process_kill` action and `tasks` array in `system_metrics` event.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **No Arbitrary Shell Execution:** Enforced strict string action matching against allowlisted binaries (`wpctl`, `xdg-open`, `loginctl`) with standard parameter bounds, preventing any remote code execution vulnerabilities over the local network.
-2. **Conditional Metrics Telemetry:** The RAM metrics loop only reads `/proc/meminfo` and broadcasts when `event_tx.receiver_count() > 0`, ensuring zero wasted CPU/I/O cycles when no phone is connected.
-3. **PipeWire with ALSA Fallback:** Desktop Arch Linux predominantly uses PipeWire (`wpctl`), but an ALSA fallback (`amixer`) was included to ensure broad compatibility without external dependencies.
-4. **Single-Worker Gradle Builds:** Android builds are restricted to `workers.max=1` and `-Xmx1536m` to respect the system's low RAM constraints and avoid triggering OOM freezes.
+1. **Direct `/proc` Parsing over Shell Subprocess:** Reading `/proc/[pid]/statm` directly in Rust takes < 50ms with zero child process overhead, avoiding spawning `ps` or `top` in a loop.
+2. **Aggregated Telemetry in `system_metrics`:** Merging the top tasks list into the existing 3-second `system_metrics` broadcast minimizes WebSocket framing overhead and keeps the phone UI in lockstep with the host.
+3. **Strict Termination Whitelist:** Hardcoded protection for init, daemon, compositor, audio servers, and display bars prevents accidental desktop crash from the phone.
+4. **Single-Worker Gradle Builds:** Android builds remain strictly constrained to `workers.max=1` and `-Xmx1536m` to respect memory limits.
 
 ---
 
-## 🚀 Next Steps
-1. User can click **"📱 Pair New Device (QR Code)"** directly from the Waybar tray icon (or run `deckd pair` in terminal).
-2. Scan the displayed QR code with the desx camera scanner on the phone.
-3. Verify instant connection, dashboard loading, and live RAM metric updates.
+## 🚀 Next Steps (Phase 2: OBS Studio Remote Production Deck)
+1. **Daemon Detection:** Detect whether OBS Studio is running (via `/proc` scanning or trying socket port `4455`).
+2. **OBS-WebSocket Client:** Connect to OBS WebSocket v5 (auto-extracting port and auth from `~/.config/obs-studio/plugin_config/obs-websocket/config.json`).
+3. **OBS Actions:** Implement `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`, and desktop window focus via `niri msg action focus-window`.
+4. **Android Contextual Deck:** Render dedicated OBS Studio controls that automatically appear when OBS is active.
