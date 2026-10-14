@@ -43,6 +43,7 @@
   - Visual high-memory alert threshold (> 90% triggers red warning badge).
   - Instant cleanup of metrics state on disconnect.
 - **Build Status:** Cleanly compiled and assembled debug APK (`android/app/build/outputs/apk/debug/app-debug.apk`, 18 MB).
+- **Physical Device Deployment:** Installed and successfully launched on connected phone (`RMX3868` / Realme) via ADB.
 
 ---
 
