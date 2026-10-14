@@ -76,6 +76,7 @@ class DeckConnectionManager(
     val phoneMicStreamer = PhoneMicStreamer(context) { bytes ->
         sendAudioChunk(bytes)
     }
+    val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
 
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null

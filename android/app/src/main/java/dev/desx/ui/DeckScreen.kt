@@ -55,6 +55,7 @@ fun DeckScreen(
     discordState: DiscordVcStateData? = null,
     syncedChunksCount: Int = 0,
     lastSavedRecording: String? = null,
+    micLevel: Float = 0f,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -272,6 +273,40 @@ fun DeckScreen(
                                     text = if (discordState.isMicActive) "Mute Mic" else "Phone Mic",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (discordState.isMicActive) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Mic Input Level",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                                    )
+                                    Text(
+                                        text = if (micLevel > 0.05f) "Transmitting voice" else "Idle / Silence",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = if (micLevel > 0.05f) DeckSuccess else DeckTextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { micLevel },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = if (micLevel > 0.7f) DeckDanger else DeckSuccess,
+                                    trackColor = DeckSurfaceVariant,
                                 )
                             }
                         }

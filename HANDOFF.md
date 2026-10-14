@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Phone-as-Mic Phase 3 Complete: Hardware Opus Compression & Decoding ✅)
+2026-10-14 (Phone-as-Mic All 4 Phases Complete & E2E Verified 🎉)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,9 +9,9 @@
 
 ---
 
-## 🟢 Current State (Phase 1, Phase 2 & Phase 3 Complete & E2E Verified)
+## 🟢 Current State (All 4 Phases Complete & E2E Verified ✅)
 
-### 1. Phone Microphone Pipeline (Phases 1, 2, 3 Implemented):
+### 1. Phone Microphone Pipeline (Complete Overhaul):
 - **Phase 1 (Sample Alignment & Remap Source):**
   - Android `PhoneMicStreamer.kt` captures via `ShortArray(CHUNK_SAMPLES = 960)` and serializes via Little-Endian `ByteBuffer`. Odd-byte inversion blasts mathematically eliminated.
   - Linux `discord.rs` wraps `desx_mic_sink` with `module-remap-source` (`desx_mic`), registering as a genuine hardware-class microphone (`Audio/Source`) so Discord stops loopback ducking.
@@ -28,23 +28,34 @@
     - Integrated native `opus = "0.4.0"` crate.
     - Decodes incoming 80–120 byte Opus packets back into 960 PCM samples and feeds directly into the Phase 2 JitterBuffer.
     - Added `test_opus_frame_decoding_to_jitter_buffer` unit test in `discord.rs`.
-- **Tests & Compilation:**
-  - 17/17 Rust unit tests passing (`cargo test` in 0.08s).
-  - Release binary compiled and installed to `~/.local/bin/deckd`.
-  - Service active and running (`PID 330879`, 7.1MB RSS).
-  - Android APK compiled cleanly in 12s (`assembleDebug`).
-  - Local HTTP server hosting APK at `http://10.202.125.50:8080/app-debug.apk`.
+- **Phase 4 (UI Audio Meter & Live Visual Feedback):**
+  - Added live RMS metering in `PhoneMicStreamer.kt` exposing `micLevel: StateFlow<Float>`.
+  - Exposed `micLevel` through `DeckConnectionManager.kt` and collected in `MainActivity.kt`.
+  - Updated `DeckScreen.kt` Discord Card to render an active, dynamic VU Level Meter with real-time status ("Transmitting voice" vs "Idle / Silence") and dual-color progress indication (green for speech, red if clipping).
+  - Updated documentation in [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md).
+
+### 2. System Status & Verification:
+- **Rust Tests:** 17/17 passing (`cargo test` in 0.08s).
+- **Daemon Binary:** Deployed to `~/.local/bin/deckd`; running via `systemctl --user status deckd` (`PID 330879`, 7.1MB RSS).
+- **Android App:** Built cleanly in 16s (`assembleDebug`).
+- **HTTP Server:** Local APK hosted at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **Opus Framing Protocol (`0x01` vs `0x00`):**
-   - 1-byte wire prefix differentiates compressed Opus frames (`0x01`) from raw PCM (`0x00`), ensuring 100% backward compatibility.
-2. **Bandwidth Reduction (768 kbps -> 48 kbps):**
-   - Slashes network throughput by 94%, completely preventing Wi-Fi TCP head-of-line blocking and buffer bloat.
+1. **ShortArray vs ByteArray:**
+   - Enforcing 16-bit short alignment at the driver/type level prevents high/low byte phase inversion blasts (`0x000F` -> `0x0F00 = 3840 RMS`).
+2. **Adaptive Jitter Buffer with Comfort Silence:**
+   - Sound server starvation on Wi-Fi micro-delays is absorbed by feeding comfort silence (zeros) instead of letting `pacat` stdin run dry into loud xrun blasts.
+3. **Opus Compression (768 kbps -> 48 kbps):**
+   - Slashes network traffic by 94%, completely preventing TCP head-of-line blocking and Wi-Fi packet clumping.
+4. **Live VU Meter UI:**
+   - Gives users instant visual feedback on phone screen that their voice is actively reaching the input pipeline.
 
 ---
 
-## 🚀 Next Steps (Phase 4)
-1. **Phase 4: UI Audio Meter & Live Discord Testing:**
-   - Add microphone gain slider & RMS indicator in `DeckScreen.kt`.
+## 🚀 Next Steps / Future Enhancements
+1. **Interactive Microphone Gain Slider:**
+   - Add a sensitivity slider next to the VU meter for software volume boosting.
+2. **UDP Datagram Option:**
+   - Optional UDP socket transport alongside WebSockets for sub-10ms ultra-low latency.

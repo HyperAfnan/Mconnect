@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
                     val discordState by connectionManager.discordState.collectAsState()
                     val syncedChunksCount by connectionManager.syncedChunksCount.collectAsState()
                     val lastSavedRecording by connectionManager.lastSavedRecording.collectAsState()
+                    val micLevel by connectionManager.micLevel.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -187,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                 discordState = discordState,
                                 syncedChunksCount = syncedChunksCount,
                                 lastSavedRecording = lastSavedRecording,
+                                micLevel = micLevel,
                                 onToggleDiscordRecord = { callback ->
                                     connectionManager.toggleDiscordRecord { result ->
                                         callback(result.success, result.message)

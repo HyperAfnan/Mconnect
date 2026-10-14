@@ -15,6 +15,9 @@ import android.content.Context
 import android.media.AudioManager
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class PhoneMicStreamer(
     private val context: Context,
@@ -27,6 +30,9 @@ class PhoneMicStreamer(
     private var streamingJob: Job? = null
     private val isStreaming = AtomicBoolean(false)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
     companion object {
         private const val TAG = "PhoneMicStreamer"
@@ -114,8 +120,11 @@ class PhoneMicStreamer(
                             val sample = shortBuffer[i]
                             sumSquares += sample.toLong() * sample.toLong()
                         }
+                        val rms = Math.sqrt(sumSquares / shortBuffer.size)
+                        if (chunkCounter % 2 == 0) {
+                            _micLevel.value = (rms / 2500.0).toFloat().coerceIn(0f, 1f)
+                        }
                         if (chunkCounter % 50 == 0) {
-                            val rms = Math.sqrt(sumSquares / shortBuffer.size)
                             val codecState = if (opusEncoder?.isAvailable() == true) "Opus (compressed)" else "PCM (fallback)"
                             Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}, codec=$codecState")
                         }
@@ -160,6 +169,7 @@ class PhoneMicStreamer(
     fun stopStreaming() {
         if (!isStreaming.getAndSet(false)) return
 
+        _micLevel.value = 0f
         streamingJob?.cancel()
         streamingJob = null
 
