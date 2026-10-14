@@ -66,9 +66,14 @@ class DeckConnectionManager(
         private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
     }
 
-    fun connect(deck: PairedDeck) {
+    private var isPairingSession = false
+    private var pendingPairingToken: String? = null
+
+    fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {
         isUserInitiatedDisconnect = false
         activeDeck = deck
+        isPairingSession = isPairing
+        pendingPairingToken = pairingToken
         reconnectAttempt = 0
         reconnectJob?.cancel()
 
@@ -84,7 +89,7 @@ class DeckConnectionManager(
             "ws://${deck.lastKnownEndpoint}"
         }
 
-        Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt)")
+        Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt, pairing: $isPairingSession)")
 
         val request = Request.Builder()
             .url(wsUrl)
@@ -98,20 +103,36 @@ class DeckConnectionManager(
                 _status.value = ConnectionStatus.AUTHENTICATING
                 reconnectAttempt = 0
 
-                // Send Hello Handshake
-                val hello = WireMessage(
-                    type = "hello",
-                    id = UUID.randomUUID().toString(),
-                    payload = json.encodeToJsonElement(
-                        HelloPayload(
-                            protocolVersion = CURRENT_PROTOCOL_VERSION,
-                            deviceId = pairingManager.clientDeviceId,
-                            clientName = "${Build.MANUFACTURER} ${Build.MODEL}",
-                            authToken = deck.authToken
+                if (isPairingSession && !pendingPairingToken.isNullOrBlank()) {
+                    Log.i(TAG, "Sending pair_request handshake")
+                    val pairRequest = WireMessage(
+                        type = "pair_request",
+                        id = UUID.randomUUID().toString(),
+                        payload = json.encodeToJsonElement(
+                            PairRequestPayload(
+                                pairingToken = pendingPairingToken!!,
+                                deviceId = pairingManager.clientDeviceId,
+                                deviceName = "${Build.MANUFACTURER} ${Build.MODEL}"
+                            )
                         )
                     )
-                )
-                webSocket.send(json.encodeToString(hello))
+                    webSocket.send(json.encodeToString(pairRequest))
+                } else {
+                    // Send standard Hello Handshake
+                    val hello = WireMessage(
+                        type = "hello",
+                        id = UUID.randomUUID().toString(),
+                        payload = json.encodeToJsonElement(
+                            HelloPayload(
+                                protocolVersion = CURRENT_PROTOCOL_VERSION,
+                                deviceId = pairingManager.clientDeviceId,
+                                clientName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                                authToken = deck.authToken
+                            )
+                        )
+                    )
+                    webSocket.send(json.encodeToString(hello))
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -139,6 +160,24 @@ class DeckConnectionManager(
         try {
             val wire = json.decodeFromString<WireMessage>(text)
             when (wire.type) {
+                "pair_response" -> {
+                    val resp = wire.payload?.let { json.decodeFromJsonElement<PairResponsePayload>(it) }
+                    if (resp != null && resp.status == "approved") {
+                        Log.i(TAG, "Pairing approved, received permanent token")
+                        isPairingSession = false
+                        pendingPairingToken = null
+                        val active = activeDeck
+                        if (active != null) {
+                            val updatedDeck = active.copy(authToken = resp.permanentToken)
+                            activeDeck = updatedDeck
+                            pairingManager.updatePairedDeck(updatedDeck)
+                        }
+                    } else {
+                        Log.e(TAG, "Pairing rejected by daemon: ${resp?.status}")
+                        _status.value = ConnectionStatus.AUTH_FAILED
+                        webSocket.close(1000, "Pairing rejected")
+                    }
+                }
                 "welcome" -> {
                     val welcome = wire.payload?.let { json.decodeFromJsonElement<WelcomePayload>(it) }
                     if (welcome != null) {

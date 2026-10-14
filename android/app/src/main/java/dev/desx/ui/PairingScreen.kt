@@ -113,6 +113,7 @@ fun PairingScreen(
                 if (hasCameraPermission) {
                     CameraPreview(
                         onQrDetected = { raw ->
+                            if (scannedPayload != null) return@CameraPreview
                             val result = QrPayload.parse(raw)
                             result.onSuccess { payload ->
                                 if (payload.isExpired) {
@@ -154,9 +155,13 @@ fun PairingScreen(
             scannedPayload?.let { payload ->
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = DeckSuccess)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Paired with ${payload.deviceName}!", color = DeckSuccess, fontWeight = FontWeight.Bold)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        color = DeckAccent,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Connecting to ${payload.deviceName}...", color = DeckAccent, fontWeight = FontWeight.Bold)
                 }
             }
 

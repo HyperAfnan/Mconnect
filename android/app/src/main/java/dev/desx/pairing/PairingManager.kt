@@ -62,6 +62,14 @@ class PairingManager(context: Context) {
         prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
     }
 
+    fun updatePairedDeck(deck: PairedDeck) {
+        val current = getPairedDecks().toMutableList()
+        current.removeAll { it.daemonId == deck.daemonId }
+        current.add(deck)
+        val serialized = json.encodeToString(current)
+        prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
+    }
+
     fun isPaired(daemonId: String): Boolean {
         return getPairedDecks().any { it.daemonId == daemonId }
     }

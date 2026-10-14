@@ -86,11 +86,13 @@ impl TrustedDevices {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingSession {
     pub payload: QrPairingPayload,
 }
 
 impl PairingSession {
+    pub const FILE_NAME: &'static str = "active_pairing.json";
     pub fn new(
         endpoint: String,
         daemon_id: Uuid,

@@ -78,6 +78,12 @@ fn init_logging(default_level: &str) {
         .init();
 }
 
+fn get_local_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -151,7 +157,9 @@ async fn main() -> ExitCode {
             Commands::Pair { endpoint, timeout } => {
                 let resolved_endpoint = endpoint.unwrap_or_else(|| {
                     let host = if cfg.server.bind_address == "0.0.0.0" {
-                        "127.0.0.1".to_string()
+                        get_local_ip()
+                            .map(|ip| ip.to_string())
+                            .unwrap_or_else(|| "127.0.0.1".to_string())
                     } else {
                         cfg.server.bind_address.clone()
                     };
@@ -165,6 +173,12 @@ async fn main() -> ExitCode {
                     timeout,
                 );
 
+                // Write session to config directory so running daemon instance can authenticate the pair request
+                let pairing_file = config_dir.join(PairingSession::FILE_NAME);
+                if let Ok(data) = serde_json::to_string_pretty(&session) {
+                    let _ = std::fs::write(&pairing_file, data);
+                }
+
                 match session.render_terminal_qr() {
                     Ok(qr_art) => {
                         println!("\n=== desx One-Time Pairing Code ===");
@@ -175,10 +189,25 @@ async fn main() -> ExitCode {
                         println!("Endpoint:       {resolved_endpoint}");
                         println!("Pairing Token:  {}", session.payload.pairing_token);
                         println!("Valid For:      {} seconds", timeout);
-                        println!("==================================\n");
+                        println!("==================================");
+                        println!("Waiting for phone to pair (or press Ctrl+C to exit)...");
+
+                        let start = std::time::Instant::now();
+                        let duration = std::time::Duration::from_secs(timeout);
+                        while start.elapsed() < duration {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            if !pairing_file.exists() {
+                                println!("\nPairing approved! Android device connected successfully.\n");
+                                return ExitCode::SUCCESS;
+                            }
+                        }
+
+                        println!("\nPairing timed out after {} seconds.", timeout);
+                        let _ = std::fs::remove_file(&pairing_file);
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
+                        let _ = std::fs::remove_file(&pairing_file);
                         eprintln!("Failed to generate pairing QR code: {e}");
                         return ExitCode::FAILURE;
                     }

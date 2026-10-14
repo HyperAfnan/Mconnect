@@ -145,16 +145,25 @@ async fn handle_connection(
 
                                 let is_token_valid = {
                                     let mut pairing_lock = state.active_pairing.lock().await;
+                                    let mut valid = false;
                                     if let Some(session) = &*pairing_lock {
                                         if !session.is_expired() && session.payload.pairing_token == payload.pairing_token {
                                             *pairing_lock = None; // Invalidate one-time token immediately
-                                            true
-                                        } else {
-                                            false
+                                            valid = true;
                                         }
-                                    } else {
-                                        false
                                     }
+                                    if !valid {
+                                        let pairing_file = state.config_dir.join(PairingSession::FILE_NAME);
+                                        if let Ok(content) = std::fs::read_to_string(&pairing_file) {
+                                            if let Ok(file_session) = serde_json::from_str::<PairingSession>(&content) {
+                                                if !file_session.is_expired() && file_session.payload.pairing_token == payload.pairing_token {
+                                                    let _ = std::fs::remove_file(&pairing_file);
+                                                    valid = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    valid
                                 };
 
                                 if is_token_valid {
@@ -182,6 +191,14 @@ async fn handle_connection(
                                     let reply = WireMessage::pair_response(wire.id, "approved", &permanent_token);
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                                     authenticated_device_id = Some(payload.device_id);
+
+                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics"];
+                                    let welcome = WireMessage::welcome(
+                                        state.identity.daemon_id,
+                                        &state.config.device.resolved_name(),
+                                        capabilities,
+                                    );
+                                    ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
                                 } else {
                                     warn!(peer = %peer_addr, "Pairing token rejected or expired");
                                     let err = WireMessage::auth_error("TOKEN_EXPIRED", "Pairing token is invalid or has expired");
