@@ -10,7 +10,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 |---|---|---|---|---|---|
 | **ISSUE-01** | Complexity Hotspot | `dev.desx.ui.DeckScreen.kt` | `DeckScreen` | **CRITICAL** | RESOLVED |
 | **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | RESOLVED |
-| **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | OPEN |
+| **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | RESOLVED |
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | OPEN |
 | **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | OPEN |
 | **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | OPEN |
@@ -69,6 +69,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Synchronous file writes to flash storage block all incoming WebSocket traffic, stalling keepalive pings and telemetry metrics during chunk downloads.
 - **Remediation:**
   Offload decoding and file writing to `scope.launch(Dispatchers.IO)`.
+- **Resolution:**
+  Offloaded chunk decoding and disk write to `scope.launch(Dispatchers.IO)` guarded by a sequential `Mutex` (`chunkSaveMutex`). This eliminates blocking stalls on OkHttp's reader thread while guaranteeing in-order disk persistence and safe final-chunk audio stitching.
+
 
 ---
 

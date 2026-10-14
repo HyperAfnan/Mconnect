@@ -12,6 +12,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -55,6 +57,7 @@ class DeckConnectionManager(
 
     private var activeWebSocket: WebSocket? = null
     private var activeDeck: PairedDeck? = null
+    private val chunkSaveMutex = Mutex()
 
     private val _status = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -268,7 +271,15 @@ class DeckConnectionManager(
                         _discordState.value = discord
                     } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
                         val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
-                        saveRecordingChunk(chunk)
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                chunkSaveMutex.withLock {
+                                    saveRecordingChunk(chunk)
+                                }
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed to process recording chunk asynchronously", e)
+                            }
+                        }
                     }
                 }
             }
@@ -277,7 +288,7 @@ class DeckConnectionManager(
         }
     }
 
-    private fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
+    private suspend fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
         try {
             val cacheBase = java.io.File(context.cacheDir, "recording_chunks")
             val sessionDir = java.io.File(cacheBase, chunk.sessionId)
@@ -298,16 +309,14 @@ class DeckConnectionManager(
             sendCommand("discord_chunk_ack", ackParams)
 
             if (chunk.isLast) {
-                scope.launch {
-                    val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
-                    val (success, path) = OggOpusStitcher.stitchToRecordings(context, chunk.sessionId, chunkFiles)
-                    if (success) {
-                        _lastSavedRecording.value = "Call saved to $path (${chunk.chunkIndex + 1} chunks)"
-                        Log.i(TAG, "Call recording stitched and saved to $path")
-                    } else {
-                        _lastSavedRecording.value = "Failed to stitch recording: $path"
-                        Log.e(TAG, "Stitching error: $path")
-                    }
+                val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
+                val (success, path) = OggOpusStitcher.stitchToRecordings(context, chunk.sessionId, chunkFiles)
+                if (success) {
+                    _lastSavedRecording.value = "Call saved to $path (${chunk.chunkIndex + 1} chunks)"
+                    Log.i(TAG, "Call recording stitched and saved to $path")
+                } else {
+                    _lastSavedRecording.value = "Failed to stitch recording: $path"
+                    Log.e(TAG, "Stitching error: $path")
                 }
             }
         } catch (e: Exception) {
