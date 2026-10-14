@@ -134,3 +134,15 @@ data class DiscordVcStateData(
     val isMicActive: Boolean = false
 )
 
+@Serializable
+data class DiscordRecordingChunkData(
+    @SerialName("session_id")
+    val sessionId: String = "",
+    @SerialName("chunk_index")
+    val chunkIndex: Int = 0,
+    @SerialName("is_last")
+    val isLast: Boolean = false,
+    @SerialName("data_b64")
+    val dataB64: String = ""
+)
+

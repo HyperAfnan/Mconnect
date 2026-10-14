@@ -60,6 +60,7 @@ fn parse_meminfo_val(line: &str) -> u64 {
 }
 
 pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
+    super::discord::set_event_broadcaster(event_tx.clone()).await;
     let mut interval = tokio::time::interval(Duration::from_secs(3));
     loop {
         interval.tick().await;

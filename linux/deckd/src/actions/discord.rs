@@ -77,26 +77,87 @@ fn extract_discord_title() -> Option<String> {
     None
 }
 
-/// Starts dual-stream recording of Discord VC (everyone's audio: incoming voice + mic)
+static ACTIVE_SESSION_ID: LazyLock<Arc<Mutex<Option<String>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
+static EVENT_TX: LazyLock<Arc<Mutex<Option<tokio::sync::broadcast::Sender<crate::protocol::WireMessage>>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
+pub async fn set_event_broadcaster(tx: tokio::sync::broadcast::Sender<crate::protocol::WireMessage>) {
+    let mut lock = EVENT_TX.lock().await;
+    *lock = Some(tx);
+}
+
+pub fn encode_base64(data: &[u8]) -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        result.push(CHARSET[((triple >> 18) & 0x3F) as usize] as char);
+        result.push(CHARSET[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            result.push(CHARSET[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(CHARSET[(triple & 0x3F) as usize] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+async fn send_recording_chunk(session_id: &str, chunk_index: usize, is_last: bool, data_b64: &str) {
+    let lock = EVENT_TX.lock().await;
+    if let Some(tx) = lock.as_ref() {
+        let msg = crate::protocol::WireMessage {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(serde_json::json!({
+                "event_type": "discord_recording_chunk",
+                "data": {
+                    "session_id": session_id,
+                    "chunk_index": chunk_index,
+                    "is_last": is_last,
+                    "data_b64": data_b64
+                }
+            })),
+        };
+        let _ = tx.send(msg);
+    }
+}
+
+/// Starts dual-stream recording of Discord VC (segmented 10s chunks synced to phone)
 pub async fn start_vc_record() -> Result<String, String> {
     let mut lock = RECORD_CHILD.lock().await;
     if lock.is_some() {
         return Ok("VC recording is already active".to_string());
     }
 
-    let rec_dir = dirs::home_dir()
-        .map(|h| h.join("Recordings"))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    let _ = std::fs::create_dir_all(&rec_dir);
-
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let file_path = rec_dir.join(format!("discord_vc_{}.ogg", timestamp));
-    let file_str = file_path.to_string_lossy().to_string();
 
-    info!(file = %file_str, "Starting Discord VC dual-stream recording");
+    let session_id = format!("vc_{}", timestamp);
+    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let _ = std::fs::create_dir_all(&session_dir);
+
+    {
+        let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
+        *sess_lock = Some(session_id.clone());
+    }
+
+    let pattern = session_dir.join("chunk_%04d.opus");
+    let pattern_str = pattern.to_string_lossy().to_string();
+
+    info!(session = %session_id, "Starting Discord VC 10-second segmented recording synced to phone");
 
     let child = Command::new("ffmpeg")
         .arg("-y")
@@ -105,8 +166,12 @@ pub async fn start_vc_record() -> Result<String, String> {
         .arg("-f").arg("pulse")
         .arg("-i").arg("@DEFAULT_SOURCE@")
         .arg("-filter_complex").arg("amix=inputs=2:duration=longest")
-        .arg("-c:a").arg("libvorbis")
-        .arg(&file_str)
+        .arg("-c:a").arg("libopus")
+        .arg("-b:a").arg("64k")
+        .arg("-f").arg("segment")
+        .arg("-segment_time").arg("10")
+        .arg("-reset_timestamps").arg("1")
+        .arg(&pattern_str)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -119,10 +184,33 @@ pub async fn start_vc_record() -> Result<String, String> {
     let _ = Command::new("notify-send")
         .arg("-i").arg("media-record")
         .arg("desx Call Recording")
-        .arg("Recording Discord VC (Everyone's audio)")
+        .arg("Recording Discord VC (streaming 10s chunks to phone)")
         .spawn();
 
-    Ok(format!("Started recording to {}", file_str))
+    // Spawn chunk dispatcher task watching for completed 10s chunks
+    let session_id_clone = session_id.clone();
+    let session_dir_clone = session_dir.clone();
+    tokio::spawn(async move {
+        let mut next_chunk_to_send = 0usize;
+        while IS_RECORDING.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            let next_target = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send + 1));
+            // When chunk N+1 appears, chunk N is closed and complete
+            if next_target.exists() {
+                let current_chunk = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send));
+                if current_chunk.exists() {
+                    if let Ok(bytes) = std::fs::read(&current_chunk) {
+                        let b64 = encode_base64(&bytes);
+                        info!(chunk = next_chunk_to_send, session = %session_id_clone, bytes = bytes.len(), "Broadcasting 10s recording segment to phone");
+                        send_recording_chunk(&session_id_clone, next_chunk_to_send, false, &b64).await;
+                        next_chunk_to_send += 1;
+                    }
+                }
+            }
+        }
+    });
+
+    Ok(format!("Started segmented VC recording (session {})", session_id))
 }
 
 /// Stops active VC recording cleanly and notifies user
@@ -143,14 +231,80 @@ pub async fn stop_vc_record() -> Result<String, String> {
 
     let _ = child.wait();
 
+    let session_id = {
+        let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
+        sess_lock.take()
+    };
+
+    if let Some(session_id) = session_id {
+        let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+        // Find remaining chunks in directory and send final chunk
+        if let Ok(entries) = std::fs::read_dir(&session_dir) {
+            let mut files: Vec<PathBuf> = entries
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().map_or(false, |ext| ext == "opus"))
+                .collect();
+            files.sort();
+
+            let total = files.len();
+            for (idx, file) in files.iter().enumerate() {
+                if let Some(filename) = file.file_name().and_then(|f| f.to_str()) {
+                    if let Some(idx_str) = filename.strip_prefix("chunk_").and_then(|s| s.strip_suffix(".opus")) {
+                        if let Ok(chunk_idx) = idx_str.parse::<usize>() {
+                            if let Ok(bytes) = std::fs::read(file) {
+                                let b64 = encode_base64(&bytes);
+                                let is_last = idx == total - 1;
+                                info!(chunk = chunk_idx, is_last = is_last, session = %session_id, bytes = bytes.len(), "Broadcasting final recording segment to phone");
+                                send_recording_chunk(&session_id, chunk_idx, is_last, &b64).await;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let _ = Command::new("notify-send")
         .arg("-i").arg("document-save")
         .arg("desx Call Recording")
-        .arg("Recording saved in ~/Recordings/")
+        .arg("Recording finalized and uploaded to phone")
         .spawn();
 
-    info!("Discord VC recording saved");
-    Ok("Recording stopped and saved to ~/Recordings/".to_string())
+    info!("Discord VC recording finalized");
+    Ok("Recording stopped and synced to phone".to_string())
+}
+
+pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, String> {
+    let session_id = params
+        .get("session_id")
+        .or_else(|| params.get("params").and_then(|p| p.get("session_id")))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing 'session_id' parameter".to_string())?;
+
+    let chunk_index = params
+        .get("chunk_index")
+        .or_else(|| params.get("params").and_then(|p| p.get("chunk_index")))
+        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i as u64)))
+        .ok_or_else(|| "Missing 'chunk_index' parameter".to_string())? as usize;
+
+    let chunk_path = PathBuf::from(format!("/tmp/desx_recordings/{}/chunk_{:04}.opus", session_id, chunk_index));
+    if chunk_path.exists() {
+        let _ = std::fs::remove_file(&chunk_path);
+        info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk: deleted temporary file from desktop");
+    }
+
+    // If recording is stopped and folder is empty, remove session folder
+    if !IS_RECORDING.load(Ordering::SeqCst) {
+        let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+        if let Ok(mut entries) = std::fs::read_dir(&session_dir) {
+            if entries.next().is_none() {
+                let _ = std::fs::remove_dir(&session_dir);
+                info!(session = %session_id, "All chunks synced and removed; cleaned up temporary desktop session directory");
+            }
+        }
+    }
+
+    Ok(format!("Chunk {} for session {} acknowledged and removed", chunk_index, session_id))
 }
 
 pub async fn toggle_vc_record() -> Result<String, String> {

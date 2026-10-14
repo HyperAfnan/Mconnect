@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
 
         discoveryService = DeckDiscoveryService(this)
         pairingManager = PairingManager(this)
-        connectionManager = DeckConnectionManager(pairingManager)
+        connectionManager = DeckConnectionManager(this, pairingManager)
         layoutManager = DeckLayoutManager(this)
 
         setContent {
@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity() {
                     val liveMetrics by connectionManager.liveMetrics.collectAsState()
                     val obsState by connectionManager.obsState.collectAsState()
                     val discordState by connectionManager.discordState.collectAsState()
+                    val syncedChunksCount by connectionManager.syncedChunksCount.collectAsState()
+                    val lastSavedRecording by connectionManager.lastSavedRecording.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -176,6 +178,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 discordState = discordState,
+                                syncedChunksCount = syncedChunksCount,
+                                lastSavedRecording = lastSavedRecording,
                                 onToggleDiscordRecord = { callback ->
                                     connectionManager.toggleDiscordRecord { result ->
                                         callback(result.success, result.message)

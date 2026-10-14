@@ -53,6 +53,8 @@ fun DeckScreen(
     liveMetrics: SystemMetricsData?,
     obsState: ObsStateData? = null,
     discordState: DiscordVcStateData? = null,
+    syncedChunksCount: Int = 0,
+    lastSavedRecording: String? = null,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit = { _, _ -> },
@@ -243,8 +245,8 @@ fun DeckScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (discordState.isRecording) "Stop VC Rec" else "Record VC",
+                                 Text(
+                                    text = if (discordState.isRecording) "Stop Rec (${syncedChunksCount * 10}s)" else "Record VC",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp
                                 )
@@ -270,6 +272,43 @@ fun DeckScreen(
                                     text = if (discordState.isMicActive) "Mute Mic" else "Phone Mic",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        if (discordState.isRecording) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(DeckDanger)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Streaming 10s audio segments to phone • $syncedChunksCount synced",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                                )
+                            }
+                        }
+
+                        if (lastSavedRecording != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = DeckSuccess.copy(alpha = 0.15f),
+                                border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = lastSavedRecording,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        color = DeckSuccess,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 11.sp
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                                 )
                             }
                         }

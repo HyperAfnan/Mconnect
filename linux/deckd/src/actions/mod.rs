@@ -53,6 +53,7 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "discord_mic_toggle" => discord::toggle_phone_mic().await,
         "discord_mic_start" => discord::start_phone_mic().await,
         "discord_mic_stop" => discord::stop_phone_mic().await,
+        "discord_chunk_ack" => discord::handle_chunk_ack(params).await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

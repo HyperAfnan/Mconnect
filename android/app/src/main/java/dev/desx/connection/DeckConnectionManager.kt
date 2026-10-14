@@ -33,9 +33,15 @@ enum class ConnectionStatus {
 }
 
 class DeckConnectionManager(
+    private val context: android.content.Context,
     private val pairingManager: PairingManager,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 ) {
+    private val _syncedChunksCount = MutableStateFlow(0)
+    val syncedChunksCount: StateFlow<Int> = _syncedChunksCount.asStateFlow()
+
+    private val _lastSavedRecording = MutableStateFlow<String?>(null)
+    val lastSavedRecording: StateFlow<String?> = _lastSavedRecording.asStateFlow()
 
     private val client = OkHttpClient.Builder()
         .pingInterval(10, TimeUnit.SECONDS)
@@ -228,11 +234,43 @@ class DeckConnectionManager(
                     } else if (event?.eventType == "discord_vc_state" && event.data != null) {
                         val discord = json.decodeFromJsonElement<DiscordVcStateData>(event.data)
                         _discordState.value = discord
+                    } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
+                        val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
+                        saveRecordingChunk(chunk)
                     }
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing wire message", e)
+        }
+    }
+
+    private fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
+        try {
+            val baseDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
+                ?: java.io.File(context.filesDir, "recordings")
+            val sessionDir = java.io.File(baseDir, "desx_recordings/${chunk.sessionId}")
+            sessionDir.mkdirs()
+
+            val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
+            val decoded = android.util.Base64.decode(chunk.dataB64, android.util.Base64.DEFAULT)
+            chunkFile.writeBytes(decoded)
+
+            _syncedChunksCount.value = chunk.chunkIndex + 1
+            Log.i(TAG, "Saved recording chunk ${chunk.chunkIndex} to ${chunkFile.absolutePath}")
+
+            // Send acknowledgment to desktop daemon to trigger desktop cleanup
+            val ackParams = buildJsonObject {
+                put("session_id", chunk.sessionId)
+                put("chunk_index", chunk.chunkIndex)
+            }
+            sendCommand("discord_chunk_ack", ackParams)
+
+            if (chunk.isLast) {
+                _lastSavedRecording.value = "Call saved to phone: ${sessionDir.name} (${chunk.chunkIndex + 1} chunks)"
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to save recording chunk", e)
         }
     }
 
@@ -338,6 +376,11 @@ class DeckConnectionManager(
     }
 
     fun toggleDiscordRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val isCurrentlyRecording = _discordState.value?.isRecording == true
+        if (!isCurrentlyRecording) {
+            _syncedChunksCount.value = 0
+            _lastSavedRecording.value = null
+        }
         sendCommand("discord_record_toggle", null, onResult)
     }
 
