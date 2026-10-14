@@ -9,7 +9,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 | ID | Category | File | Symbol / Method | Severity | Status |
 |---|---|---|---|---|---|
 | **ISSUE-01** | Complexity Hotspot | `dev.desx.ui.DeckScreen.kt` | `DeckScreen` | **CRITICAL** | RESOLVED |
-| **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | OPEN |
+| **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | RESOLVED |
 | **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | OPEN |
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | OPEN |
 | **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | OPEN |
@@ -54,6 +54,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Each time the user enters and exits the QR scanner, a thread is permanently leaked in the Android process.
 - **Remediation:**
   Wrap camera binding and executor lifecycle within a `DisposableEffect(Unit)` with `onDispose { cameraExecutor.shutdown(); cameraProvider.unbindAll() }`.
+- **Resolution:**
+  Encapsulated `cameraExecutor` in `remember { Executors.newSingleThreadExecutor() }`, tracked `cameraProvider` in Compose state, and registered a `DisposableEffect(lifecycleOwner)` that invokes `cameraProvider?.unbindAll()` and `cameraExecutor.shutdown()` on disposal.
+
 
 ---
 

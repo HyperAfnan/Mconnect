@@ -75,10 +75,17 @@
   - Marked `ISSUE-01` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 warnings. Strictly 1 Gradle daemon running.
 
-### 5. System Status:
+### 5. Camera Thread & Resource Leak Fix (ISSUE-02: COMPLETE & VERIFIED ✅):
+- Encapsulated `cameraExecutor` in `remember { Executors.newSingleThreadExecutor() }` in `PairingScreen.kt`.
+- Tied `ProcessCameraProvider` and `cameraExecutor` disposal to `DisposableEffect(lifecycleOwner)`: invokes `cameraProvider?.unbindAll()` to release the camera hardware lock and `cameraExecutor.shutdown()` to terminate the background thread upon composition exit.
+- Eliminates thread and memory leaks when navigating between QR scanner, manual input, and discovery.
+- Marked `ISSUE-02` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 1s. Strictly 1 Gradle daemon running.
+
+### 6. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly with 0 warnings (`assembleDebug` in 2s).
+- **Android App:** Built cleanly (`assembleDebug` in 1s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -89,18 +96,20 @@
 2. **Phase Deferral & State Localization in `DeckScreen`:**
    - Hoisting only necessary data flows while keeping ephemeral interaction state (`pendingObsScene`, `showAudioTuning`, `killingPid`) local to subcomponents prevents unnecessary parent recompositions.
    - Using a lambda `micLevelProvider: () -> Float` inside `MicLevelMeter` ensures the 25Hz VU meter updates stay confined to the layout/draw phase of the leaf progress bar.
-3. **Strict Daemon Discipline:**
+3. **CameraX Lifecycle Bound via `DisposableEffect`:**
+   - Instead of letting `Executors.newSingleThreadExecutor()` be created anew per factory call or re-run without termination, tying `unbindAll()` and `shutdown()` to `DisposableEffect(lifecycleOwner)` guarantees deterministic hardware and thread release when leaving the QR scan screen.
+4. **Strict Daemon Discipline:**
    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps (Prioritized from `issues.md`)
 1. **Fix High-Severity Concurrency & Memory Leaks:**
-   - **ISSUE-02:** Fix `PairingScreen.kt` camera thread executor leak using `DisposableEffect`.
    - **ISSUE-03:** Offload `saveRecordingChunk` Base64 decoding and file write in `DeckConnectionManager.kt` to `Dispatchers.IO`.
    - **ISSUE-04:** Add timeout eviction and disconnect cleanup to `pendingCommandCallbacks` in `DeckConnectionManager.kt`.
 2. **Optimize Audio Pipeline Buffer Allocations (ISSUE-05):**
    - Cache `MediaCodec.BufferInfo` in `OpusEncoderWrapper.kt` and eliminate redundant `toByteString()` intermediate byte copies.
 3. **Clean Up Discovery List Jank (ISSUE-06):**
    - Hoist `pairedDaemonIds` Set calculation out of `LazyColumn` items in `DiscoveryScreen.kt`.
+
 
