@@ -61,7 +61,12 @@
   - Rust tests: 17/17 passing (`cargo test` in 0.13s).
   - Android build: `assembleDebug` passed cleanly in 10s.
 
-### 4. System Status:
+### 4. DeckScreen Monolith Decomposition (ISSUE-01: Step 1 COMPLETE ✅):
+- **Extracted `DeckHeader`:** Decoupled top bar, connection dot indicator, host name, RAM summary badge, and disconnect button into an isolated, memoizable `@Composable`.
+- **Extracted `SystemMetricsSheet`:** Encapsulated high-RAM process task killer, active task filtering, PID chips, and local process termination state (`killingPid`, `killedPids`) inside an isolated `ModalBottomSheet`.
+- **Build Verification:** Android `assembleDebug` succeeded in 4s. Only 1 Gradle daemon running.
+
+### 5. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
 - **Android App:** Built cleanly (`assembleDebug` in 10s).
