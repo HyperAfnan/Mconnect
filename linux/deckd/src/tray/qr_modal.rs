@@ -50,21 +50,44 @@ pub fn spawn_qr_modal(
 
         info!(endpoint = %endpoint, "Opening pairing QR modal dialog");
 
-        let mut child = match Command::new("zenity")
-            .arg("--image")
+        let _ = Command::new("notify-send")
+            .arg("-i")
+            .arg("input-gaming")
+            .arg("desx Pairing Mode")
+            .arg(format!("Scan QR code on screen with desx app\nHost: {}\nEndpoint: {}", device_name, endpoint))
+            .spawn();
+
+        let child_res = Command::new("feh")
+            .arg("--title")
+            .arg("desx — Pair Device (Scan with Phone)")
+            .arg("--geometry")
+            .arg("420x420")
+            .arg("--auto-zoom")
+            .arg("--image-bg")
+            .arg("white")
             .arg(&qr_png_path)
-            .arg("--title=desx — Pair Device")
-            .arg(format!(
-                "Scan this QR code using the desx Android App.\n\nHost: {}\nEndpoint: {}\nValid for: 60s",
-                device_name, endpoint
-            ))
-            .arg("--ok-label=Done")
-            .arg("--cancel-label=Cancel")
             .spawn()
-        {
+            .or_else(|_| {
+                Command::new("zenity")
+                    .arg("--info")
+                    .arg("--title=desx — Pair Device")
+                    .arg(format!("--icon={}", qr_png_path.display()))
+                    .arg(format!(
+                        "--text=Scan this QR code using the desx Android App.\n\nHost: {}\nEndpoint: {}\nValid for: 60s",
+                        device_name, endpoint
+                    ))
+                    .spawn()
+            })
+            .or_else(|_| {
+                Command::new("xdg-open")
+                    .arg(&qr_png_path)
+                    .spawn()
+            });
+
+        let mut child = match child_res {
             Ok(c) => c,
             Err(e) => {
-                warn!("Could not spawn zenity dialog (is zenity installed?): {}", e);
+                warn!("Could not spawn QR viewer window: {}", e);
                 let _ = std::fs::remove_file(&pairing_file);
                 let _ = std::fs::remove_file(&qr_png_path);
                 return;
