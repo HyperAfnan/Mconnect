@@ -49,6 +49,8 @@ class MainActivity : ComponentActivity() {
         connectionManager = DeckConnectionManager(this, pairingManager)
         layoutManager = DeckLayoutManager(this)
 
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
         setContent {
             CompositionLocalProvider(
                 androidx.lifecycle.compose.LocalLifecycleOwner provides this,

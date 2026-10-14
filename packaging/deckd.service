@@ -1,13 +1,17 @@
 [Unit]
 Description=desx Linux Control Deck Daemon
-After=default.target network.target
+After=default.target network.target pipewire.service
+Wants=pipewire.service
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/deckd
-Restart=on-failure
-RestartSec=3
+Restart=always
+RestartSec=2
 Environment=RUST_LOG=info
+Slice=app.slice
 
 [Install]
 WantedBy=default.target
+

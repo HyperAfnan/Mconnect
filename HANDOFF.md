@@ -222,12 +222,38 @@
      - `mean_volume: -24.0 dB`, `max_volume: -4.1 dB`
      - Pure Discord voice channel audio with zero ambient laptop microphone capture.
 
-### 19. System Status:
-- **Physical Device:** Live, paired, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
+### 20. Always-Running 24/7 Persistence Configuration (COMPLETE & VERIFIED ✅):
+- **User Request:** "make this app always running on my system".
+- **Linux Daemon (`deckd`) Persistence & Auto-Recovery:**
+  1. **User Linger Active (`loginctl enable-linger afnan`):**
+     - Confirmed `Linger=yes`. The user systemd manager starts at host boot time (before any graphical login or Niri session) and remains alive continuously even if the user logs out or locks the session.
+  2. **Zero-Rate-Limit Automatic Restarts:**
+     - Updated `~/.config/systemd/user/deckd.service` and repository template `packaging/deckd.service`:
+       - `Restart=always`: Re-executes `deckd` regardless of exit code (clean exit 0, crash, SIGSEGV, SIGTERM).
+       - `RestartSec=2`: 2-second backoff between restarts to allow network sockets to release.
+       - `StartLimitIntervalSec=0`: Unconditionally disables systemd's default crash burst throttling (`StartLimitBurst`), guaranteeing systemd never gives up attempting recovery.
+       - `Wants=pipewire.service` & `After=pipewire.service default.target network.target`: Guarantees PipeWire audio stack is initialized before daemon start.
+       - `Slice=app.slice`: Isolates daemon resource accounting.
+  3. **Live Service Deployment:**
+     - Reloaded systemd daemon (`systemctl --user daemon-reload`) and restarted service.
+     - Confirmed live, healthy execution under PID 546653 with 1.4M idle RSS.
+- **Android Client Phone Optimization (`dev.desx`):**
+  1. **Doze / Battery Optimization Exemption:**
+     - Added `dev.desx` to system battery optimization exemption whitelist via `adb shell dumpsys deviceidle whitelist +dev.desx`.
+     - Prevents Android OS / OEM power managers from killing active WebSocket keepalive connections or suspending network traffic when phone is idle.
+  2. **Desk Stand Screen Awakening (`FLAG_KEEP_SCREEN_ON`):**
+     - Added `window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)` in `MainActivity.kt`.
+     - Ensures the phone display remains illuminated without dimming or locking while acting as a desk control deck.
+  3. **Live Reconnection:**
+     - Built and deployed updated APK over ADB (`assembleDebug` in 3s, strictly 1 Gradle daemon running).
+     - Daemon logcat confirmed phone automatically reconnected and authenticated within 50ms of app launch (`realme RMX3868 device_id=86ca9255-a23e-4e58-b661-6ec058ae5c13`).
+
+### 21. System Status:
+- **Physical Device:** Live, paired, screen keep-alive enabled, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
+- **Always-Running Daemon:** Active under systemd (`PID 546653`), linger enabled, `Restart=always`, `StartLimitIntervalSec=0`.
 - **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero virtual AudioRelay or echo-cancel devices present.
 - **Call Recording Pipeline:** 100% operational with conditional phone mic mixing (sink monitor only when Phone Mic off; sink monitor + `desx_mic` when Phone Mic on). Verified live.
-- **Rust Tests:** 17/17 passing (`cargo test` in 0.25s).
-- **Daemon Binary:** Running via systemd (`PID 540333`, 7.2MB RSS).
+- **Rust Tests:** 17/17 passing (`cargo test` in 0.26s).
 - **Android App:** Built and installed cleanly on `RMX3868`. Strictly 1 Gradle daemon running (`PID 366388`).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
@@ -261,6 +287,8 @@
     - Isolating socket listener callbacks with `webSocket !== activeWebSocket` and requiring `_status.value != ConnectionStatus.CONNECTED && activeWebSocket == null` before launching reconnections prevents obsolete socket closures from triggering endless connection-drop loops.
 13. **Strict Daemon Discipline:**
     - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
+14. **Systemd User Linger & Zero StartLimitIntervalSec:**
+    - Standard user systemd units stop when user sessions terminate. Enabling user linger guarantees `deckd` launches at initial system boot and persists independently of graphical sessions. Setting `StartLimitIntervalSec=0` ensures systemd's default 5-attempt rate limiter never abandons restarting `deckd`.
 
 ---
 
@@ -274,7 +302,7 @@
    - Run Android lint check: `./android/gradlew -p android lint`.
 3. **Packaging & Release:**
    - Configure release signing config in `android/app/build.gradle.kts`.
-   - Verify Arch Linux systemd service auto-restart and packaging for `deckd`.
+
 
 
 
