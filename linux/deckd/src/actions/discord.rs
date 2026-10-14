@@ -191,13 +191,27 @@ pub async fn start_phone_mic() -> Result<String, String> {
         .arg("desx_mic.monitor")
         .status();
 
-    // 3. Spawn pacat feeder reading from stdin
+    // 3. Normalize volume to 100%
+    let _ = Command::new("pactl")
+        .arg("set-sink-volume")
+        .arg("desx_mic")
+        .arg("100%")
+        .status();
+    let _ = Command::new("pactl")
+        .arg("set-source-volume")
+        .arg("desx_mic.monitor")
+        .arg("100%")
+        .status();
+
+    // 4. Spawn pacat feeder reading from stdin with low-latency parameters
     let mut child = Command::new("pacat")
         .arg("--playback")
         .arg("--device=desx_mic")
         .arg("--format=s16le")
         .arg("--rate=48000")
         .arg("--channels=1")
+        .arg("--latency-msec=20")
+        .arg("--process-time-msec=10")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -229,6 +243,7 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
     let mut lock = MIC_STDIN.lock().await;
     if let Some(stdin) = lock.as_mut() {
         let _ = stdin.write_all(chunk);
+        let _ = stdin.flush();
     }
 }
 
