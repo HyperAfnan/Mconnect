@@ -298,7 +298,10 @@ async fn handle_connection(
                                     .unwrap_or("unknown");
 
                                 let default_params = serde_json::Value::Null;
-                                let params = wire.payload.as_ref().unwrap_or(&default_params);
+                                let params = wire.payload
+                                    .as_ref()
+                                    .and_then(|p| p.get("params"))
+                                    .unwrap_or_else(|| wire.payload.as_ref().unwrap_or(&default_params));
 
                                 let (success, message) = match crate::actions::execute_action(action, params).await {
                                     Ok(msg) => (true, msg),

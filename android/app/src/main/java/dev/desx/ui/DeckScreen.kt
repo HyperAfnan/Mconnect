@@ -66,6 +66,8 @@ fun DeckScreen(
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
     var killingPid by remember { mutableStateOf<Long?>(null) }
+    val killedPids = remember { mutableStateListOf<Long>() }
+    var pendingObsScene by remember { mutableStateOf<String?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
@@ -275,6 +277,9 @@ fun DeckScreen(
             }
 
             if (obsState?.isRunning == true) {
+                if (obsState.currentScene == pendingObsScene) {
+                    pendingObsScene = null
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = DeckSurface),
                     shape = RoundedCornerShape(16.dp),
@@ -410,13 +415,21 @@ fun DeckScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 items(obsState.scenes) { scene ->
-                                    val isSelected = scene == obsState.currentScene
+                                    val isSelected = scene == (pendingObsScene ?: obsState.currentScene)
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = if (isSelected) DeckAccent else DeckSurfaceVariant,
                                         border = BorderStroke(1.dp, if (isSelected) DeckAccent else DeckBorder),
                                         modifier = Modifier.clickable {
-                                            onSetObsScene(scene) { _, _ -> }
+                                            pendingObsScene = scene
+                                            onSetObsScene(scene) { success, msg ->
+                                                if (!success) {
+                                                    pendingObsScene = null
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.showSnackbar("OBS: $msg")
+                                                    }
+                                                }
+                                            }
                                         }
                                     ) {
                                         Text(
@@ -487,7 +500,8 @@ fun DeckScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                if (liveMetrics.tasks.isEmpty()) {
+                val activeTasks = liveMetrics.tasks.filterNot { killedPids.contains(it.pid) }
+                if (activeTasks.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -501,7 +515,7 @@ fun DeckScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(liveMetrics.tasks, key = { it.pid }) { task ->
+                        items(activeTasks, key = { it.pid }) { task ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = DeckSurfaceVariant),
                                 shape = RoundedCornerShape(12.dp),
@@ -576,6 +590,9 @@ fun DeckScreen(
                                             killingPid = task.pid
                                             onKillProcess(task.pid) { success, msg ->
                                                 killingPid = null
+                                                if (success) {
+                                                    killedPids.add(task.pid)
+                                                }
                                                 coroutineScope.launch {
                                                     snackbarHostState.showSnackbar(
                                                         message = if (success) "Ended ${task.name}" else "Failed: $msg",

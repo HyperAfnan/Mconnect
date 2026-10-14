@@ -105,13 +105,21 @@ pub fn get_top_ram_processes(limit: usize, total_ram_mb: u64) -> Vec<ProcessTask
 
 /// Terminates a process by PID with safety checks against system components
 pub async fn kill_process(params: &serde_json::Value) -> Result<String, String> {
-    let pid = params
+    let pid_val = params
         .get("pid")
-        .and_then(|v| v.as_u64())
+        .or_else(|| params.get("params").and_then(|p| p.get("pid")));
+
+    let pid = pid_val
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_i64().map(|i| i as u64))
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
         .ok_or_else(|| "Missing required parameter 'pid'".to_string())? as u32;
 
     let force = params
         .get("force")
+        .or_else(|| params.get("params").and_then(|p| p.get("force")))
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 

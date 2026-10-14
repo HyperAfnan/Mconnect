@@ -21,6 +21,7 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "obs_set_scene" => {
             let scene = params
                 .get("scene")
+                .or_else(|| params.get("params").and_then(|p| p.get("scene")))
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing 'scene' parameter".to_string())?;
             obs::set_current_scene(scene).await
@@ -30,14 +31,17 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "obs_toggle_source" => {
             let scene = params
                 .get("scene")
+                .or_else(|| params.get("params").and_then(|p| p.get("scene")))
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "Missing 'scene' parameter".to_string())?;
             let item_id = params
                 .get("item_id")
+                .or_else(|| params.get("params").and_then(|p| p.get("item_id")))
                 .and_then(|v| v.as_i64())
                 .ok_or_else(|| "Missing 'item_id' parameter".to_string())?;
             let enabled = params
                 .get("enabled")
+                .or_else(|| params.get("params").and_then(|p| p.get("enabled")))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             obs::toggle_source(scene, item_id, enabled).await
