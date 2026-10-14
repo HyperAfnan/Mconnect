@@ -5,6 +5,7 @@ mod identity;
 mod pairing;
 mod protocol;
 mod server;
+mod tray;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -78,7 +79,7 @@ fn init_logging(default_level: &str) {
         .init();
 }
 
-fn get_local_ip() -> Option<std::net::IpAddr> {
+pub(crate) fn get_local_ip() -> Option<std::net::IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     Some(socket.local_addr().ok()?.ip())
@@ -291,14 +292,28 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task) = match server {
+    let (server_task, metrics_task, tray_handle) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
             let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx));
+
+            // Start Wayland / X11 StatusNotifierItem Tray Applet
+            let t_handle = tray::start_tray_service(
+                Arc::clone(&config_arc),
+                Arc::clone(&identity_arc),
+                config_dir.clone(),
+                s.connected_count(),
+                s.last_device_name(),
+            ).await;
+
+            if let Some(ref h) = t_handle {
+                s.set_tray_handle(h.clone());
+            }
+
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task))
+            (Some(s_task), Some(m_task), t_handle)
         }
-        None => (None, None),
+        None => (None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement
@@ -336,6 +351,9 @@ async fn main() -> ExitCode {
     }
     if let Some(task) = metrics_task {
         task.abort();
+    }
+    if let Some(h) = tray_handle {
+        let _ = h.shutdown().await;
     }
 
     // Explicitly stop mDNS advertisement

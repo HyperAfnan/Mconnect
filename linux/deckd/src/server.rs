@@ -27,6 +27,9 @@ pub struct ServerState {
     pub trusted: Mutex<TrustedDevices>,
     pub active_pairing: Mutex<Option<PairingSession>>,
     pub event_tx: broadcast::Sender<WireMessage>,
+    pub connected_count: Arc<std::sync::Mutex<usize>>,
+    pub last_device_name: Arc<std::sync::Mutex<Option<String>>>,
+    pub tray_handle: std::sync::Mutex<Option<ksni::Handle<crate::tray::DeckTray>>>,
 }
 
 pub struct DeckServer {
@@ -53,6 +56,9 @@ impl DeckServer {
             trusted: Mutex::new(trusted),
             active_pairing: Mutex::new(None),
             event_tx,
+            connected_count: Arc::new(std::sync::Mutex::new(0)),
+            last_device_name: Arc::new(std::sync::Mutex::new(None)),
+            tray_handle: std::sync::Mutex::new(None),
         });
 
         info!(address = %bind_addr, "WebSocket server listening");
@@ -62,6 +68,18 @@ impl DeckServer {
 
     pub fn event_sender(&self) -> broadcast::Sender<WireMessage> {
         self.state.event_tx.clone()
+    }
+
+    pub fn connected_count(&self) -> Arc<std::sync::Mutex<usize>> {
+        Arc::clone(&self.state.connected_count)
+    }
+
+    pub fn last_device_name(&self) -> Arc<std::sync::Mutex<Option<String>>> {
+        Arc::clone(&self.state.last_device_name)
+    }
+
+    pub fn set_tray_handle(&self, handle: ksni::Handle<crate::tray::DeckTray>) {
+        *self.state.tray_handle.lock().unwrap() = Some(handle);
     }
 
     #[allow(dead_code)]
@@ -147,19 +165,20 @@ async fn handle_connection(
                                     let mut pairing_lock = state.active_pairing.lock().await;
                                     let mut valid = false;
                                     if let Some(session) = &*pairing_lock {
-                                        if !session.is_expired() && session.payload.pairing_token == payload.pairing_token {
-                                            *pairing_lock = None; // Invalidate one-time token immediately
-                                            valid = true;
+                                        valid = !session.is_expired() && session.payload.pairing_token == payload.pairing_token;
+                                        if valid {
+                                            *pairing_lock = None;
                                         }
                                     }
                                     if !valid {
                                         let pairing_file = state.config_dir.join(PairingSession::FILE_NAME);
-                                        if let Ok(content) = std::fs::read_to_string(&pairing_file) {
-                                            if let Ok(file_session) = serde_json::from_str::<PairingSession>(&content) {
-                                                if !file_session.is_expired() && file_session.payload.pairing_token == payload.pairing_token {
-                                                    let _ = std::fs::remove_file(&pairing_file);
-                                                    valid = true;
-                                                }
+                                        let parsed = std::fs::read_to_string(&pairing_file)
+                                            .ok()
+                                            .and_then(|c| serde_json::from_str::<PairingSession>(&c).ok());
+                                        if let Some(file_session) = parsed {
+                                            valid = !file_session.is_expired() && file_session.payload.pairing_token == payload.pairing_token;
+                                            if valid {
+                                                let _ = std::fs::remove_file(&pairing_file);
                                             }
                                         }
                                     }
@@ -191,6 +210,15 @@ async fn handle_connection(
                                     let reply = WireMessage::pair_response(wire.id, "approved", &permanent_token);
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                                     authenticated_device_id = Some(payload.device_id);
+
+                                    {
+                                        *state.connected_count.lock().unwrap() += 1;
+                                        *state.last_device_name.lock().unwrap() = Some(payload.device_name.clone());
+                                    }
+                                    let maybe_tray = state.tray_handle.lock().unwrap().clone();
+                                    if let Some(h) = maybe_tray {
+                                        let _ = h.update(|_| {}).await;
+                                    }
 
                                     let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics"];
                                     let welcome = WireMessage::welcome(
@@ -228,6 +256,15 @@ async fn handle_connection(
 
                                 if is_trusted {
                                     authenticated_device_id = Some(payload.device_id.clone());
+                                    {
+                                        *state.connected_count.lock().unwrap() += 1;
+                                        *state.last_device_name.lock().unwrap() = Some(payload.client_name.clone());
+                                    }
+                                    let maybe_tray = state.tray_handle.lock().unwrap().clone();
+                                    if let Some(h) = maybe_tray {
+                                        let _ = h.update(|_| {}).await;
+                                    }
+
                                     info!(
                                         client = %payload.client_name,
                                         device_id = %payload.device_id,
@@ -286,6 +323,20 @@ async fn handle_connection(
                     _ => {}
                 }
             }
+        }
+    }
+
+    if authenticated_device_id.is_some() {
+        {
+            let mut count = state.connected_count.lock().unwrap();
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                *state.last_device_name.lock().unwrap() = None;
+            }
+        }
+        let maybe_tray = state.tray_handle.lock().unwrap().clone();
+        if let Some(h) = maybe_tray {
+            let _ = h.update(|_| {}).await;
         }
     }
 

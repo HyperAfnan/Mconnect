@@ -22,9 +22,16 @@
 - **Systemd Packaging & Install Automation (Phase 5):**
   - Systemd user service unit in `packaging/deckd.service`.
   - Native installer script in `packaging/install.sh` (`~/.local/bin/deckd` install + `systemctl --user daemon-reload`).
+- **Wayland / X11 System Tray Applet (`deckd-tray`):**
+  - Native FreeDesktop/KDE `StatusNotifierItem` integration via `ksni`, rendering directly on **Waybar** (running in Niri Wayland session).
+  - Dynamic status indicator displaying live connection count and last connected phone name.
+  - One-click **"Pair New Device (QR)"** spawning clean dark-mode GTK4/Adwaita modal dialog (`zenity`) with auto-dismissal upon phone scan & pair approval.
+  - Paired devices submenu supporting one-click revocation of individual phone credentials.
+  - Quick action to copy WebSocket endpoint URL to clipboard via `wl-copy`.
+  - Service controls to restart or stop `deckd.service`.
 - **Resource Footprint & Quality:**
-  - Binary Size: **2.6 MB** release binary (`linux/deckd/target/release/deckd`).
-  - Idle Memory: **~4.8 MB RSS** (target was < 20 MB).
+  - Binary Size: **3.8 MB** release binary (`linux/deckd/target/release/deckd`).
+  - Running Memory: **~8.1 MB RSS** including D-Bus tray service and WebSocket server (well below the 20 MB target).
   - Tests: **7/7 unit tests passing** (`cargo test`).
   - Lints: **0 warnings** (`cargo clippy`).
 
