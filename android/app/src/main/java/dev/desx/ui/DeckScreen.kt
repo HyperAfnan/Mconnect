@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.desx.connection.ConnectionStatus
 import dev.desx.model.DeckTile
+import dev.desx.model.SystemMetricsData
 import dev.desx.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -42,6 +43,7 @@ import kotlinx.coroutines.launch
 fun DeckScreen(
     connectedHost: String?,
     connectionStatus: ConnectionStatus,
+    liveMetrics: SystemMetricsData?,
     tiles: List<DeckTile>,
     onTriggerAction: (String, (Boolean, String) -> Unit) -> Unit,
     onDisconnect: () -> Unit
@@ -81,6 +83,28 @@ fun DeckScreen(
                     }
                 },
                 actions = {
+                    liveMetrics?.let { metrics ->
+                        val ramBadgeBg = if (metrics.highMemoryWarning) DeckDanger.copy(alpha = 0.25f) else DeckSurfaceVariant
+                        val ramBadgeText = if (metrics.highMemoryWarning) DeckDanger else DeckAccent
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ramBadgeBg,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "RAM ${metrics.ramPercent}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = ramBadgeText,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                            }
+                        }
+                    }
                     TextButton(onClick = onDisconnect) {
                         Text("Disconnect", color = DeckDanger, fontWeight = FontWeight.SemiBold)
                     }

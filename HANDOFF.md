@@ -1,51 +1,83 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Phase 4 Complete)
+2026-10-14 (Phase 5 Complete — Full v1 Roadmap Delivered 🎉)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
-- **Goal:** Native Android app turning an old phone into a wireless control panel for an Arch Linux laptop via a lightweight Rust daemon (`deckd`).
+- **Goal:** Native Android app turning an old phone into a wireless macro and monitoring control panel for an Arch Linux laptop via a lightweight, secure Rust daemon (`deckd`).
 
 ---
 
-## 🟢 Current State (Phases 1, 2, 3, and 4 Completed ✅)
+## 🟢 Current State (All 5 Phases Completed ✅)
 
 ### 1. Linux Daemon (`linux/deckd`):
-- **WebSocket Transport Server (`src/server.rs`):** Asynchronous WebSocket server listening on `0.0.0.0:8765`. Handles handshake (`hello`/`welcome`), authentication against `trusted_devices.toml`, and keepalive.
-- **mDNS Service Advertising (`src/discovery.rs`):** Advertises `_deck._tcp.local.` via `mdns-sd`.
-- **One-Time QR Pairing Engine (`src/pairing.rs`):** Terminal QR generator (`deckd pair`) and device management (`deckd devices`).
-- **Resource Footprint:** Idle memory: **4.8 MB RSS**, binary size: 2.3 MB. 6/6 tests pass, 0 clippy warnings.
+- **Core Skeleton & Local Identity (Phase 1):** Unprivileged Rust daemon running on Tokio runtime with configuration loaded from `~/.config/deck/config.toml` and stable persistent device UUID in `identity.json`.
+- **Zero-Config Discovery & QR Pairing (Phase 2):** mDNS service advertiser for `_deck._tcp.local.`, terminal QR generator (`deckd pair`), and device credential management in `trusted_devices.toml` (`deckd devices`).
+- **Secure Transport & Framing (Phase 3):** Asynchronous WebSocket server on `0.0.0.0:8765`. Handshake (`hello`/`welcome`/`auth_error`), mutual token verification, and keepalive `ping`/`pong`.
+- **Native OS Integrations & Telemetry (Phase 5):**
+  - **PipeWire Volume & Mute:** Uses `wpctl` with graceful ALSA fallback (`audio_volume_up`, `audio_volume_down`, `audio_mute_toggle`).
+  - **Allowlisted Application Launching:** Safe, unprivileged spawn of web browser (`xdg-open`), terminal (`x-terminal-emulator` / default terminals), and desktop lock screen (`loginctl lock-session`, `swaylock`, `hyprlock`). Zero arbitrary shell execution over the wire.
+  - **Real-Time RAM Telemetry:** Non-polling, lightweight reading from `/proc/meminfo` streamed every 3 seconds to active WebSocket subscribers via Tokio broadcast channel (`event` frame with `system_metrics`).
+- **Systemd Packaging & Install Automation (Phase 5):**
+  - Systemd user service unit in `packaging/deckd.service`.
+  - Native installer script in `packaging/install.sh` (`~/.local/bin/deckd` install + `systemctl --user daemon-reload`).
+- **Resource Footprint & Quality:**
+  - Binary Size: **2.6 MB** release binary (`linux/deckd/target/release/deckd`).
+  - Idle Memory: **~4.8 MB RSS** (target was < 20 MB).
+  - Tests: **7/7 unit tests passing** (`cargo test`).
+  - Lints: **0 warnings** (`cargo clippy`).
 
 ### 2. Android Client (`android/`):
-- **Interactive Control Deck Dashboard (`dev.desx.ui.DeckScreen`):**
-  - Stream-deck responsive action tile grid (Volume Up, Volume Down, Mute, Browser, Terminal, Lock Screen).
-  - Tactile haptic feedback on button presses (`HapticFeedbackType.LongPress`).
-  - Animated press physics (scale down) and color-coded execution status feedback (green pulse on success, red on failure).
-  - Top app bar with live host status dot, connection state, and disconnect action.
-- **Tile Layout Management (`dev.desx.model.DeckLayoutManager`):**
-  - Custom button positions and actions are stored in local encrypted preferences.
-- **Persistent Transport & Discovery:**
-  - `DeckConnectionManager.kt`: Automatic exponential backoff (1s -> 30s) reconnect engine.
-  - `DeckDiscoveryService.kt`: `NsdManager` mDNS scanner with `WifiManager.MulticastLock`.
-  - `PairingScreen.kt`: CameraX QR scanner with manual JSON fallback.
-- **Build Status:** APK compiled and assembled cleanly (`app-debug.apk`, 18 MB).
+- **Discovery & QR Scanner (Phase 2):**
+  - `DeckDiscoveryService`: Scans local Wi-Fi for `_deck._tcp.` using Android `NsdManager` with `WifiManager.MulticastLock`.
+  - `PairingScreen`: CameraX live QR scanner decoding connection payload with manual JSON fallback.
+- **Persistent Transport & Resilient Backoff (Phase 3):**
+  - `DeckConnectionManager`: OkHttp WebSocket client with exponential backoff reconnection (1s -> 30s max delay) on Wi-Fi drops or daemon restart.
+- **Interactive Control Deck Dashboard (Phase 4):**
+  - 2-column stream-deck responsive grid with animated scale press physics and tactile haptic feedback.
+  - Visual status feedback (green flash on success, red on failure).
+  - Custom button persistence in local storage (`DeckLayoutManager`).
+- **Live Host Telemetry Monitoring (Phase 5):**
+  - Live RAM badge in TopAppBar (`RAM: xx.x%`) updated dynamically from incoming `event` frames.
+  - Visual high-memory alert threshold (> 90% triggers red warning badge).
+  - Instant cleanup of metrics state on disconnect.
+- **Build Status:** Cleanly compiled and assembled debug APK (`android/app/build/outputs/apk/debug/app-debug.apk`, 18 MB).
 
 ---
 
-## 📝 Recent Changes (Phase 4)
-- Created `android/app/src/main/java/dev/desx/model/DeckTile.kt` with customizable tiles and default assignments.
-- Implemented `android/app/src/main/java/dev/desx/ui/DeckScreen.kt` with Jetpack Compose LazyVerticalGrid, haptics, and response animations.
-- Updated `android/app/src/main/java/dev/desx/MainActivity.kt` to navigate seamlessly to `DeckScreen` when `CONNECTED` and route action commands.
-- Verified compilation and assembly with single Gradle worker under strict RAM limits.
+## 📝 Recent Changes (Phase 5)
+- **Linux Daemon:**
+  - Created `linux/deckd/src/actions/mod.rs` (action dispatcher).
+  - Created `linux/deckd/src/actions/audio.rs` (PipeWire volume up/down, mute toggle via `wpctl`).
+  - Created `linux/deckd/src/actions/apps.rs` (safe allowlisted application launcher for browser, terminal, lock screen).
+  - Created `linux/deckd/src/actions/metrics.rs` (RAM monitor from `/proc/meminfo` and Tokio broadcast streamer).
+  - Updated `linux/deckd/src/server.rs` to route `command` messages to `execute_action` and broadcast `event` frames to authenticated clients.
+  - Updated `linux/deckd/src/main.rs` to spawn the metrics broadcaster on daemon startup and abort on shutdown.
+  - Created `packaging/deckd.service` and `packaging/install.sh`.
+- **Android App:**
+  - Added `EventPayload` to `android/app/src/main/java/dev/desx/model/Protocol.kt`.
+  - Added `_liveMetrics` StateFlow and `"event"` message parser to `DeckConnectionManager.kt`.
+  - Updated `DeckScreen.kt` to accept `liveMetrics` and render a live RAM badge with high-memory alert styling.
+  - Updated `MainActivity.kt` to collect `liveMetrics` flow and pass it to `DeckScreen`.
+  - Configured `android/gradle.properties` (`workers.max=1`) to prevent RAM exhaustion.
 
 ---
 
-## 🚀 Immediate Next Steps (Starting Phase 5: Native Linux Integrations, Metrics & Service Packaging)
-1. **Linux Native Actions (`linux/deckd/src/actions/`):**
-   - Implement `audio.rs`: Control PipeWire volume and toggle mute using `wpctl`.
-   - Implement `apps.rs`: Launch allowlisted applications (e.g. browser, terminal, lock screen) safely without arbitrary shell execution.
-   - Implement `metrics.rs`: Read Linux system RAM from `/proc/meminfo` and stream live `event` frames.
-2. **Desktop Service Installation & Packaging (`packaging/`):**
-   - Create systemd user service (`packaging/deckd.service`).
-   - Create installation script (`packaging/install.sh`) to install binary into `~/.local/bin/` and configure systemd user unit.
+## 🏛️ Decisions & Rationales
+1. **No Arbitrary Shell Execution:** Enforced strict string action matching against allowlisted binaries (`wpctl`, `xdg-open`, `loginctl`) with standard parameter bounds, preventing any remote code execution vulnerabilities over the local network.
+2. **Conditional Metrics Telemetry:** The RAM metrics loop only reads `/proc/meminfo` and broadcasts when `event_tx.receiver_count() > 0`, ensuring zero wasted CPU/I/O cycles when no phone is connected.
+3. **PipeWire with ALSA Fallback:** Desktop Arch Linux predominantly uses PipeWire (`wpctl`), but an ALSA fallback (`amixer`) was included to ensure broad compatibility without external dependencies.
+4. **Single-Worker Gradle Builds:** Android builds are restricted to `workers.max=1` and `-Xmx1536m` to respect the system's low RAM constraints and avoid triggering OOM freezes.
+
+---
+
+## 🚀 Future Roadmap & Next Steps (Post-v1 Milestones)
+1. **Audio Streaming (Wireless Microphone):**
+   - Implement low-latency audio capture on Android and stream PCM/Opus over a dedicated UDP/QUIC channel to a PipeWire virtual source.
+2. **Meeting Recording & Local Transcription:**
+   - Linux background pipeline using whisper.cpp for on-demand transcription of desktop + microphone audio.
+3. **Dynamic Custom Actions via TOML Config:**
+   - Allow user to register custom allowlisted shell commands or scripts in `~/.config/deck/config.toml` that appear as configurable tiles on the phone.
+4. **Desktop Tray Icon / Minimal Status GUI:**
+   - Optional lightweight system tray indicator (via `ksni` or D-Bus StatusNotifierItem) showing connected phone count and pairing state.

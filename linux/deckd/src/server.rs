@@ -60,6 +60,10 @@ impl DeckServer {
         Ok(Self { state, listener })
     }
 
+    pub fn event_sender(&self) -> broadcast::Sender<WireMessage> {
+        self.state.event_tx.clone()
+    }
+
     #[allow(dead_code)]
     pub fn state(&self) -> Arc<ServerState> {
         Arc::clone(&self.state)
@@ -234,14 +238,20 @@ async fn handle_connection(
                                     break;
                                 }
 
-                                // Placeholder command execution ack for Phase 3/4
                                 let action = wire.payload
-                                    .and_then(|p| p.get("action").and_then(|a| a.as_str().map(String::from)))
-                                    .unwrap_or_else(|| "unknown".to_string());
+                                    .as_ref()
+                                    .and_then(|p| p.get("action").and_then(|a| a.as_str()))
+                                    .unwrap_or("unknown");
 
-                                info!(action = %action, "Received command from authenticated deck");
+                                let default_params = serde_json::Value::Null;
+                                let params = wire.payload.as_ref().unwrap_or(&default_params);
 
-                                let result = WireMessage::command_result(wire.id, &action, true, "Acknowledged by daemon");
+                                let (success, message) = match crate::actions::execute_action(action, params).await {
+                                    Ok(msg) => (true, msg),
+                                    Err(err) => (false, err),
+                                };
+
+                                let result = WireMessage::command_result(wire.id, action, success, &message);
                                 ws.send(Message::Text(serde_json::to_string(&result)?.into())).await?;
                             }
                             other => {

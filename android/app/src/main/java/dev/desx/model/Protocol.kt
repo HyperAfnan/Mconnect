@@ -71,3 +71,23 @@ data class CommandResultPayload(
     val action: String,
     val message: String
 )
+
+@Serializable
+data class SystemMetricsData(
+    @SerialName("ram_total_mb")
+    val ramTotalMb: Long = 0,
+    @SerialName("ram_used_mb")
+    val ramUsedMb: Long = 0,
+    @SerialName("ram_percent")
+    val ramPercent: Float = 0f,
+    @SerialName("high_memory_warning")
+    val highMemoryWarning: Boolean = false
+)
+
+@Serializable
+data class EventPayload(
+    @SerialName("event_type")
+    val eventType: String,
+    val data: JsonElement? = null
+)
+

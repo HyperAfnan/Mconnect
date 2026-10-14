@@ -1,3 +1,4 @@
+mod actions;
 mod config;
 mod discovery;
 mod identity;
@@ -261,7 +262,15 @@ async fn main() -> ExitCode {
         }
     };
 
-    let server_task = server.map(|s| tokio::spawn(s.run()));
+    let (server_task, metrics_task) = match server {
+        Some(s) => {
+            let event_tx = s.event_sender();
+            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx));
+            let s_task = tokio::spawn(s.run());
+            (Some(s_task), Some(m_task))
+        }
+        None => (None, None),
+    };
 
     // Phase 2: Start mDNS discovery advertisement
     let mdns_advertiser = match DiscoveryAdvertiser::start(
@@ -292,8 +301,11 @@ async fn main() -> ExitCode {
         }
     }
 
-    // Abort server task on shutdown
+    // Abort background tasks on shutdown
     if let Some(task) = server_task {
+        task.abort();
+    }
+    if let Some(task) = metrics_task {
         task.abort();
     }
 

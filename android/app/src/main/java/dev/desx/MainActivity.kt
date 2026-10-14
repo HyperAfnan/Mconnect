@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                     val isSearching by discoveryService.isSearching.collectAsState()
                     val connectionStatus by connectionManager.status.collectAsState()
                     val connectedHost by connectionManager.connectedHost.collectAsState()
+                    val liveMetrics by connectionManager.liveMetrics.collectAsState()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     LaunchedEffect(connectionStatus) {
@@ -116,6 +117,7 @@ class MainActivity : ComponentActivity() {
                             DeckScreen(
                                 connectedHost = connectedHost,
                                 connectionStatus = connectionStatus,
+                                liveMetrics = liveMetrics,
                                 tiles = tiles,
                                 onTriggerAction = { action, callback ->
                                     connectionManager.sendCommand(action) { result ->

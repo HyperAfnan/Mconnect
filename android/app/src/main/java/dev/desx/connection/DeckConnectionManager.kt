@@ -52,6 +52,9 @@ class DeckConnectionManager(
     private val _capabilities = MutableStateFlow<List<String>>(emptyList())
     val capabilities: StateFlow<List<String>> = _capabilities.asStateFlow()
 
+    private val _liveMetrics = MutableStateFlow<SystemMetricsData?>(null)
+    val liveMetrics: StateFlow<SystemMetricsData?> = _liveMetrics.asStateFlow()
+
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
     private var isUserInitiatedDisconnect = false
@@ -160,6 +163,13 @@ class DeckConnectionManager(
                         pendingCommandCallbacks.remove(wire.id)?.invoke(result)
                     }
                 }
+                "event" -> {
+                    val event = wire.payload?.let { json.decodeFromJsonElement<EventPayload>(it) }
+                    if (event?.eventType == "system_metrics" && event.data != null) {
+                        val metrics = json.decodeFromJsonElement<SystemMetricsData>(event.data)
+                        _liveMetrics.value = metrics
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing wire message", e)
@@ -167,6 +177,7 @@ class DeckConnectionManager(
     }
 
     private fun handleDisconnect() {
+        _liveMetrics.value = null
         if (isUserInitiatedDisconnect) {
             _status.value = ConnectionStatus.DISCONNECTED
             return
@@ -227,5 +238,6 @@ class DeckConnectionManager(
         activeWebSocket = null
         _status.value = ConnectionStatus.DISCONNECTED
         _connectedHost.value = null
+        _liveMetrics.value = null
     }
 }
