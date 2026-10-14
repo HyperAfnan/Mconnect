@@ -23,6 +23,8 @@ static IS_MIC_ACTIVE: AtomicBool = AtomicBool::new(false);
 static RECORD_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+use crate::actions::jitter_buffer::JitterBuffer;
+
 static MIC_STDIN: LazyLock<Arc<Mutex<Option<ChildStdin>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
@@ -30,6 +32,14 @@ static MIC_MODULE_IDS: LazyLock<Arc<Mutex<Vec<String>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
 static PACAT_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
+static JITTER_BUFFER: LazyLock<Arc<JitterBuffer>> = LazyLock::new(|| {
+    // 1920 bytes (20ms @ 48kHz mono 16-bit), 3 chunks prebuffer (60ms), 8 chunks max (160ms)
+    Arc::new(JitterBuffer::new(1920, 3, 8))
+});
+
+static FEEDER_ABORT: LazyLock<Arc<Mutex<Option<tokio::task::AbortHandle>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 static MIC_CHUNK_COUNTER: std::sync::atomic::AtomicU64 =
@@ -421,20 +431,48 @@ pub async fn start_phone_mic() -> Result<String, String> {
         IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
         MIC_CHUNK_COUNTER.store(0, Ordering::SeqCst);
 
+        // Reset jitter buffer to initial pre-buffering state
+        JITTER_BUFFER.reset();
+
+        // Spawn high-cadence feeder task running at exact 20ms interval
+        let feeder_jb = Arc::clone(&JITTER_BUFFER);
+        let feeder_task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(20));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            while IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+                interval.tick().await;
+                let frame = feeder_jb.pop_frame();
+                let mut lock = MIC_STDIN.lock().await;
+                if let Some(stdin) = lock.as_mut() {
+                    if stdin.write_all(&frame).is_err() || stdin.flush().is_err() {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        });
+
+        {
+            let mut abort_lock = FEEDER_ABORT.lock().await;
+            *abort_lock = Some(feeder_task.abort_handle());
+        }
+
         let _ = Command::new("notify-send")
             .arg("-i").arg("audio-input-microphone")
             .arg("desx Phone Microphone")
             .arg("Phone is now streaming microphone input to desktop")
             .spawn();
 
-        info!("Phone microphone active and feeding into desx_mic via desx_mic_sink");
+        info!("Phone microphone active and feeding into desx_mic via desx_mic_sink (jitter buffer active)");
         Ok("Phone microphone activated".to_string())
     } else {
         Err("Failed to open pacat stdin".to_string())
     }
 }
 
-/// Writes incoming binary PCM audio chunk to pacat stdin
+/// Writes incoming binary PCM audio chunk to adaptive jitter buffer
 pub async fn write_phone_mic_chunk(chunk: &[u8]) {
     if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
         return;
@@ -449,17 +487,24 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
             samples += 1;
         }
         let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
-        info!(chunk_num = count, bytes = chunk.len(), rms = format!("{:.1}", rms), "Feeding mic chunk to pacat");
+        info!(chunk_num = count, bytes = chunk.len(), queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Buffered phone mic chunk in jitter buffer");
     }
-    let mut lock = MIC_STDIN.lock().await;
-    if let Some(stdin) = lock.as_mut() {
-        let _ = stdin.write_all(chunk);
-        let _ = stdin.flush();
-    }
+    JITTER_BUFFER.push(chunk);
 }
 
 /// Stops phone microphone and cleans up PipeWire modules
 pub async fn stop_phone_mic() -> Result<String, String> {
+    IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
+
+    {
+        let mut abort_lock = FEEDER_ABORT.lock().await;
+        if let Some(handle) = abort_lock.take() {
+            handle.abort();
+        }
+    }
+
+    JITTER_BUFFER.reset();
+
     {
         let mut stdin_lock = MIC_STDIN.lock().await;
         *stdin_lock = None;
@@ -471,7 +516,6 @@ pub async fn stop_phone_mic() -> Result<String, String> {
             let _ = child.wait();
         }
     }
-    IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
 
     {
         let mut mod_lock = MIC_MODULE_IDS.lock().await;

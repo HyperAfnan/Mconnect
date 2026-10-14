@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod audio;
 pub mod discord;
+pub mod jitter_buffer;
 pub mod metrics;
 pub mod obs;
 pub mod processes;
