@@ -8,7 +8,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 
 | ID | Category | File | Symbol / Method | Severity | Status |
 |---|---|---|---|---|---|
-| **ISSUE-01** | Complexity Hotspot | `dev.desx.ui.DeckScreen.kt` | `DeckScreen` | **CRITICAL** | OPEN |
+| **ISSUE-01** | Complexity Hotspot | `dev.desx.ui.DeckScreen.kt` | `DeckScreen` | **CRITICAL** | RESOLVED |
 | **ISSUE-02** | Concurrency / Leak | `dev.desx.ui.PairingScreen.kt` | `CameraPreview` | **HIGH** | OPEN |
 | **ISSUE-03** | Concurrency / Disk I/O | `dev.desx.connection.DeckConnectionManager.kt` | `saveRecordingChunk` | **HIGH** | OPEN |
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | OPEN |
@@ -34,7 +34,10 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 - **Impact:**
   Because high-frequency state updates like `micLevel` emit 25 times per second, the entire monolithic Composable scope is evaluated repeatedly without sub-composable isolation.
 - **Remediation:**
-  Decompose `DeckScreen` into 5 isolated `@Composable` subcomponents: `DeckHeader`, `AudioTuningCard`, `ObsStudioControlSection`, `SystemMetricsSheet`, and `TileGrid`.
+  Decompose `DeckScreen` into isolated `@Composable` subcomponents: `DeckHeader`, `DiscordVcCard`, `AudioTuningSection`, `MicLevelMeter`, `ObsStudioCard`, `DeckTileGrid`, and `SystemMetricsSheet`.
+- **Resolution:**
+  Decomposed into 7 subcomponents. `MicLevelMeter` uses Compose Phase Deferral (`micLevelProvider: () -> Float`) stopping 25Hz recomposition storms across the screen. Accordion states and OBS pending scene states are localized. Core `DeckScreen` function reduced to ~85 lines of declarative layout.
+
 
 ---
 

@@ -61,18 +61,24 @@
   - Rust tests: 17/17 passing (`cargo test` in 0.13s).
   - Android build: `assembleDebug` passed cleanly in 10s.
 
-### 4. DeckScreen Monolith Decomposition (ISSUE-01: Steps 1 & 2 COMPLETE ✅):
+### 4. DeckScreen Monolith Decomposition (ISSUE-01: COMPLETE & VERIFIED ✅):
 - **Step 1 (Extracted `DeckHeader` & `SystemMetricsSheet`):** Decoupled top bar and high-RAM process task killer into isolated `@Composable`s with localized kill state.
 - **Step 2 (Extracted `DiscordVcCard`, `AudioTuningSection`, & `MicLevelMeter`):**
   - Implemented **Phase Deferral** for the high-frequency VU meter: passed `micLevelProvider: () -> Float` into `MicLevelMeter` so 25Hz audio ticks only recompose the 6dp progress bar, stopping recomposition storms on the rest of the screen.
   - Encapsulated volume boost slider, dB calculations, and DSP switches (Noise Suppression, AEC, Noise Gate) into `AudioTuningSection`.
   - Moved local accordion state `showAudioTuning` out of `DeckScreen` and into `AudioTuningSection`.
-- **Build Verification:** Android `assembleDebug` passed cleanly in 3s. Only 1 Gradle daemon running.
+- **Step 3 (Extracted `ObsStudioCard` & `DeckTileGrid`):**
+  - Encapsulated OBS Studio recording/virtual-cam toggles, scene switcher LazyRow, source toggles LazyRow, and localized `pendingObsScene` selection state into isolated `ObsStudioCard`.
+  - Extracted 2-column macro tile grid into `DeckTileGrid`.
+  - Replaced deprecated Material icons with `AutoMirrored` counterparts (`VolumeOff`, `OpenInNew`), eliminating compiler warnings.
+  - Shrunk the monolithic 948-line `DeckScreen` down to an ~85-line declarative layout orchestrator.
+  - Marked `ISSUE-01` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 warnings. Strictly 1 Gradle daemon running.
 
 ### 5. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 10s).
+- **Android App:** Built cleanly with 0 warnings (`assembleDebug` in 2s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -80,10 +86,11 @@
 ## 🏛️ Decisions & Rationales
 1. **Cataloging Technical Debt in `issues.md`:**
    - Centralizing all 13 discovered issues in a standardized tracking document enables systematic prioritization from Critical (ISSUE-01 DeckScreen monolith) to High (ISSUE-02 camera executor leak, ISSUE-03 blocking disk I/O, ISSUE-04 callback memory leak).
-2. **Protocol Alignment over Code Divergence:**
-   - Instead of breaking running Rust/Android code, `protocol/v1.md` was updated to accurately specify the wire format and adaptive Opus audio framing (`0x01` / `0x00`) currently active in production.
-3. **Dead Code Elimination Prioritization:**
-   - Cleaned up unreferenced imports, dead strings, and unused layout persistence methods first, reducing build noise and compiler warnings.
+2. **Phase Deferral & State Localization in `DeckScreen`:**
+   - Hoisting only necessary data flows while keeping ephemeral interaction state (`pendingObsScene`, `showAudioTuning`, `killingPid`) local to subcomponents prevents unnecessary parent recompositions.
+   - Using a lambda `micLevelProvider: () -> Float` inside `MicLevelMeter` ensures the 25Hz VU meter updates stay confined to the layout/draw phase of the leaf progress bar.
+3. **Strict Daemon Discipline:**
+   - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
@@ -94,5 +101,6 @@
    - **ISSUE-04:** Add timeout eviction and disconnect cleanup to `pendingCommandCallbacks` in `DeckConnectionManager.kt`.
 2. **Optimize Audio Pipeline Buffer Allocations (ISSUE-05):**
    - Cache `MediaCodec.BufferInfo` in `OpusEncoderWrapper.kt` and eliminate redundant `toByteString()` intermediate byte copies.
-3. **Modularize `DeckScreen.kt` Monolith (ISSUE-01):**
-   - Break the 948-line Composable into isolated subcomponents to stop full-screen recompositions from 25Hz VU meter updates.
+3. **Clean Up Discovery List Jank (ISSUE-06):**
+   - Hoist `pairedDaemonIds` Set calculation out of `LazyColumn` items in `DiscoveryScreen.kt`.
+
