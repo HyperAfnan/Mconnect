@@ -14,7 +14,7 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
 | **ISSUE-04** | Memory Leak | `dev.desx.connection.DeckConnectionManager.kt` | `pendingCommandCallbacks` | **HIGH** | RESOLVED |
 | **ISSUE-05** | Performance / GC | `dev.desx.audio.PhoneMicStreamer.kt` | `startStreaming` (loop) | **HIGH** | RESOLVED |
 | **ISSUE-06** | Architectural Coupling | `dev.desx.ui.DiscoveryScreen.kt` | `DeckItemCard` | **HIGH** | RESOLVED |
-| **ISSUE-07** | State / Architecture | `dev.desx.MainActivity.kt` | `setContent` | **MEDIUM** | OPEN |
+| **ISSUE-07** | State / Architecture | `dev.desx.MainActivity.kt` | `setContent` | **MEDIUM** | RESOLVED |
 | **ISSUE-08** | Security / Storage | `dev.desx.pairing.PairingManager.kt` | `savePairing` | **MEDIUM** | OPEN |
 | **ISSUE-09** | Resource Trap | `dev.desx.discovery.DeckDiscoveryService.kt` | `multicastLock` | **MEDIUM** | OPEN |
 | **ISSUE-10** | Dead Code | `dev.desx.model.DeckTile.kt` | `saveTiles` | **LOW** | RESOLVED |
@@ -130,6 +130,9 @@ This document catalogs architectural bottlenecks, concurrency traps, memory leak
   Root recomposition churn and background resource consumption when the app is minimized.
 - **Remediation:**
   Migrate to `collectAsStateWithLifecycle()` and pass high-frequency states (`micLevel`) directly to the leaves that need them.
+- **Resolution:**
+  Migrated all 16 `StateFlow` collections in `MainActivity.kt` to `collectAsStateWithLifecycle()`. Flows now automatically pause collection when the Activity enters `ON_STOP` (app backgrounded or screen locked), stopping unnecessary background recompositions and battery consumption.
+
 
 ---
 

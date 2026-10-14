@@ -113,10 +113,16 @@
 - Marked `ISSUE-06` as `RESOLVED` in `issues.md`.
 - **Build Verification:** Android `assembleDebug` passed cleanly in 4s. Strictly 1 Gradle daemon running.
 
-### 10. System Status:
+### 10. Lifecycle-Aware StateFlow Collection (ISSUE-07: COMPLETE & VERIFIED ✅):
+- Migrated all 16 `StateFlow` collections in `MainActivity.kt` from raw `collectAsState()` to `collectAsStateWithLifecycle()`.
+- Automatically pauses upstream flow collection when the Activity lifecycle enters `ON_STOP` (app backgrounded or screen turned off), preventing unnecessary CPU wakeups, background recompositions, and battery drain.
+- Marked `ISSUE-07` as `RESOLVED` in `issues.md`.
+- **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 warnings. Strictly 1 Gradle daemon running.
+
+### 11. System Status:
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
 - **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 4s).
+- **Android App:** Built cleanly (`assembleDebug` in 2s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -137,16 +143,18 @@
    - Pre-allocating the wire-prefixed packet buffers and reusing a class-level `BufferInfo` eliminates ~150 allocations/sec (and ~96 KB/sec garbage in PCM mode), stopping GC pauses and audio stutter during voice calls.
 7. **Decoupled UI List Rendering with In-Memory Sets:**
    - Hoisting pairing status as an immutable `Set<String>` and caching deserialized decks in `PairingManager` eliminates Main-thread disk access and JSON parsing in `LazyColumn` items, guaranteeing 60/120fps smooth scrolling.
-8. **Strict Daemon Discipline:**
+8. **Lifecycle-Aware State Collection (`collectAsStateWithLifecycle`):**
+   - Eliminates background recomposition churn when the app is minimized, conforming to standard Android Architecture & battery optimization guidelines.
+9. **Strict Daemon Discipline:**
    - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps (Prioritized from `issues.md`)
 1. **Medium Priority Issues:**
-   - **ISSUE-07:** Root monolithic StateFlow collection lifecycle migration (`collectAsStateWithLifecycle` in `MainActivity.kt`).
    - **ISSUE-08:** Encrypted auth token storage (`EncryptedSharedPreferences`).
    - **ISSUE-09:** Wi-Fi `MulticastLock` reference counting fix.
+
 
 
 

@@ -14,6 +14,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
@@ -55,22 +56,22 @@ class MainActivity : ComponentActivity() {
                     color = DeckDarkBg
                 ) {
                     var currentScreen by remember { mutableStateOf(ScreenState.DISCOVERY) }
-                    val decks by discoveryService.discoveredDecks.collectAsState()
-                    val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsState()
-                    val isSearching by discoveryService.isSearching.collectAsState()
-                    val connectionStatus by connectionManager.status.collectAsState()
-                    val connectedHost by connectionManager.connectedHost.collectAsState()
-                    val liveMetrics by connectionManager.liveMetrics.collectAsState()
-                    val obsState by connectionManager.obsState.collectAsState()
-                    val discordState by connectionManager.discordState.collectAsState()
-                    val syncedChunksCount by connectionManager.syncedChunksCount.collectAsState()
-                    val lastSavedRecording by connectionManager.lastSavedRecording.collectAsState()
-                    val micLevel by connectionManager.micLevel.collectAsState()
-                    val micGain by connectionManager.micGain.collectAsState()
-                    val micSourceMode by connectionManager.micSourceMode.collectAsState()
-                    val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsState()
-                    val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsState()
-                    val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsState()
+                    val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
+                    val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsStateWithLifecycle()
+                    val isSearching by discoveryService.isSearching.collectAsStateWithLifecycle()
+                    val connectionStatus by connectionManager.status.collectAsStateWithLifecycle()
+                    val connectedHost by connectionManager.connectedHost.collectAsStateWithLifecycle()
+                    val liveMetrics by connectionManager.liveMetrics.collectAsStateWithLifecycle()
+                    val obsState by connectionManager.obsState.collectAsStateWithLifecycle()
+                    val discordState by connectionManager.discordState.collectAsStateWithLifecycle()
+                    val syncedChunksCount by connectionManager.syncedChunksCount.collectAsStateWithLifecycle()
+                    val lastSavedRecording by connectionManager.lastSavedRecording.collectAsStateWithLifecycle()
+                    val micLevel by connectionManager.micLevel.collectAsStateWithLifecycle()
+                    val micGain by connectionManager.micGain.collectAsStateWithLifecycle()
+                    val micSourceMode by connectionManager.micSourceMode.collectAsStateWithLifecycle()
+                    val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsStateWithLifecycle()
+                    val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
+                    val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
