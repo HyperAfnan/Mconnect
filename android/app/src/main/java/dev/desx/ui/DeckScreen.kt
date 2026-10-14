@@ -61,7 +61,7 @@ fun DeckScreen(
     micLevel: Float = 0f,
     micGain: Float = 1.5f,
     onSetMicGain: (Float) -> Unit = {},
-    micSourceMode: MicSourceMode = MicSourceMode.CAMCORDER,
+    micSourceMode: MicSourceMode = MicSourceMode.MIC,
     onSetMicSourceMode: (MicSourceMode) -> Unit = {},
     isNoiseSuppressionEnabled: Boolean = true,
     onSetNoiseSuppression: (Boolean) -> Unit = {},

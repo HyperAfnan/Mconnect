@@ -53,7 +53,7 @@ class PhoneMicStreamer(
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
-    private val _currentSourceMode = MutableStateFlow(MicSourceMode.CAMCORDER)
+    private val _currentSourceMode = MutableStateFlow(MicSourceMode.MIC)
     val currentSourceMode: StateFlow<MicSourceMode> = _currentSourceMode.asStateFlow()
 
     private val _gainFactor = MutableStateFlow(1.5f)

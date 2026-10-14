@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(Unit) {
                         val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
                         val savedGain = prefs.getFloat("mic_gain", 1.5f)
-                        val savedMode = prefs.getString("mic_mode", MicSourceMode.CAMCORDER.name) ?: MicSourceMode.CAMCORDER.name
+                        val savedMode = prefs.getString("mic_mode", MicSourceMode.MIC.name) ?: MicSourceMode.MIC.name
                         val savedNS = prefs.getBoolean("mic_ns", true)
                         val savedAEC = prefs.getBoolean("mic_aec", true)
                         val savedGate = prefs.getBoolean("mic_gate", true)

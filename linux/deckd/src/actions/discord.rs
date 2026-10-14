@@ -154,6 +154,26 @@ async fn send_recording_chunk(session_id: &str, chunk_index: usize, is_last: boo
     }
 }
 
+fn ensure_audio_devices() {
+    // Unmute default sink and source
+    let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "0"]).status();
+    let _ = Command::new("pactl").args(["set-source-mute", "@DEFAULT_SOURCE@", "0"]).status();
+
+    // Check if default source is missing or pointing to idle virtual sink
+    if let Ok(out) = Command::new("pactl").arg("get-default-source").output() {
+        let src = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if src.contains("audiorelay") || src.is_empty() {
+            // Restore duplex card profile on built-in card if present
+            let _ = Command::new("pactl")
+                .args(["set-card-profile", "alsa_card.pci-0000_00_1f.3", "output:analog-stereo+input:analog-stereo"])
+                .status();
+            let _ = Command::new("pactl")
+                .args(["set-default-source", "alsa_input.pci-0000_00_1f.3.analog-stereo"])
+                .status();
+        }
+    }
+}
+
 /// Starts dual-stream recording of Discord VC (segmented 10s chunks synced to phone)
 pub async fn start_vc_record() -> Result<String, String> {
     let mut lock = RECORD_CHILD.lock().await;
@@ -180,13 +200,15 @@ pub async fn start_vc_record() -> Result<String, String> {
 
     info!(session = %session_id, "Starting Discord VC 10-second segmented recording synced to phone");
 
-    let child = Command::new("ffmpeg")
+    ensure_audio_devices();
+
+    let spawn_res = Command::new("ffmpeg")
         .arg("-y")
         .arg("-f").arg("pulse")
-        .arg("-i").arg("default")
+        .arg("-i").arg("@DEFAULT_SINK@.monitor")
         .arg("-f").arg("pulse")
         .arg("-i").arg("@DEFAULT_SOURCE@")
-        .arg("-filter_complex").arg("amix=inputs=2:duration=longest")
+        .arg("-filter_complex").arg("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0")
         .arg("-c:a").arg("libopus")
         .arg("-b:a").arg("64k")
         .arg("-f").arg("segment")
@@ -196,8 +218,29 @@ pub async fn start_vc_record() -> Result<String, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
+        .spawn();
+
+    let child = match spawn_res {
+        Ok(c) => c,
+        Err(e) => {
+            warn!("Failed to spawn ffmpeg with amix (@DEFAULT_SINK@.monitor + @DEFAULT_SOURCE@): {}, falling back to sink monitor only", e);
+            Command::new("ffmpeg")
+                .arg("-y")
+                .arg("-f").arg("pulse")
+                .arg("-i").arg("@DEFAULT_SINK@.monitor")
+                .arg("-c:a").arg("libopus")
+                .arg("-b:a").arg("64k")
+                .arg("-f").arg("segment")
+                .arg("-segment_time").arg("10")
+                .arg("-reset_timestamps").arg("1")
+                .arg(&pattern_str)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to spawn ffmpeg fallback: {}", e))?
+        }
+    };
 
     *lock = Some(child);
     IS_RECORDING.store(true, Ordering::SeqCst);
