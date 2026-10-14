@@ -1,0 +1,73 @@
+package dev.desx.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+const val CURRENT_PROTOCOL_VERSION: Int = 1
+
+@Serializable
+data class WireMessage(
+    val type: String,
+    val id: String? = null,
+    val payload: JsonElement? = null
+)
+
+@Serializable
+data class HelloPayload(
+    @SerialName("protocol_version")
+    val protocolVersion: Int,
+    @SerialName("device_id")
+    val deviceId: String,
+    @SerialName("client_name")
+    val clientName: String,
+    @SerialName("auth_token")
+    val authToken: String
+)
+
+@Serializable
+data class WelcomePayload(
+    @SerialName("protocol_version")
+    val protocolVersion: Int,
+    @SerialName("daemon_id")
+    val daemonId: String,
+    val hostname: String,
+    val capabilities: List<String> = emptyList()
+)
+
+@Serializable
+data class AuthErrorPayload(
+    val code: String,
+    val message: String
+)
+
+@Serializable
+data class PairRequestPayload(
+    @SerialName("pairing_token")
+    val pairingToken: String,
+    @SerialName("device_id")
+    val deviceId: String,
+    @SerialName("device_name")
+    val deviceName: String
+)
+
+@Serializable
+data class PairResponsePayload(
+    val status: String,
+    @SerialName("permanent_token")
+    val permanentToken: String
+)
+
+@Serializable
+data class CommandPayload(
+    val action: String,
+    val params: JsonObject? = null
+)
+
+@Serializable
+data class CommandResultPayload(
+    val success: Boolean,
+    val action: String,
+    val message: String
+)

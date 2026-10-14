@@ -1,0 +1,231 @@
+package dev.desx.connection
+
+import android.os.Build
+import android.util.Log
+import dev.desx.model.*
+import dev.desx.pairing.PairedDeck
+import dev.desx.pairing.PairingManager
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import okhttp3.*
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+enum class ConnectionStatus {
+    DISCONNECTED,
+    CONNECTING,
+    AUTHENTICATING,
+    CONNECTED,
+    RECONNECTING,
+    AUTH_FAILED
+}
+
+class DeckConnectionManager(
+    private val pairingManager: PairingManager,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+) {
+
+    private val client = OkHttpClient.Builder()
+        .pingInterval(10, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private var activeWebSocket: WebSocket? = null
+    private var activeDeck: PairedDeck? = null
+
+    private val _status = MutableStateFlow(ConnectionStatus.DISCONNECTED)
+    val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
+
+    private val _connectedHost = MutableStateFlow<String?>(null)
+    val connectedHost: StateFlow<String?> = _connectedHost.asStateFlow()
+
+    private val _capabilities = MutableStateFlow<List<String>>(emptyList())
+    val capabilities: StateFlow<List<String>> = _capabilities.asStateFlow()
+
+    private var reconnectAttempt = 0
+    private var reconnectJob: Job? = null
+    private var isUserInitiatedDisconnect = false
+
+    private val pendingCommandCallbacks = ConcurrentHashMap<String, (CommandResultPayload) -> Unit>()
+
+    companion object {
+        private const val TAG = "DeckConnection"
+        private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
+    }
+
+    fun connect(deck: PairedDeck) {
+        isUserInitiatedDisconnect = false
+        activeDeck = deck
+        reconnectAttempt = 0
+        reconnectJob?.cancel()
+
+        initiateConnection(deck)
+    }
+
+    private fun initiateConnection(deck: PairedDeck) {
+        _status.value = if (reconnectAttempt == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING
+
+        val wsUrl = if (deck.lastKnownEndpoint.startsWith("ws://") || deck.lastKnownEndpoint.startsWith("wss://")) {
+            deck.lastKnownEndpoint
+        } else {
+            "ws://${deck.lastKnownEndpoint}"
+        }
+
+        Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt)")
+
+        val request = Request.Builder()
+            .url(wsUrl)
+            .build()
+
+        activeWebSocket?.close(1000, "Reconnecting")
+
+        activeWebSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                Log.i(TAG, "WebSocket opened with ${deck.deviceName}")
+                _status.value = ConnectionStatus.AUTHENTICATING
+                reconnectAttempt = 0
+
+                // Send Hello Handshake
+                val hello = WireMessage(
+                    type = "hello",
+                    id = UUID.randomUUID().toString(),
+                    payload = json.encodeToJsonElement(
+                        HelloPayload(
+                            protocolVersion = CURRENT_PROTOCOL_VERSION,
+                            deviceId = pairingManager.clientDeviceId,
+                            clientName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                            authToken = deck.authToken
+                        )
+                    )
+                )
+                webSocket.send(json.encodeToString(hello))
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleIncomingMessage(webSocket, text)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                Log.i(TAG, "Server closing: $code / $reason")
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                Log.i(TAG, "Connection closed cleanly: $code")
+                handleDisconnect()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                Log.w(TAG, "WebSocket failure: ${t.message}")
+                handleDisconnect()
+            }
+        })
+    }
+
+    private fun handleIncomingMessage(webSocket: WebSocket, text: String) {
+        try {
+            val wire = json.decodeFromString<WireMessage>(text)
+            when (wire.type) {
+                "welcome" -> {
+                    val welcome = wire.payload?.let { json.decodeFromJsonElement<WelcomePayload>(it) }
+                    if (welcome != null) {
+                        _status.value = ConnectionStatus.CONNECTED
+                        _connectedHost.value = welcome.hostname
+                        _capabilities.value = welcome.capabilities
+                        Log.i(TAG, "Authenticated with ${welcome.hostname}, capabilities: ${welcome.capabilities}")
+                    }
+                }
+                "auth_error" -> {
+                    val err = wire.payload?.let { json.decodeFromJsonElement<AuthErrorPayload>(it) }
+                    Log.e(TAG, "Authentication failed: ${err?.code} - ${err?.message}")
+                    _status.value = ConnectionStatus.AUTH_FAILED
+                    webSocket.close(1000, "Auth failed")
+                }
+                "pong" -> {
+                    Log.d(TAG, "Received Pong")
+                }
+                "result" -> {
+                    val result = wire.payload?.let { json.decodeFromJsonElement<CommandResultPayload>(it) }
+                    if (result != null && wire.id != null) {
+                        pendingCommandCallbacks.remove(wire.id)?.invoke(result)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error parsing wire message", e)
+        }
+    }
+
+    private fun handleDisconnect() {
+        if (isUserInitiatedDisconnect) {
+            _status.value = ConnectionStatus.DISCONNECTED
+            return
+        }
+
+        if (_status.value == ConnectionStatus.AUTH_FAILED) {
+            return
+        }
+
+        _status.value = ConnectionStatus.RECONNECTING
+        scheduleReconnect()
+    }
+
+    private fun scheduleReconnect() {
+        val deck = activeDeck ?: return
+        reconnectJob?.cancel()
+
+        val delayMs = BACKOFF_DELAYS_MS.getOrElse(reconnectAttempt) { BACKOFF_DELAYS_MS.last() }
+        reconnectAttempt++
+
+        Log.i(TAG, "Scheduling reconnect attempt $reconnectAttempt in ${delayMs}ms")
+
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            if (!isUserInitiatedDisconnect) {
+                initiateConnection(deck)
+            }
+        }
+    }
+
+    fun sendCommand(action: String, onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val ws = activeWebSocket
+        if (_status.value != ConnectionStatus.CONNECTED || ws == null) {
+            onResult?.invoke(CommandResultPayload(false, action, "Not connected to daemon"))
+            return
+        }
+
+        val cmdId = "cmd-${UUID.randomUUID()}"
+        if (onResult != null) {
+            pendingCommandCallbacks[cmdId] = onResult
+        }
+
+        val cmd = WireMessage(
+            type = "command",
+            id = cmdId,
+            payload = json.encodeToJsonElement(
+                CommandPayload(action = action)
+            )
+        )
+
+        ws.send(json.encodeToString(cmd))
+    }
+
+    fun disconnect() {
+        isUserInitiatedDisconnect = true
+        reconnectJob?.cancel()
+        activeWebSocket?.close(1000, "User disconnected")
+        activeWebSocket = null
+        _status.value = ConnectionStatus.DISCONNECTED
+        _connectedHost.value = null
+    }
+}

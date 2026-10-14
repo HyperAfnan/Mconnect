@@ -2,14 +2,18 @@ mod config;
 mod discovery;
 mod identity;
 mod pairing;
+mod protocol;
+mod server;
 
 use clap::{Parser, Subcommand};
 use config::Config;
 use discovery::DiscoveryAdvertiser;
 use identity::DeviceIdentity;
 use pairing::{PairingSession, TrustedDevices};
+use server::DeckServer;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use tracing::{error, info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
@@ -146,7 +150,6 @@ async fn main() -> ExitCode {
             Commands::Pair { endpoint, timeout } => {
                 let resolved_endpoint = endpoint.unwrap_or_else(|| {
                     let host = if cfg.server.bind_address == "0.0.0.0" {
-                        // Attempt to find a non-loopback IP or use hostname
                         "127.0.0.1".to_string()
                     } else {
                         cfg.server.bind_address.clone()
@@ -231,23 +234,40 @@ async fn main() -> ExitCode {
     init_logging(&cfg.logging.level);
 
     let friendly_name = cfg.device.resolved_name();
+    let config_arc = Arc::new(cfg);
+    let identity_arc = Arc::new(ident);
 
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        daemon_id = %ident.daemon_id,
+        daemon_id = %identity_arc.daemon_id,
         friendly_name = %friendly_name,
-        bind = format!("{}:{}", cfg.server.bind_address, cfg.server.port),
+        bind = format!("{}:{}", config_arc.server.bind_address, config_arc.server.port),
         "Starting desx daemon (deckd)"
     );
 
     info!(config = %config_path.display(), "Configuration active");
     info!(identity = %identity_path.display(), "Device identity loaded");
 
+    // Phase 3: Start WebSocket Server
+    let server = match DeckServer::bind(
+        Arc::clone(&config_arc),
+        Arc::clone(&identity_arc),
+        config_dir.clone(),
+    ).await {
+        Ok(s) => Some(s),
+        Err(e) => {
+            error!(error = %e, "Failed to start WebSocket server");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let server_task = server.map(|s| tokio::spawn(s.run()));
+
     // Phase 2: Start mDNS discovery advertisement
     let mdns_advertiser = match DiscoveryAdvertiser::start(
         &friendly_name,
-        cfg.server.port,
-        &ident.daemon_id,
+        config_arc.server.port,
+        &identity_arc.daemon_id,
     ) {
         Ok(adv) => {
             info!("mDNS discovery active for '_deck._tcp.local.'");
@@ -272,7 +292,12 @@ async fn main() -> ExitCode {
         }
     }
 
-    // Phase 2: Explicitly stop mDNS advertisement
+    // Abort server task on shutdown
+    if let Some(task) = server_task {
+        task.abort();
+    }
+
+    // Explicitly stop mDNS advertisement
     if let Some(adv) = mdns_advertiser {
         adv.stop();
     }
