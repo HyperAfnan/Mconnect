@@ -13,7 +13,7 @@ Welcome to the **desx** documentation. `desx` turns your mobile phone into an in
 | **RAM Tasks & Process Killer** | [`ram-process-manager.md`](./ram-process-manager.md) | ✅ Working | `/proc` scanner, `nix` signals, safety guard | Bottom sheet, kill chip, instant UI |
 | **OBS Studio Control** | [`obs-studio-integration.md`](./obs-studio-integration.md) | ✅ Working | `obws` (OBS-WebSocket v5), scene item toggles | Scene switcher row, Source Eye chips |
 | **Discord VC Call Recording** | [`discord-vc-recording.md`](./discord-vc-recording.md) | ✅ Working | PipeWire capture, `ffmpeg` 10s chunks, auto-clean | `OggOpusStitcher`, `Recordings/desx/` |
-| **Phone as Wireless Microphone** | [`phone-as-microphone.md`](./phone-as-microphone.md) | ⚠️ In Progress | `pacat`, PipeWire null-sink `desx_mic` | `AudioRecord` (VOICE_COMMUNICATION), DSP |
+| **Phone as Wireless Microphone** | [`phone-as-microphone.md`](./phone-as-microphone.md) | ✅ Working | `pacat`, PipeWire null-sink `desx_mic` | `AudioRecord` (AudioSource.MIC), AGC |
 | **Macro Deck Tiles & Actions** | [`macro-tiles-and-actions.md`](./macro-tiles-and-actions.md) | ✅ Working | D-Bus MPRIS, `pactl`, allowlisted actions | 4x3 haptic tile grid, Compose UI |
 
 ---

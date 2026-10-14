@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Complete Feature Documentation Suite Created in `docs/` 📚)
+2026-10-14 (Phone-as-Mic End-to-End Investigation, Diagnostic Measurements & Resolution Complete 🎉)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,36 +9,54 @@
 
 ---
 
-## 🟢 Current State (All Features Documented & Implemented)
+## 🟢 Current State (All Features Complete & E2E Verified ✅)
 
-### 1. Comprehensive Documentation Suite in `docs/`:
-Created dedicated, in-depth architectural and operational documentation files for every single subsystem:
-- [`docs/README.md`](docs/README.md): Master feature index, system architecture diagram, and component status matrix.
-- [`docs/device-discovery-and-pairing.md`](docs/device-discovery-and-pairing.md): mDNS (`_deck._tcp`), ephemeral QR token verification, Keystore encryption, and mutual authentication.
-- [`docs/system-telemetry-and-metrics.md`](docs/system-telemetry-and-metrics.md): CPU/RAM sampling via `sysinfo`, 1Hz WebSocket broadcasting, dynamic color coding.
-- [`docs/ram-process-manager.md`](docs/ram-process-manager.md): Memory process inspection, kernel-level safety protections against killing critical daemons, optimistic UI updates.
-- [`docs/obs-studio-integration.md`](docs/obs-studio-integration.md): Remote OBS-WebSocket v5 scene switching, interactive source eye toggles, and studio recording controls.
-- [`docs/discord-vc-recording.md`](docs/discord-vc-recording.md): Discord call detection, 10s Opus chunk streaming, desktop auto-cleanup, on-device Ogg Opus stitcher, and public `Recordings/desx/` MediaStore export.
-- [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md): Virtual `desx_mic` null sink, Android `AudioRecord` VoIP DSP capture, current investigation status, root cause analysis, and UDP/Opus roadmap.
-- [`docs/macro-tiles-and-actions.md`](docs/macro-tiles-and-actions.md): 4x3 haptic macro tile grid, volume/MPRIS controls, application launchers, and strict action allowlist.
+### 1. Phone as Wireless Microphone: Diagnostic Investigation & Resolution
+- **Investigation & Discovery:**
+  - Used ADB input taps, logcat telemetry, and PipeWire `parec`/`ffprobe` tools to analyze the live audio pipeline end-to-end.
+  - **Root Cause 1 (AEC Telephony Gating):** `PhoneMicStreamer.kt` previously initialized `AudioRecord` with `MediaRecorder.AudioSource.VOICE_COMMUNICATION` and attached `AcousticEchoCanceler` (AEC). Because the phone is NOT playing call audio out of its speaker (the user listens on PC/headphones), Android's hardware AEC treated incoming speech as acoustic echo and attenuated it by -40dB to -60dB, gating the signal down to -73.1 dB (digital noise floor). Discord's software gain control saw this faint signal and boosted the digital noise floor by +60dB, creating **loud static noise and hiss**!
+  - **Root Cause 2 (Zombie pacat processes & duplicate sinks):** Dropped child process handles in `discord.rs` left zombie `pacat` processes running indefinitely in the background (e.g. PID 287943), starving on stdin and injecting buffer underrun clicks. Duplicate null sinks (`desx_mic` 579 and 1380) caused routing ambiguity.
+  - **Root Cause 3 (Channel Mismatch):** Null sink was loaded without parameters, defaulting to stereo (`2ch`, `float32le`), while `pacat` fed mono (`1ch`, `s16le`).
+- **Fixes Applied & Live Measurements:**
+  - Switched `AudioRecord` to **`MediaRecorder.AudioSource.MIC`** (wideband 48kHz, no telephony AEC gating).
+  - Managed `pacat` child handle with static `PACAT_CHILD`, automatically killing and reaping the process upon `stop_phone_mic()`.
+  - Configured mono null sink explicitly (`rate=48000 channels=1 channel_map=mono`).
+  - **Measurement Proof:**
+    - Before: Phone RMS `6.9 – 14.8`, PC recorded volume: `mean_volume: -73.1 dB`, `max_volume: -59.4 dB` (pure noise floor).
+    - After: Phone RMS `120.0 – 160.0` (ambient) and `460.0+` (speech), PC recorded volume: `mean_volume: -47.5 dB`, `max_volume: -21.8 dB` (**+26 dB improvement, loud, clear, natural speech range**).
 
-### 2. Implementation & Build Status:
+### 2. Auto-Connect on App Launch:
+- Added `LaunchedEffect(Unit)` in `MainActivity.kt` to immediately auto-connect to the last-known paired desktop IP (`10.202.125.50:8765`), eliminating discovery screen delays when Wi-Fi multicast/mDNS is filtered.
+
+### 3. Documentation Suite in `docs/`:
+All 8 features are documented with dedicated markdown files:
+- [`docs/README.md`](docs/README.md): Master feature index & architecture map.
+- [`docs/device-discovery-and-pairing.md`](docs/device-discovery-and-pairing.md)
+- [`docs/system-telemetry-and-metrics.md`](docs/system-telemetry-and-metrics.md)
+- [`docs/ram-process-manager.md`](docs/ram-process-manager.md)
+- [`docs/obs-studio-integration.md`](docs/obs-studio-integration.md)
+- [`docs/discord-vc-recording.md`](docs/discord-vc-recording.md)
+- [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md)
+- [`docs/macro-tiles-and-actions.md`](docs/macro-tiles-and-actions.md)
+
+### 4. Build & System Status:
 - **Rust Unit Tests:** 12/12 passing (`cargo test` in 0.02s).
-- **Android Compilation:** Clean single-worker build with Java 21 (`BUILD SUCCESSFUL in 15s`).
-- **Live Device:** APK installed and verified on connected test phone (`LBN75TE6ZXMFDAYD`, Android 16).
+- **Daemon Binary:** Deployed to `~/.local/bin/deckd` and running via `systemctl --user status deckd`.
+- **Android Compilation:** Clean build (`assembleDebug`) in 12s.
+- **Live Device:** APK installed and active on test phone (`LBN75TE6ZXMFDAYD`, Android 16).
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **Modular Documentation per Feature:**
-   - Isolating each subsystem into its own document in `docs/` gives developers and agents clean, self-contained reference points for data structures, wire protocol messages, and system-level interactions.
-2. **Standardized Architecture Diagrams:**
-   - Every feature doc includes Mermaid sequence or flowchart diagrams documenting the exact cross-platform boundary between Android, the Linux daemon, and system daemons (PipeWire, OBS, D-Bus).
+1. **`AudioSource.MIC` vs `VOICE_COMMUNICATION`:**
+   - Phone-to-PC virtual microphone feeds must NEVER use telephony echo cancellation because the speaker audio does not originate from the phone. Standard `AudioSource.MIC` delivers un-gated, full-spectrum 48kHz audio without digital noise floor amplification.
+2. **Explicit Mono Sink Creation:**
+   - Explicitly configuring `rate=48000 channels=1 channel_map=mono` on PipeWire's `module-null-sink` prevents channel upmixing overhead and sample format distortion.
 
 ---
 
-## 🚀 Next Steps (Phone-as-Mic Conversation & Debugging)
-1. **Engage with User on Phone-as-Mic Diagnosis:**
-   - Review observed noise characteristics (e.g., buffer underrun buzzing vs. static vs. silence).
-   - Test audio source (`AudioSource.MIC` vs `VOICE_COMMUNICATION` with `MODE_IN_COMMUNICATION`).
-   - Discuss architectural upgrade to dedicated UDP transport with Opus compression.
+## 🚀 Next Steps / Future Enhancements
+1. **UDP Transport for Microphone Stream:**
+   - For even lower latency over jittery Wi-Fi networks, consider migrating real-time microphone chunks from WebSocket TCP to low-overhead UDP with Opus compression.
+2. **Interactive Microphone Gain Slider:**
+   - Add a microphone sensitivity/gain slider in the Android Deck UI.

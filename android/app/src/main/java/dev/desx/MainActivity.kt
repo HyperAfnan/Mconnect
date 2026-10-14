@@ -74,6 +74,13 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    LaunchedEffect(Unit) {
+                        val paired = pairingManager.getPairedDecks().firstOrNull()
+                        if (paired != null && connectionStatus == ConnectionStatus.DISCONNECTED) {
+                            connectionManager.connect(paired)
+                        }
+                    }
+
                     LaunchedEffect(connectionStatus) {
                         when (connectionStatus) {
                             ConnectionStatus.CONNECTED -> {

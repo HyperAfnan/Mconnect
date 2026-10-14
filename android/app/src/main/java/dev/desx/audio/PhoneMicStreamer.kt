@@ -11,12 +11,15 @@ import android.util.Log
 import kotlinx.coroutines.*
 import java.util.concurrent.atomic.AtomicBoolean
 
+import android.content.Context
+import android.media.AudioManager
+
 class PhoneMicStreamer(
+    private val context: Context,
     private val onAudioChunk: (ByteArray) -> Unit
 ) {
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioRecord: AudioRecord? = null
-    private var noiseSuppressor: NoiseSuppressor? = null
-    private var echoCanceler: AcousticEchoCanceler? = null
     private var gainControl: AutomaticGainControl? = null
     private var streamingJob: Job? = null
     private val isStreaming = AtomicBoolean(false)
@@ -39,9 +42,9 @@ class PhoneMicStreamer(
             val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             val bufferSize = minBufferSize.coerceAtLeast(CHUNK_SIZE_BYTES * 4)
 
-            // VOICE_COMMUNICATION enables platform VoIP DSP, hardware echo cancellation & noise suppression
+            // Standard MIC captures full 48kHz wideband audio without telephony echo gating
             val record = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE,
                 CHANNEL_CONFIG,
                 AUDIO_FORMAT,
@@ -49,10 +52,9 @@ class PhoneMicStreamer(
             )
 
             if (record.state != AudioRecord.STATE_INITIALIZED) {
-                Log.e(TAG, "AudioRecord failed to initialize with VOICE_COMMUNICATION, falling back to MIC")
-                // Fallback if device doesn't support VOICE_COMMUNICATION
+                Log.e(TAG, "AudioRecord failed to initialize with MIC, falling back to VOICE_RECOGNITION")
                 val fallbackRecord = AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     SAMPLE_RATE,
                     CHANNEL_CONFIG,
                     AUDIO_FORMAT,
@@ -70,27 +72,7 @@ class PhoneMicStreamer(
             val activeRecord = audioRecord ?: return false
             val sessionId = activeRecord.audioSessionId
 
-            // Attach hardware noise suppression if available
-            if (NoiseSuppressor.isAvailable()) {
-                try {
-                    noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-                    Log.i(TAG, "Hardware NoiseSuppressor enabled")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not enable NoiseSuppressor", e)
-                }
-            }
-
-            // Attach hardware echo cancellation if available
-            if (AcousticEchoCanceler.isAvailable()) {
-                try {
-                    echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-                    Log.i(TAG, "Hardware AcousticEchoCanceler enabled")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not enable AcousticEchoCanceler", e)
-                }
-            }
-
-            // Attach automatic gain control if available
+            // Optional AGC for natural voice leveling
             if (AutomaticGainControl.isAvailable()) {
                 try {
                     gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
@@ -105,6 +87,7 @@ class PhoneMicStreamer(
 
             streamingJob = scope.launch {
                 val buffer = ByteArray(CHUNK_SIZE_BYTES)
+                var chunkCounter = 0
                 while (isActive && isStreaming.get()) {
                     var offset = 0
                     while (offset < buffer.size && isActive && isStreaming.get()) {
@@ -117,6 +100,16 @@ class PhoneMicStreamer(
                         }
                     }
                     if (offset == buffer.size) {
+                        chunkCounter++
+                        if (chunkCounter % 50 == 0) {
+                            var sumSquares = 0.0
+                            for (i in 0 until buffer.size step 2) {
+                                val s = ((buffer[i].toInt() and 0xFF) or (buffer[i + 1].toInt() shl 8)).toShort()
+                                sumSquares += s * s
+                            }
+                            val rms = Math.sqrt(sumSquares / (buffer.size / 2))
+                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}")
+                        }
                         onAudioChunk(buffer.copyOf())
                     }
                 }
@@ -138,14 +131,10 @@ class PhoneMicStreamer(
         streamingJob = null
 
         try {
-            noiseSuppressor?.release()
-            echoCanceler?.release()
             gainControl?.release()
         } catch (e: Exception) {
             Log.w(TAG, "Error releasing audio effects", e)
         }
-        noiseSuppressor = null
-        echoCanceler = null
         gainControl = null
 
         try {

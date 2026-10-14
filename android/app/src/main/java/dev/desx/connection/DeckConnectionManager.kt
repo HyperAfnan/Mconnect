@@ -73,7 +73,7 @@ class DeckConnectionManager(
     private val _discordState = MutableStateFlow<DiscordVcStateData?>(null)
     val discordState: StateFlow<DiscordVcStateData?> = _discordState.asStateFlow()
 
-    val phoneMicStreamer = PhoneMicStreamer { bytes ->
+    val phoneMicStreamer = PhoneMicStreamer(context) { bytes ->
         sendAudioChunk(bytes)
     }
 

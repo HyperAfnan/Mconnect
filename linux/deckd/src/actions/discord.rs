@@ -29,6 +29,12 @@ static MIC_STDIN: LazyLock<Arc<Mutex<Option<ChildStdin>>>> =
 static MIC_MODULE_ID: LazyLock<Arc<Mutex<Option<String>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+static PACAT_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
+static MIC_CHUNK_COUNTER: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// Detects whether Discord is currently in an active voice channel and reads channel title
 pub fn detect_discord_state() -> DiscordState {
     let mut in_vc = false;
@@ -322,12 +328,28 @@ pub async fn start_phone_mic() -> Result<String, String> {
         return Ok("Phone microphone is already active".to_string());
     }
 
-    // 1. Create PipeWire null sink
+    // 0. Clean up any stale modules or pacat processes first
+    let _ = Command::new("pkill").arg("-9").arg("-f").arg("pacat.*desx_mic").status();
+    if let Ok(output) = Command::new("pactl").arg("list").arg("short").arg("modules").output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            if line.contains("sink_name=desx_mic") {
+                if let Some(mod_id) = line.split_whitespace().next() {
+                    let _ = Command::new("pactl").arg("unload-module").arg(mod_id).status();
+                }
+            }
+        }
+    }
+
+    // 1. Create PipeWire null sink with explicit mono format and rate
     let output = Command::new("pactl")
         .arg("load-module")
         .arg("module-null-sink")
         .arg("sink_name=desx_mic")
         .arg("sink_properties=device.description=\"desx_Phone_Microphone\"")
+        .arg("rate=48000")
+        .arg("channels=1")
+        .arg("channel_map=mono")
         .output()
         .map_err(|e| format!("Failed to load null sink module: {}", e))?;
 
@@ -345,17 +367,11 @@ pub async fn start_phone_mic() -> Result<String, String> {
         .arg("desx_mic.monitor")
         .status();
 
-    // 3. Normalize volume to 100%
-    let _ = Command::new("pactl")
-        .arg("set-sink-volume")
-        .arg("desx_mic")
-        .arg("100%")
-        .status();
-    let _ = Command::new("pactl")
-        .arg("set-source-volume")
-        .arg("desx_mic.monitor")
-        .arg("100%")
-        .status();
+    // 3. Normalize volume to 100% and ensure unmuted
+    let _ = Command::new("pactl").arg("set-sink-volume").arg("desx_mic").arg("100%").status();
+    let _ = Command::new("pactl").arg("set-source-volume").arg("desx_mic.monitor").arg("100%").status();
+    let _ = Command::new("pactl").arg("set-sink-mute").arg("desx_mic").arg("0").status();
+    let _ = Command::new("pactl").arg("set-source-mute").arg("desx_mic.monitor").arg("0").status();
 
     // 4. Spawn pacat feeder reading from stdin with low-latency parameters
     let mut child = Command::new("pacat")
@@ -374,7 +390,12 @@ pub async fn start_phone_mic() -> Result<String, String> {
 
     if let Some(stdin) = child.stdin.take() {
         *stdin_lock = Some(stdin);
+        {
+            let mut pacat_lock = PACAT_CHILD.lock().await;
+            *pacat_lock = Some(child);
+        }
         IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
+        MIC_CHUNK_COUNTER.store(0, Ordering::SeqCst);
 
         let _ = Command::new("notify-send")
             .arg("-i").arg("audio-input-microphone")
@@ -394,6 +415,18 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
     if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
         return;
     }
+    let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
+    if count % 50 == 0 {
+        let mut sum_squares = 0.0f64;
+        let mut samples = 0usize;
+        for c in chunk.chunks_exact(2) {
+            let sample = i16::from_le_bytes([c[0], c[1]]) as f64;
+            sum_squares += sample * sample;
+            samples += 1;
+        }
+        let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
+        info!(chunk_num = count, bytes = chunk.len(), rms = format!("{:.1}", rms), "Feeding mic chunk to pacat");
+    }
     let mut lock = MIC_STDIN.lock().await;
     if let Some(stdin) = lock.as_mut() {
         let _ = stdin.write_all(chunk);
@@ -406,6 +439,13 @@ pub async fn stop_phone_mic() -> Result<String, String> {
     {
         let mut stdin_lock = MIC_STDIN.lock().await;
         *stdin_lock = None;
+    }
+    {
+        let mut child_lock = PACAT_CHILD.lock().await;
+        if let Some(mut child) = child_lock.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
 
