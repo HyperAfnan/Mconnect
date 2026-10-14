@@ -42,6 +42,11 @@ static JITTER_BUFFER: LazyLock<Arc<JitterBuffer>> = LazyLock::new(|| {
 static FEEDER_ABORT: LazyLock<Arc<Mutex<Option<tokio::task::AbortHandle>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+static OPUS_DECODER: LazyLock<Arc<Mutex<Option<opus::Decoder>>>> = LazyLock::new(|| {
+    let dec = opus::Decoder::new(48000, opus::Channels::Mono).ok();
+    Arc::new(Mutex::new(dec))
+});
+
 static MIC_CHUNK_COUNTER: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
@@ -431,8 +436,12 @@ pub async fn start_phone_mic() -> Result<String, String> {
         IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
         MIC_CHUNK_COUNTER.store(0, Ordering::SeqCst);
 
-        // Reset jitter buffer to initial pre-buffering state
+        // Reset jitter buffer and reinitialize Opus decoder
         JITTER_BUFFER.reset();
+        {
+            let mut dec_lock = OPUS_DECODER.lock().await;
+            *dec_lock = opus::Decoder::new(48000, opus::Channels::Mono).ok();
+        }
 
         // Spawn high-cadence feeder task running at exact 20ms interval
         let feeder_jb = Arc::clone(&JITTER_BUFFER);
@@ -465,31 +474,66 @@ pub async fn start_phone_mic() -> Result<String, String> {
             .arg("Phone is now streaming microphone input to desktop")
             .spawn();
 
-        info!("Phone microphone active and feeding into desx_mic via desx_mic_sink (jitter buffer active)");
+        info!("Phone microphone active and feeding into desx_mic via desx_mic_sink (jitter buffer + opus decoder active)");
         Ok("Phone microphone activated".to_string())
     } else {
         Err("Failed to open pacat stdin".to_string())
     }
 }
 
-/// Writes incoming binary PCM audio chunk to adaptive jitter buffer
+/// Writes incoming binary audio chunk (either Opus-compressed or raw PCM) to adaptive jitter buffer
 pub async fn write_phone_mic_chunk(chunk: &[u8]) {
-    if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+    if !IS_MIC_ACTIVE.load(Ordering::SeqCst) || chunk.is_empty() {
         return;
     }
+
+    if chunk[0] == 0x01 && chunk.len() > 1 {
+        // Opus compressed frame (Phase 3)
+        let opus_data = &chunk[1..];
+        let mut pcm_out = vec![0i16; 960];
+        let mut dec_lock = OPUS_DECODER.lock().await;
+        if let Some(decoder) = dec_lock.as_mut() {
+            if let Ok(samples) = decoder.decode(opus_data, &mut pcm_out, false) {
+                let mut byte_buf = Vec::with_capacity(samples * 2);
+                for s in &pcm_out[..samples] {
+                    byte_buf.extend_from_slice(&s.to_le_bytes());
+                }
+                let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
+                if count % 50 == 0 {
+                    let mut sum_squares = 0.0f64;
+                    for &sample in &pcm_out[..samples] {
+                        let val = sample as f64;
+                        sum_squares += val * val;
+                    }
+                    let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
+                    info!(chunk_num = count, opus_bytes = opus_data.len(), pcm_samples = samples, queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Decoded Opus phone mic frame");
+                }
+                JITTER_BUFFER.push(&byte_buf);
+                return;
+            }
+        }
+    }
+
+    // Fallback: Raw PCM (either with 0x00 flag or legacy 1920-byte payload)
+    let pcm_data = if chunk[0] == 0x00 && chunk.len() > 1 {
+        &chunk[1..]
+    } else {
+        chunk
+    };
+
     let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
     if count % 50 == 0 {
         let mut sum_squares = 0.0f64;
         let mut samples = 0usize;
-        for c in chunk.chunks_exact(2) {
+        for c in pcm_data.chunks_exact(2) {
             let sample = i16::from_le_bytes([c[0], c[1]]) as f64;
             sum_squares += sample * sample;
             samples += 1;
         }
         let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
-        info!(chunk_num = count, bytes = chunk.len(), queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Buffered phone mic chunk in jitter buffer");
+        info!(chunk_num = count, bytes = pcm_data.len(), queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Buffered raw PCM phone mic chunk");
     }
-    JITTER_BUFFER.push(chunk);
+    JITTER_BUFFER.push(pcm_data);
 }
 
 /// Stops phone microphone and cleans up PipeWire modules
@@ -501,6 +545,11 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         if let Some(handle) = abort_lock.take() {
             handle.abort();
         }
+    }
+
+    {
+        let mut dec_lock = OPUS_DECODER.lock().await;
+        *dec_lock = None;
     }
 
     JITTER_BUFFER.reset();
@@ -584,5 +633,36 @@ mod tests {
         let stop_res = stop_phone_mic().await;
         assert!(stop_res.is_ok(), "stop_phone_mic failed: {:?}", stop_res);
         assert!(!IS_MIC_ACTIVE.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn test_opus_frame_decoding_to_jitter_buffer() {
+        use opus::{Application, Channels, Encoder};
+        let mut encoder = Encoder::new(48000, Channels::Mono, Application::Voip).unwrap();
+        let pcm_input = vec![500i16; 960];
+        let mut opus_buf = vec![0u8; 1000];
+        let encoded_len = encoder.encode(&pcm_input, &mut opus_buf).unwrap();
+
+        let mut packet = vec![0x01]; // Opus prefix
+        packet.extend_from_slice(&opus_buf[..encoded_len]);
+
+        IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
+        {
+            let mut dec_lock = OPUS_DECODER.lock().await;
+            *dec_lock = opus::Decoder::new(48000, Channels::Mono).ok();
+        }
+        JITTER_BUFFER.reset();
+
+        // Push 3 frames so pre-buffer threshold is reached
+        for _ in 0..3 {
+            write_phone_mic_chunk(&packet).await;
+        }
+
+        assert_eq!(JITTER_BUFFER.len(), 3);
+        let frame = JITTER_BUFFER.pop_frame();
+        assert_eq!(frame.len(), 1920);
+
+        IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
+        JITTER_BUFFER.reset();
     }
 }

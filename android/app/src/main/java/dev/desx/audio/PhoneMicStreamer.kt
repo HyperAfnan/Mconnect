@@ -23,6 +23,7 @@ class PhoneMicStreamer(
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private var audioRecord: AudioRecord? = null
     private var gainControl: AutomaticGainControl? = null
+    private var opusEncoder: OpusEncoderWrapper? = null
     private var streamingJob: Job? = null
     private val isStreaming = AtomicBoolean(false)
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -85,6 +86,9 @@ class PhoneMicStreamer(
                 }
             }
 
+            // Initialize hardware Opus encoder wrapper (48kHz mono @ 48 kbps)
+            opusEncoder = OpusEncoderWrapper(SAMPLE_RATE, 1, 48000)
+
             activeRecord.startRecording()
             isStreaming.set(true)
 
@@ -105,23 +109,46 @@ class PhoneMicStreamer(
                     }
                     if (offset == shortBuffer.size) {
                         chunkCounter++
-                        byteBuffer.clear()
                         var sumSquares = 0.0
                         for (i in 0 until shortBuffer.size) {
                             val sample = shortBuffer[i]
-                            byteBuffer.putShort(sample)
                             sumSquares += sample.toLong() * sample.toLong()
                         }
                         if (chunkCounter % 50 == 0) {
                             val rms = Math.sqrt(sumSquares / shortBuffer.size)
-                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}")
+                            val codecState = if (opusEncoder?.isAvailable() == true) "Opus (compressed)" else "PCM (fallback)"
+                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)}, codec=$codecState")
                         }
-                        onAudioChunk(byteBuffer.array().copyOf())
+
+                        val encoder = opusEncoder
+                        val opusBytes = if (encoder != null && encoder.isAvailable()) {
+                            encoder.encode(shortBuffer)
+                        } else {
+                            null
+                        }
+
+                        if (opusBytes != null && opusBytes.isNotEmpty()) {
+                            // Wire prefix 0x01: Opus compressed frame (~80-120 bytes)
+                            val packet = ByteArray(1 + opusBytes.size)
+                            packet[0] = 0x01
+                            System.arraycopy(opusBytes, 0, packet, 1, opusBytes.size)
+                            onAudioChunk(packet)
+                        } else {
+                            // Fallback wire prefix 0x00: Raw 16-bit PCM (1920 bytes)
+                            byteBuffer.clear()
+                            for (i in 0 until shortBuffer.size) {
+                                byteBuffer.putShort(shortBuffer[i])
+                            }
+                            val packet = ByteArray(1 + CHUNK_SIZE_BYTES)
+                            packet[0] = 0x00
+                            System.arraycopy(byteBuffer.array(), 0, packet, 1, CHUNK_SIZE_BYTES)
+                            onAudioChunk(packet)
+                        }
                     }
                 }
             }
 
-            Log.i(TAG, "Started clean microphone streaming (48kHz mono 16-bit, hardware filtered)")
+            Log.i(TAG, "Started clean microphone streaming (48kHz mono, Opus/PCM adaptive)")
             return true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start audio recording", e)
@@ -135,6 +162,13 @@ class PhoneMicStreamer(
 
         streamingJob?.cancel()
         streamingJob = null
+
+        try {
+            opusEncoder?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing Opus encoder", e)
+        }
+        opusEncoder = null
 
         try {
             gainControl?.release()

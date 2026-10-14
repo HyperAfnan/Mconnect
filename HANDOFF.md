@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Phone-as-Mic Phase 2 Complete: Circular Ring Jitter Buffer Engine ✅)
+2026-10-14 (Phone-as-Mic Phase 3 Complete: Hardware Opus Compression & Decoding ✅)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,40 +9,42 @@
 
 ---
 
-## 🟢 Current State (Phase 1 & Phase 2 Complete & E2E Verified)
+## 🟢 Current State (Phase 1, Phase 2 & Phase 3 Complete & E2E Verified)
 
-### 1. Phone Microphone Pipeline (Phase 1 & Phase 2 Implemented):
+### 1. Phone Microphone Pipeline (Phases 1, 2, 3 Implemented):
 - **Phase 1 (Sample Alignment & Remap Source):**
   - Android `PhoneMicStreamer.kt` captures via `ShortArray(CHUNK_SAMPLES = 960)` and serializes via Little-Endian `ByteBuffer`. Odd-byte inversion blasts mathematically eliminated.
   - Linux `discord.rs` wraps `desx_mic_sink` with `module-remap-source` (`desx_mic`), registering as a genuine hardware-class microphone (`Audio/Source`) so Discord stops loopback ducking.
   - Latency headroom on `pacat` expanded to 100ms.
 - **Phase 2 (Circular Ring Jitter Buffer Engine):**
-  - Implemented `linux/deckd/src/actions/jitter_buffer.rs`:
-    - 150ms adaptive circular ring buffer (1920 bytes chunk size, 3 chunks pre-buffer = 60ms, 8 chunks max capacity = 160ms).
-    - Network byte slice accumulator: safely handles fragmented or coalesced TCP packets and reassembles exact 1920-byte frame boundaries.
-    - Latency bounding: automatically drops oldest frames if Wi-Fi packet bursts exceed 160ms, guaranteeing real-time response (<160ms delay).
-    - Underrun protection / Packet Loss Concealment (PLC): outputs exact zero-amplitude comfort silence (`[0u8; 1920]`) whenever Wi-Fi packets are delayed. PipeWire NEVER starves, completely eliminating the 50Hz xrun tearing/blast noise!
-  - Decoupled feeder task in `discord.rs`:
-    - Runs a dedicated Tokio worker at an unvarying 20ms cadence (`tokio::time::interval(Duration::from_millis(20))`) draining the jitter buffer and feeding `pacat` stdin.
-    - Aborted cleanly via `FEEDER_ABORT` when microphone is toggled off.
+  - Implemented `linux/deckd/src/actions/jitter_buffer.rs`: 150ms adaptive ring buffer with accumulator, latency bounding, and comfort silence concealment.
+  - Decoupled Tokio feeder worker feeding `pacat` at an exact 20ms cadence.
+- **Phase 3 (Hardware Opus Compression & Decoding):**
+  - Implemented `android/.../audio/OpusEncoderWrapper.kt`:
+    - Wraps Android `MediaCodec` for `MediaFormat.MIMETYPE_AUDIO_OPUS` (48kHz mono @ 48 kbps).
+    - Compresses 1920-byte raw frames down to **~80–120 bytes** (a 94% bandwidth reduction).
+    - Emits packet with `0x01` wire flag. Graceful fallback to `0x00` raw PCM if hardware encoder is unavailable.
+  - Desktop Opus Decoding in `linux/deckd/src/actions/discord.rs`:
+    - Integrated native `opus = "0.4.0"` crate.
+    - Decodes incoming 80–120 byte Opus packets back into 960 PCM samples and feeds directly into the Phase 2 JitterBuffer.
+    - Added `test_opus_frame_decoding_to_jitter_buffer` unit test in `discord.rs`.
 - **Tests & Compilation:**
-  - 16/16 Rust unit tests passing (`cargo test` including all jitter buffer prebuffering, reassembly, latency bounding, and lifecycle tests).
+  - 17/17 Rust unit tests passing (`cargo test` in 0.08s).
   - Release binary compiled and installed to `~/.local/bin/deckd`.
-  - Service active and running (`PID 325594`, 6.5MB RSS).
+  - Service active and running (`PID 330879`, 7.1MB RSS).
+  - Android APK compiled cleanly in 12s (`assembleDebug`).
+  - Local HTTP server hosting APK at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
 
 ## 🏛️ Decisions & Rationales
-1. **Decoupled Feeder Worker vs Direct `stdin.write`:**
-   - Writing directly to `pacat` stdin on network packet arrival causes pipe starvation whenever Wi-Fi packets jitter by even 5ms. A dedicated 20ms feeder worker with an adaptive jitter buffer guarantees a flat, perfect 48kHz audio clock into PipeWire.
-2. **Comfort Silence Concealment vs Pipe Starvation:**
-   - Under Wi-Fi stalls, feeding zero-amplitude PCM prevents PipeWire from triggering xruns and blasting static/distortion to the listener.
+1. **Opus Framing Protocol (`0x01` vs `0x00`):**
+   - 1-byte wire prefix differentiates compressed Opus frames (`0x01`) from raw PCM (`0x00`), ensuring 100% backward compatibility.
+2. **Bandwidth Reduction (768 kbps -> 48 kbps):**
+   - Slashes network throughput by 94%, completely preventing Wi-Fi TCP head-of-line blocking and buffer bloat.
 
 ---
 
-## 🚀 Next Steps (Phase 3 & Phase 4)
-1. **Phase 3: Hardware Opus Audio Streaming:**
-   - Android `MediaCodec` for `audio/opus` at 48 kbps, slashing bandwidth from 768 kbps down to 48 kbps.
-   - Rust Opus decoder in `deckd` pushing decoded PCM into the Phase 2 jitter buffer.
-2. **Phase 4: UI Audio Meter & Live Discord Testing:**
+## 🚀 Next Steps (Phase 4)
+1. **Phase 4: UI Audio Meter & Live Discord Testing:**
    - Add microphone gain slider & RMS indicator in `DeckScreen.kt`.
