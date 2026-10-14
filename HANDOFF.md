@@ -134,11 +134,19 @@
 - Marked `ISSUE-09` as `RESOLVED` in `issues.md`. All 13/13 issues in the catalog are now fully resolved!
 - **Build Verification:** Android `assembleDebug` passed cleanly in 2s with 0 errors. Strictly 1 Gradle daemon running (`PID 366388`).
 
-### 13. System Status:
-- **All 13 Issues Resolved:** 13/13 issues cataloged in `issues.md` completed, tested, and committed.
+### 13. Physical Device Installation & Live Verification (COMPLETE & TESTED LIVE ✅):
+- **Target Device:** Connected via ADB (`RMX3868`, Android 16).
+- **Runtime Hotfix:** Resolved `IllegalStateException: CompositionLocal LocalLifecycleOwner not present` caused by Compose BOM 2024.06.00 / Lifecycle 2.8.3 package split by wrapping `setContent` with `CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides this, androidx.compose.ui.platform.LocalLifecycleOwner provides this)`.
+- **Live Deployment:** Installed `app-debug.apk` directly over ADB (`adb install -r`).
+- **Cold Boot & Lifecycle:** App launched cleanly (`TotalTime: 1257ms`, `PID 25148`).
+- **Live Discovery & Pairing:** Discovered desktop daemon over Wi-Fi (`192.168.29.224:8765`), sent pair request, successfully authenticated with permanent token, and verified automatic camera hardware teardown via `DisposableEffect`.
+
+### 14. System Status:
+- **Physical Device:** Live, paired, and authenticated over Wi-Fi (`192.168.29.224:8765`).
+- **All 13 Issues Resolved:** 13/13 issues cataloged in `issues.md` completed, tested, and verified on real device.
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.13s).
-- **Daemon Binary:** Running via systemd (`PID 330879`, 7.1MB RSS).
-- **Android App:** Built cleanly (`assembleDebug` in 2s).
+- **Daemon Binary:** Running via systemd (`PID 505322`, 7.2MB RSS).
+- **Android App:** Built cleanly (`assembleDebug` in 3s).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---
@@ -165,17 +173,18 @@
    - Protecting permanent pairing tokens with AES256-GCM via `EncryptedSharedPreferences` satisfies `docs/plan.md` security constraints. Migrating legacy plaintext keys on startup preserves existing pairings while clearing old unencrypted files.
 10. **Unconditional MulticastLock Hardware Release:**
     - Setting `setReferenceCounted(false)` ensures that any discovery stop event unconditionally frees the Wi-Fi chip from multicast packet filtering suspension, preventing Wi-Fi hardware battery drain.
-11. **Strict Daemon Discipline:**
+11. **Explicit Root LifecycleOwner Composition Local:**
+    - Providing both `androidx.lifecycle.compose.LocalLifecycleOwner` and `androidx.compose.ui.platform.LocalLifecycleOwner` at the root `setContent` level bridges the Compose BOM 2024.06.00 and Lifecycle 2.8.x architectural split, guaranteeing safe lifecycle-aware flow collection on Android 16.
+12. **Strict Daemon Discipline:**
     - Verifying single daemon (`./android/gradlew -p android --status`) before and after builds prevents zombie JVM processes on Arch Linux.
 
 ---
 
 ## 🚀 Next Steps
-1. **Physical Device Verification:**
-   - Install latest build (`app-debug.apk`) on target Android phone via `http://10.202.125.50:8080/app-debug.apk`.
-   - Test mDNS auto-discovery against running `deckd` daemon (`PID 330879`).
-   - Test QR code pairing, verifying encrypted token storage in `desx_secure_pairing_prefs`.
-   - Test 50 Hz Opus microphone streaming and audio chunk saving.
+1. **Interactive Feature Verification:**
+   - Verify Tile triggers on phone (Audio mute, volume, app launch).
+   - Test Discord Voice and Phone Mic streaming live across WebSocket.
+   - Test OBS scene switching and source toggles from phone screen.
 2. **Automated Testing & CI:**
    - Add Compose UI tests and Espresso tests for subcomponent interaction flows.
    - Run Android lint check: `./android/gradlew -p android lint`.

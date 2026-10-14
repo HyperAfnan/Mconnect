@@ -50,11 +50,15 @@ class MainActivity : ComponentActivity() {
         layoutManager = DeckLayoutManager(this)
 
         setContent {
-            DesxTheme {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = DeckDarkBg
-                ) {
+            CompositionLocalProvider(
+                androidx.lifecycle.compose.LocalLifecycleOwner provides this,
+                androidx.compose.ui.platform.LocalLifecycleOwner provides this
+            ) {
+                DesxTheme {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = DeckDarkBg
+                    ) {
                     var currentScreen by remember { mutableStateOf(ScreenState.DISCOVERY) }
                     val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
                     val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsStateWithLifecycle()
@@ -267,6 +271,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
     }
 
     override fun onStart() {
