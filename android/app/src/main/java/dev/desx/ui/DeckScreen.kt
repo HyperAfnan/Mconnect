@@ -301,15 +301,26 @@ fun DeckScreen(
                                 border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.3f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = lastSavedRecording,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        color = DeckSuccess,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 11.sp
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.AudioFile,
+                                        contentDescription = null,
+                                        tint = DeckSuccess,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = lastSavedRecording,
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            color = DeckSuccess,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 11.sp
+                                        )
+                                    )
+                                }
                             }
                         }
                     }

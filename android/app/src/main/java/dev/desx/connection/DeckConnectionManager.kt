@@ -2,6 +2,7 @@ package dev.desx.connection
 
 import android.os.Build
 import android.util.Log
+import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
 import dev.desx.model.*
 import dev.desx.pairing.PairedDeck
@@ -233,6 +234,10 @@ class DeckConnectionManager(
                         _obsState.value = obs
                     } else if (event?.eventType == "discord_vc_state" && event.data != null) {
                         val discord = json.decodeFromJsonElement<DiscordVcStateData>(event.data)
+                        if (_discordState.value?.isRecording != true && discord.isRecording) {
+                            _syncedChunksCount.value = 0
+                            _lastSavedRecording.value = null
+                        }
                         _discordState.value = discord
                     } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
                         val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
@@ -247,9 +252,8 @@ class DeckConnectionManager(
 
     private fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
         try {
-            val baseDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC)
-                ?: java.io.File(context.filesDir, "recordings")
-            val sessionDir = java.io.File(baseDir, "desx_recordings/${chunk.sessionId}")
+            val cacheBase = java.io.File(context.cacheDir, "recording_chunks")
+            val sessionDir = java.io.File(cacheBase, chunk.sessionId)
             sessionDir.mkdirs()
 
             val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
@@ -267,7 +271,17 @@ class DeckConnectionManager(
             sendCommand("discord_chunk_ack", ackParams)
 
             if (chunk.isLast) {
-                _lastSavedRecording.value = "Call saved to phone: ${sessionDir.name} (${chunk.chunkIndex + 1} chunks)"
+                scope.launch {
+                    val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
+                    val (success, path) = OggOpusStitcher.stitchToRecordings(context, chunk.sessionId, chunkFiles)
+                    if (success) {
+                        _lastSavedRecording.value = "Call saved to $path (${chunk.chunkIndex + 1} chunks)"
+                        Log.i(TAG, "Call recording stitched and saved to $path")
+                    } else {
+                        _lastSavedRecording.value = "Failed to stitch recording: $path"
+                        Log.e(TAG, "Stitching error: $path")
+                    }
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save recording chunk", e)
