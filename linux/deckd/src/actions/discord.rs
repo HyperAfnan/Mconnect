@@ -174,7 +174,116 @@ fn ensure_audio_devices() {
     }
 }
 
-/// Starts dual-stream recording of Discord VC (segmented 10s chunks synced to phone)
+fn spawn_vc_ffmpeg(
+    session_id: &str,
+    start_segment: usize,
+    is_phone_mic_active: bool,
+) -> Result<std::process::Child, String> {
+    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let _ = std::fs::create_dir_all(&session_dir);
+    let pattern = session_dir.join("chunk_%04d.opus");
+    let pattern_str = pattern.to_string_lossy().to_string();
+
+    if is_phone_mic_active {
+        info!(session = %session_id, start_segment = start_segment, "Spawning ffmpeg dual-stream recording (desktop sink monitor + phone mic desx_mic)");
+        let spawn_res = Command::new("ffmpeg")
+            .arg("-y")
+            .arg("-f").arg("pulse")
+            .arg("-i").arg("@DEFAULT_SINK@.monitor")
+            .arg("-f").arg("pulse")
+            .arg("-i").arg("desx_mic")
+            .arg("-filter_complex").arg("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0")
+            .arg("-c:a").arg("libopus")
+            .arg("-b:a").arg("64k")
+            .arg("-f").arg("segment")
+            .arg("-segment_time").arg("10")
+            .arg("-segment_start_number").arg(start_segment.to_string())
+            .arg("-reset_timestamps").arg("1")
+            .arg(&pattern_str)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+
+        match spawn_res {
+            Ok(child) => return Ok(child),
+            Err(e) => {
+                warn!("Failed to spawn ffmpeg with phone mic desx_mic: {}, falling back to sink monitor only", e);
+            }
+        }
+    }
+
+    info!(session = %session_id, start_segment = start_segment, "Spawning ffmpeg single-stream recording (desktop sink monitor only; mic excluded)");
+    Command::new("ffmpeg")
+        .arg("-y")
+        .arg("-f").arg("pulse")
+        .arg("-i").arg("@DEFAULT_SINK@.monitor")
+        .arg("-c:a").arg("libopus")
+        .arg("-b:a").arg("64k")
+        .arg("-f").arg("segment")
+        .arg("-segment_time").arg("10")
+        .arg("-segment_start_number").arg(start_segment.to_string())
+        .arg("-reset_timestamps").arg("1")
+        .arg(&pattern_str)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))
+}
+
+async fn switch_recording_stream(is_phone_mic_active: bool) {
+    if !IS_RECORDING.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let session_id = {
+        let sess_lock = ACTIVE_SESSION_ID.lock().await;
+        match sess_lock.as_ref() {
+            Some(id) => id.clone(),
+            None => return,
+        }
+    };
+
+    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let next_chunk = if let Ok(entries) = std::fs::read_dir(&session_dir) {
+        entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|s| s.strip_prefix("chunk_"))
+                    .and_then(|s| s.strip_suffix(".opus"))
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .max()
+            .map(|max_idx| max_idx + 1)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let mut lock = RECORD_CHILD.lock().await;
+    if let Some(mut old_child) = lock.take() {
+        if let Some(mut stdin) = old_child.stdin.take() {
+            let _ = stdin.write_all(b"q");
+            let _ = stdin.flush();
+        }
+        let _ = old_child.wait();
+    }
+
+    match spawn_vc_ffmpeg(&session_id, next_chunk, is_phone_mic_active) {
+        Ok(new_child) => {
+            *lock = Some(new_child);
+            info!(session = %session_id, next_chunk = next_chunk, is_phone_mic = is_phone_mic_active, "Switched VC recording stream configuration dynamically");
+        }
+        Err(e) => {
+            warn!(session = %session_id, error = %e, "Failed to switch VC recording stream dynamically");
+        }
+    }
+}
+
+/// Starts recording of Discord VC (segmented 10s chunks synced to phone)
 pub async fn start_vc_record() -> Result<String, String> {
     let mut lock = RECORD_CHILD.lock().await;
     if lock.is_some() {
@@ -195,60 +304,26 @@ pub async fn start_vc_record() -> Result<String, String> {
         *sess_lock = Some(session_id.clone());
     }
 
-    let pattern = session_dir.join("chunk_%04d.opus");
-    let pattern_str = pattern.to_string_lossy().to_string();
-
     info!(session = %session_id, "Starting Discord VC 10-second segmented recording synced to phone");
 
     ensure_audio_devices();
 
-    let spawn_res = Command::new("ffmpeg")
-        .arg("-y")
-        .arg("-f").arg("pulse")
-        .arg("-i").arg("@DEFAULT_SINK@.monitor")
-        .arg("-f").arg("pulse")
-        .arg("-i").arg("@DEFAULT_SOURCE@")
-        .arg("-filter_complex").arg("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0")
-        .arg("-c:a").arg("libopus")
-        .arg("-b:a").arg("64k")
-        .arg("-f").arg("segment")
-        .arg("-segment_time").arg("10")
-        .arg("-reset_timestamps").arg("1")
-        .arg(&pattern_str)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    let child = match spawn_res {
-        Ok(c) => c,
-        Err(e) => {
-            warn!("Failed to spawn ffmpeg with amix (@DEFAULT_SINK@.monitor + @DEFAULT_SOURCE@): {}, falling back to sink monitor only", e);
-            Command::new("ffmpeg")
-                .arg("-y")
-                .arg("-f").arg("pulse")
-                .arg("-i").arg("@DEFAULT_SINK@.monitor")
-                .arg("-c:a").arg("libopus")
-                .arg("-b:a").arg("64k")
-                .arg("-f").arg("segment")
-                .arg("-segment_time").arg("10")
-                .arg("-reset_timestamps").arg("1")
-                .arg(&pattern_str)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Failed to spawn ffmpeg fallback: {}", e))?
-        }
-    };
+    let is_phone_mic = IS_MIC_ACTIVE.load(Ordering::SeqCst);
+    let child = spawn_vc_ffmpeg(&session_id, 0, is_phone_mic)?;
 
     *lock = Some(child);
     IS_RECORDING.store(true, Ordering::SeqCst);
 
+    let notif_msg = if is_phone_mic {
+        "Recording Discord VC + Phone Mic (streaming 10s chunks to phone)"
+    } else {
+        "Recording Discord VC only (streaming 10s chunks to phone)"
+    };
+
     let _ = Command::new("notify-send")
         .arg("-i").arg("media-record")
         .arg("desx Call Recording")
-        .arg("Recording Discord VC (streaming 10s chunks to phone)")
+        .arg(notif_msg)
         .spawn();
 
     // Spawn chunk dispatcher task watching for completed 10s chunks
@@ -518,6 +593,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
             .spawn();
 
         info!("Phone microphone active and feeding into desx_mic via desx_mic_sink (jitter buffer + opus decoder active)");
+        switch_recording_stream(true).await;
         Ok("Phone microphone activated".to_string())
     } else {
         Err("Failed to open pacat stdin".to_string())
@@ -581,6 +657,7 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
 
 /// Stops phone microphone and cleans up PipeWire modules
 pub async fn stop_phone_mic() -> Result<String, String> {
+    switch_recording_stream(false).await;
     IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
 
     {

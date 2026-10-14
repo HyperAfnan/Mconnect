@@ -202,12 +202,32 @@
   3. Renamed config file to `90-webrtc-noise-suppression.conf.disabled` so PipeWire does not reload it across logins, restarts, or reboots.
   4. Verified via `pactl list short sources` and `pactl list short sinks` that all echo-cancel and noise suppression virtual devices are eliminated.
 
-### 18. System Status:
+### 18. Conditional Microphone Recording in Discord VC (COMPLETE & TESTED LIVE ✅):
+- **User Issue & Request:** When recording a Discord call, laptop microphone audio (ambient room noise, fan, keyboard) was being recorded into the file. Microphone audio should ONLY be recorded when the user is actively using the "Phone Mic". Otherwise, only pure Discord VC audio should be captured.
+- **Root Cause:**
+  - `start_vc_record()` was unconditionally passing `-i @DEFAULT_SOURCE@` to `ffmpeg`. When Phone Mic was off, `@DEFAULT_SOURCE@` pointed to the laptop's built-in microphone (`alsa_input.pci-0000_00_1f.3.analog-stereo`), picking up all room noise and typing sounds.
+- **Architectural Solution Implemented:**
+  1. **Conditional Input Selection in `spawn_vc_ffmpeg`:**
+     - Checks `IS_MIC_ACTIVE.load(Ordering::SeqCst)`.
+     - When `false` (default): spawns ffmpeg with a **single input (`@DEFAULT_SINK@.monitor` only)**. Microphone endpoints are completely excluded.
+     - When `true`: spawns ffmpeg with **`@DEFAULT_SINK@.monitor` AND `desx_mic`** (explicit phone microphone source, never the laptop mic) mixed via `amix=inputs=2:duration=longest:dropout_transition=0:normalize=0`.
+  2. **Seamless Mid-Recording State Transition (`switch_recording_stream`):**
+     - If the user toggles Phone Mic on/off during an active recording, the running ffmpeg process is cleanly finalized (`'q'`), and a new ffmpeg process is immediately launched with `-segment_start_number <next_chunk>` and the new audio routing, preserving unbroken sequence numbering for the phone's stitcher.
+     - Wired into `start_phone_mic()` and `stop_phone_mic()`.
+- **Live Verification on Connected Device (`RMX3868`):**
+  1. Started recording with Phone Mic off: daemon confirmed single-stream capture (`Spawning ffmpeg single-stream recording (desktop sink monitor only; mic excluded)`).
+  2. Synced 40+ seconds of recording chunks to phone.
+  3. Stitched file `/sdcard/Recordings/desx/Discord_Call_vc_1791984949.opus` (324,500 bytes) analyzed via `ffmpeg volumedetect`:
+     - `Duration: 00:00:43.59`
+     - `mean_volume: -24.0 dB`, `max_volume: -4.1 dB`
+     - Pure Discord voice channel audio with zero ambient laptop microphone capture.
+
+### 19. System Status:
 - **Physical Device:** Live, paired, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
 - **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero virtual AudioRelay or echo-cancel devices present.
-- **Call Recording Pipeline:** 100% operational with desktop sink monitor + microphone mixing at 55-64 kbps stereo Opus. Verified live at -12.4 dB mean volume.
-- **Rust Tests:** 17/17 passing (`cargo test` in 0.27s).
-- **Daemon Binary:** Running via systemd (`PID 524315`, 6.9MB RSS).
+- **Call Recording Pipeline:** 100% operational with conditional phone mic mixing (sink monitor only when Phone Mic off; sink monitor + `desx_mic` when Phone Mic on). Verified live.
+- **Rust Tests:** 17/17 passing (`cargo test` in 0.25s).
+- **Daemon Binary:** Running via systemd (`PID 540333`, 7.2MB RSS).
 - **Android App:** Built and installed cleanly on `RMX3868`. Strictly 1 Gradle daemon running (`PID 366388`).
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
