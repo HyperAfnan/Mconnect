@@ -323,6 +323,15 @@ class DeckConnectionManager(
         sendCommand("obs_toggle_window", null, onResult)
     }
 
+    fun toggleObsSource(scene: String, itemId: Long, enabled: Boolean, onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val params = buildJsonObject {
+            put("scene", scene)
+            put("item_id", itemId)
+            put("enabled", enabled)
+        }
+        sendCommand("obs_toggle_source", params, onResult)
+    }
+
     fun sendAudioChunk(bytes: ByteArray) {
         val ws = activeWebSocket ?: return
         ws.send(bytes.toByteString(0, bytes.size))

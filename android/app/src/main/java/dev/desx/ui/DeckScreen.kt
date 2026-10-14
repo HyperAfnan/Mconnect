@@ -60,6 +60,7 @@ fun DeckScreen(
     onToggleObsRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleObsVirtualCam: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleObsWindow: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onToggleObsSource: (String, Long, Boolean, (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
     onToggleDiscordRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleDiscordMic: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onDisconnect: () -> Unit
@@ -440,6 +441,57 @@ fun DeckScreen(
                                             ),
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                         )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (obsState.sources.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Sources",
+                                style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary, fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                items(obsState.sources, key = { it.id }) { source ->
+                                    val currentSceneName = obsState.currentScene ?: ""
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (source.enabled) DeckSurfaceVariant else DeckDarkBg,
+                                        border = BorderStroke(1.dp, if (source.enabled) DeckAccent.copy(alpha = 0.5f) else DeckBorder),
+                                        modifier = Modifier.clickable {
+                                            onToggleObsSource(currentSceneName, source.id, !source.enabled) { success, msg ->
+                                                if (!success) {
+                                                    coroutineScope.launch {
+                                                        snackbarHostState.showSnackbar("Failed to toggle source: $msg")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (source.enabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                contentDescription = if (source.enabled) "Hide Source" else "Show Source",
+                                                tint = if (source.enabled) DeckAccent else DeckTextSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = source.name,
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    color = if (source.enabled) DeckTextPrimary else DeckTextSecondary,
+                                                    fontWeight = if (source.enabled) FontWeight.SemiBold else FontWeight.Normal
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                             }

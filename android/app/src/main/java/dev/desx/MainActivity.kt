@@ -170,6 +170,11 @@ class MainActivity : ComponentActivity() {
                                         callback(result.success, result.message)
                                     }
                                 },
+                                onToggleObsSource = { scene, itemId, enabled, callback ->
+                                    connectionManager.toggleObsSource(scene, itemId, enabled) { result ->
+                                        callback(result.success, result.message)
+                                    }
+                                },
                                 discordState = discordState,
                                 onToggleDiscordRecord = { callback ->
                                     connectionManager.toggleDiscordRecord { result ->

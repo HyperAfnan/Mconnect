@@ -8,10 +8,18 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ObsSourceItem {
+    pub id: i64,
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct ObsState {
     pub is_running: bool,
     pub current_scene: Option<String>,
     pub scenes: Vec<String>,
+    pub sources: Vec<ObsSourceItem>,
     pub is_recording: bool,
     pub is_virtual_cam: bool,
 }
@@ -146,6 +154,7 @@ pub async fn query_obs_state() -> ObsState {
                 is_running: true,
                 current_scene: None,
                 scenes: Vec::new(),
+                sources: Vec::new(),
                 is_recording: false,
                 is_virtual_cam: false,
             };
@@ -165,6 +174,24 @@ pub async fn query_obs_state() -> ObsState {
                 .iter()
                 .filter_map(|s| s["sceneName"].as_str().map(|n| n.to_string()))
                 .collect();
+        }
+    }
+
+    // 2. GetSceneItemList for current scene
+    if let Some(ref scene) = state.current_scene {
+        let req_data = serde_json::json!({ "sceneName": scene });
+        if let Ok(resp) = send_obs_request(&mut ws, "GetSceneItemList", "req-sources", Some(req_data)).await {
+            if let Some(items) = resp["sceneItems"].as_array() {
+                state.sources = items
+                    .iter()
+                    .filter_map(|item| {
+                        let id = item["sceneItemId"].as_i64()?;
+                        let name = item["sourceName"].as_str()?.to_string();
+                        let enabled = item["sceneItemEnabled"].as_bool().unwrap_or(true);
+                        Some(ObsSourceItem { id, name, enabled })
+                    })
+                    .collect();
+            }
         }
     }
 
