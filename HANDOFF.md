@@ -186,8 +186,17 @@
      - `max_volume: 0.0 dB`
      - `n_samples: 2,313,600` (Full, loud, crystal-clear audio captured without any distortion or dropouts).
 
-### 16. System Status:
+### 16. AudioRelay Device Elimination (COMPLETE ✅):
+- **User Request:** Remove all audiorelay devices from audio inputs and outputs.
+- **Actions Taken:**
+  1. Identified live PipeWire nodes `audiorelay-virtual-mic-sink` (id 33) and loopback module `audiorelay_Speaker` (id 40) loaded from `/etc/pipewire/pipewire.conf.d/10-audiorelay.conf`.
+  2. Dynamically destroyed nodes in live session via `pw-cli destroy 33` and `pw-cli destroy 40`.
+  3. Permanently masked system config by creating user override symlink `~/.config/pipewire/pipewire.conf.d/10-audiorelay.conf -> /dev/null`, preventing automatic recreation on future reboots or service restarts.
+  4. Verified via `pactl list short sinks` and `pactl list short sources` that zero AudioRelay devices exist on input or output endpoints.
+
+### 17. System Status:
 - **Physical Device:** Live, paired, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
+- **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero AudioRelay virtual devices present.
 - **Call Recording Pipeline:** 100% operational with desktop sink monitor + microphone mixing at 55-64 kbps stereo Opus. Verified live at -12.4 dB mean volume.
 - **Rust Tests:** 17/17 passing (`cargo test` in 0.27s).
 - **Daemon Binary:** Running via systemd (`PID 524315`, 6.9MB RSS).
