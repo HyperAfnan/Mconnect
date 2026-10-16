@@ -100,6 +100,17 @@ pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
                 })),
             };
             let _ = event_tx.send(discord_msg);
+
+            let audio_status = super::audio_router::get_cached_status().await;
+            let audio_msg = WireMessage {
+                msg_type: "event".to_string(),
+                id: None,
+                payload: Some(serde_json::json!({
+                    "event_type": "audio_routing_state",
+                    "data": audio_status
+                })),
+            };
+            let _ = event_tx.send(audio_msg);
         }
     }
 }

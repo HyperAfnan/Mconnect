@@ -292,10 +292,14 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, tray_handle) = match server {
+    let (server_task, metrics_task, audio_router_task, tray_handle) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
-            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx));
+            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx.clone()));
+            let ar_task = tokio::spawn(actions::audio_router::run_audio_router_worker(
+                event_tx,
+                actions::audio_router::DEFAULT_ROUTING_CHECK_INTERVAL_SECS,
+            ));
 
             // Start Wayland / X11 StatusNotifierItem Tray Applet
             let t_handle = tray::start_tray_service(
@@ -311,9 +315,9 @@ async fn main() -> ExitCode {
             }
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), t_handle)
+            (Some(s_task), Some(m_task), Some(ar_task), t_handle)
         }
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement
@@ -350,6 +354,9 @@ async fn main() -> ExitCode {
         task.abort();
     }
     if let Some(task) = metrics_task {
+        task.abort();
+    }
+    if let Some(task) = audio_router_task {
         task.abort();
     }
     if let Some(h) = tray_handle {

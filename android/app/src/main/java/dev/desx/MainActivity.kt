@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
                     val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsStateWithLifecycle()
                     val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
                     val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
+                    val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
@@ -265,6 +266,13 @@ class MainActivity : ComponentActivity() {
                                     } else {
                                         recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
+                                },
+                                audioRoutingState = audioRoutingState,
+                                onToggleAutoAudioRoute = {
+                                    connectionManager.toggleAutoAudioRouting()
+                                },
+                                onRouteAudioNow = {
+                                    connectionManager.routeToBluetoothNow()
                                 },
                                 onDisconnect = {
                                     connectionManager.disconnect()

@@ -146,3 +146,21 @@ data class DiscordRecordingChunkData(
     val dataB64: String = ""
 )
 
+const val DEFAULT_ROUTING_CHECK_INTERVAL_SECS: Long = 60L
+
+@Serializable
+data class AudioRoutingStateData(
+    @SerialName("enabled")
+    val enabled: Boolean = true,
+    @SerialName("is_connected")
+    val isConnected: Boolean = false,
+    @SerialName("device_name")
+    val deviceName: String? = null,
+    @SerialName("sink_name")
+    val sinkName: String? = null,
+    @SerialName("is_active_output")
+    val isActiveOutput: Boolean = false,
+    @SerialName("check_interval_secs")
+    val checkIntervalSecs: Long = DEFAULT_ROUTING_CHECK_INTERVAL_SECS
+)
+

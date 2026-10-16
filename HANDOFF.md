@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-14 (Comprehensive Codebase Audit & Dead Code Removal / Protocol Alignment Complete ✅)
+2026-10-16 (Bluetooth Auto Audio Routing Suite: All 4 Phases Complete & Verified Live ✅)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,9 +9,40 @@
 
 ---
 
-## 🟢 Current State (Studio Audio Enhancements Suite - All 4 Phases Complete & Verified ✅)
+## 🟢 Current State (Bluetooth Auto Audio Routing - All 4 Phases Active & Verified Live ✅)
 
-### 1. Studio Audio Enhancements Suite (Delivered):
+### 1. Bluetooth Auto Audio Routing Suite (Delivered & Verified):
+- **Phase 1 (Bluetooth Audio Sink Detection & Switching Engine - COMPLETE):**
+  - Implemented `linux/deckd/src/actions/audio_router.rs`.
+  - Added centralized configurable time interval constant: `pub const DEFAULT_ROUTING_CHECK_INTERVAL_SECS: u64 = 60;` per user instruction.
+  - Implemented pure parsing function `parse_sinks_from_pactl_output(&str)` to extract connected Bluetooth audio sinks (`bluez_output.*` / `device.bus = "bluetooth"`) along with device descriptions and MAC addresses.
+  - Implemented `get_bluetooth_sinks()`, `get_default_sink()`, and `switch_to_sink(sink_name)`.
+  - Added unit tests for Bluetooth device parsing and default interval verification (22/22 Rust tests passing).
+- **Phase 2 (60-Second Periodic Monitor, State Storage & Protocol Alignment - COMPLETE & TESTED LIVE ✅):**
+  - Implemented `AudioRouterState` with `AtomicBool` enabled flag (default true), `AtomicU64` check interval, and thread-safe stored sink/device names.
+  - Implemented `run_audio_router_worker` background task ticking every 60 seconds (governed by `DEFAULT_ROUTING_CHECK_INTERVAL_SECS`).
+  - Added allowlisted commands `audio_auto_route_toggle`, `audio_route_bluetooth_now`, and `audio_auto_route_get_state` to `actions/mod.rs`.
+  - Broadcast `audio_routing_state` event on worker ticks, state mutations, and in `metrics_broadcaster` to keep all active Android decks synced.
+  - Documented new commands and `audio_routing_state` event in `protocol/v1.md`.
+  - Built release binary and restarted systemd user service (`PID 62383`, 6.5M RSS).
+- **Phase 3 (Android State Management & WebSocket Integration - COMPLETE & COMPILED ✅):**
+  - Added `DEFAULT_ROUTING_CHECK_INTERVAL_SECS` constant and `AudioRoutingStateData` data class in `Protocol.kt`.
+  - Exposed reactive `audioRoutingState: StateFlow<AudioRoutingStateData>` in `DeckConnectionManager.kt`.
+  - Handled `"audio_routing_state"` wire events, deserializing directly into the state flow.
+  - Implemented client helper actions: `toggleAutoAudioRouting(enabled: Boolean?)`, `routeToBluetoothNow()`, and `refreshAudioRoutingState()`.
+  - Cleaned up state on `disconnect()`.
+  - Added USB ADB tunnel auto-fallback (`127.0.0.1:8765`) on reconnect when Wi-Fi IP changes.
+- **Phase 4 (Control Deck UI & Live Testing - COMPLETE & TESTED LIVE ✅):**
+  - Created isolated `BluetoothAudioCard.kt` in `dev.desx.ui`:
+    - Real-time status pill: "Active Output" (Green), "Connected" (Amber), or "Disconnected" (Gray).
+    - Device name and background interval readout: `"checks every 60s"`.
+    - Auto Audio Routing switch allowing user to toggle auto-routing ON/OFF at will.
+    - Quick "Route Now" action button when device is connected but not currently the default sink.
+  - Integrated into `DeckScreen.kt` and `MainActivity.kt`.
+  - Compiled and deployed `app-debug.apk` directly to physical device (`realme RMX3868`).
+  - Live Tested: manually switched default sink to laptop speakers (`alsa_output.pci-0000_00_1f.3.analog-stereo`); daemon detected drift and automatically re-routed audio output to Rockerz 370 (`bluez_output.6E_72_6B_11_72_3C.1`) at the 60s tick interval. Verified via PipeWire and daemon logs.
+
+### 2. Studio Audio Enhancements Suite (Delivered & Verified):
 - **Phase 1 (Far-Field Mic Selection & Radius Expansion - COMPLETE):**
   - Replaced telephony handset close-talking `AudioSource.MIC` default with wideband far-field `AudioSource.CAMCORDER` in `PhoneMicStreamer.kt`.
   - Added `MicSourceMode` enum (`CAMCORDER`, `VOICE_RECOGNITION`, `MIC`).

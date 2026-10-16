@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod audio;
+pub mod audio_router;
 pub mod discord;
 pub mod jitter_buffer;
 pub mod metrics;
@@ -55,6 +56,9 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "discord_mic_start" => discord::start_phone_mic().await,
         "discord_mic_stop" => discord::stop_phone_mic().await,
         "discord_chunk_ack" => discord::handle_chunk_ack(params).await,
+        "audio_auto_route_toggle" => audio_router::toggle_auto_route(params).await,
+        "audio_route_bluetooth_now" => audio_router::route_to_bluetooth_now().await,
+        "audio_auto_route_get_state" => audio_router::get_auto_route_state().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

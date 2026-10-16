@@ -77,6 +77,9 @@ class DeckConnectionManager(
     private val _discordState = MutableStateFlow<DiscordVcStateData?>(null)
     val discordState: StateFlow<DiscordVcStateData?> = _discordState.asStateFlow()
 
+    private val _audioRoutingState = MutableStateFlow(AudioRoutingStateData())
+    val audioRoutingState: StateFlow<AudioRoutingStateData> = _audioRoutingState.asStateFlow()
+
     val phoneMicStreamer = PhoneMicStreamer(context) { bytes, offset, length ->
         sendAudioChunk(bytes, offset, length)
     }
@@ -141,10 +144,16 @@ class DeckConnectionManager(
     private fun initiateConnection(deck: PairedDeck) {
         _status.value = if (reconnectAttempt == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING
 
-        val wsUrl = if (deck.lastKnownEndpoint.startsWith("ws://") || deck.lastKnownEndpoint.startsWith("wss://")) {
-            deck.lastKnownEndpoint
+        val effectiveEndpoint = if (reconnectAttempt > 0 && reconnectAttempt % 2 == 1 && !deck.lastKnownEndpoint.startsWith("127.0.0.1")) {
+            "127.0.0.1:8765"
         } else {
-            "ws://${deck.lastKnownEndpoint}"
+            deck.lastKnownEndpoint
+        }
+
+        val wsUrl = if (effectiveEndpoint.startsWith("ws://") || effectiveEndpoint.startsWith("wss://")) {
+            effectiveEndpoint
+        } else {
+            "ws://$effectiveEndpoint"
         }
 
         Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt, pairing: $isPairingSession)")
@@ -305,6 +314,9 @@ class DeckConnectionManager(
                             _lastSavedRecording.value = null
                         }
                         _discordState.value = discord
+                    } else if (event?.eventType == "audio_routing_state" && event.data != null) {
+                        val routing = json.decodeFromJsonElement<AudioRoutingStateData>(event.data)
+                        _audioRoutingState.value = routing
                     } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
                         val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
                         scope.launch(Dispatchers.IO) {
@@ -516,6 +528,19 @@ class DeckConnectionManager(
         }
     }
 
+    fun toggleAutoAudioRouting(enabled: Boolean? = null, onResult: ((CommandResultPayload) -> Unit)? = null) {
+        val params = enabled?.let { buildJsonObject { put("enabled", it) } }
+        sendCommand("audio_auto_route_toggle", params, onResult)
+    }
+
+    fun routeToBluetoothNow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("audio_route_bluetooth_now", null, onResult)
+    }
+
+    fun refreshAudioRoutingState(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("audio_auto_route_get_state", null, onResult)
+    }
+
     fun disconnect() {
         isUserInitiatedDisconnect = true
         failPendingCallbacks("User disconnected")
@@ -527,5 +552,6 @@ class DeckConnectionManager(
         _status.value = ConnectionStatus.DISCONNECTED
         _connectedHost.value = null
         _liveMetrics.value = null
+        _audioRoutingState.value = AudioRoutingStateData()
     }
 }

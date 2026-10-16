@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import dev.desx.audio.MicSourceMode
+import dev.desx.model.AudioRoutingStateData
 import dev.desx.model.DiscordVcStateData
 import dev.desx.model.ObsStateData
 
@@ -79,6 +80,9 @@ fun DeckScreen(
     onToggleObsSource: (String, Long, Boolean, (Boolean, String) -> Unit) -> Unit = { _, _, _, _ -> },
     onToggleDiscordRecord: ((Boolean, String) -> Unit) -> Unit = { _ -> },
     onToggleDiscordMic: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    audioRoutingState: AudioRoutingStateData = AudioRoutingStateData(),
+    onToggleAutoAudioRoute: () -> Unit = {},
+    onRouteAudioNow: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
@@ -104,6 +108,13 @@ fun DeckScreen(
                 .padding(padding)
                 .padding(16.dp)
         ) {
+            BluetoothAudioCard(
+                audioRoutingState = audioRoutingState,
+                onToggleAutoRoute = onToggleAutoAudioRoute,
+                onRouteNow = onRouteAudioNow,
+                modifier = Modifier.padding(bottom = 16.dp)
+            )
+
             if (discordState?.inVc == true) {
                 DiscordVcCard(
                     discordState = discordState,
