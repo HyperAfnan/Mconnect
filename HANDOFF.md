@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-16 (Bluetooth Auto Audio Routing Suite: All 4 Phases Complete & Verified Live ✅)
+2026-10-17 (Multi-Device Auto Audio Routing Suite: Bluetooth, USB & 3.5mm Wired Headphone Detection - 5s Sampling - All 4 Phases Complete & Verified Live ✅)
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -9,38 +9,40 @@
 
 ---
 
-## 🟢 Current State (Bluetooth Auto Audio Routing - All 4 Phases Active & Verified Live ✅)
+## 🟢 Current State (Multi-Device Auto Audio Routing - All 4 Phases Active & Verified Live ✅)
 
-### 1. Bluetooth Auto Audio Routing Suite (Delivered & Verified):
-- **Phase 1 (Bluetooth Audio Sink Detection & Switching Engine - COMPLETE):**
-  - Implemented `linux/deckd/src/actions/audio_router.rs`.
-  - Added centralized configurable time interval constant: `pub const DEFAULT_ROUTING_CHECK_INTERVAL_SECS: u64 = 60;` per user instruction.
-  - Implemented pure parsing function `parse_sinks_from_pactl_output(&str)` to extract connected Bluetooth audio sinks (`bluez_output.*` / `device.bus = "bluetooth"`) along with device descriptions and MAC addresses.
-  - Implemented `get_bluetooth_sinks()`, `get_default_sink()`, and `switch_to_sink(sink_name)`.
-  - Added unit tests for Bluetooth device parsing and default interval verification (22/22 Rust tests passing).
-- **Phase 2 (60-Second Periodic Monitor, State Storage & Protocol Alignment - COMPLETE & TESTED LIVE ✅):**
-  - Implemented `AudioRouterState` with `AtomicBool` enabled flag (default true), `AtomicU64` check interval, and thread-safe stored sink/device names.
-  - Implemented `run_audio_router_worker` background task ticking every 60 seconds (governed by `DEFAULT_ROUTING_CHECK_INTERVAL_SECS`).
-  - Added allowlisted commands `audio_auto_route_toggle`, `audio_route_bluetooth_now`, and `audio_auto_route_get_state` to `actions/mod.rs`.
-  - Broadcast `audio_routing_state` event on worker ticks, state mutations, and in `metrics_broadcaster` to keep all active Android decks synced.
-  - Documented new commands and `audio_routing_state` event in `protocol/v1.md`.
-  - Built release binary and restarted systemd user service (`PID 62383`, 6.5M RSS).
-- **Phase 3 (Android State Management & WebSocket Integration - COMPLETE & COMPILED ✅):**
-  - Added `DEFAULT_ROUTING_CHECK_INTERVAL_SECS` constant and `AudioRoutingStateData` data class in `Protocol.kt`.
-  - Exposed reactive `audioRoutingState: StateFlow<AudioRoutingStateData>` in `DeckConnectionManager.kt`.
-  - Handled `"audio_routing_state"` wire events, deserializing directly into the state flow.
-  - Implemented client helper actions: `toggleAutoAudioRouting(enabled: Boolean?)`, `routeToBluetoothNow()`, and `refreshAudioRoutingState()`.
-  - Cleaned up state on `disconnect()`.
-  - Added USB ADB tunnel auto-fallback (`127.0.0.1:8765`) on reconnect when Wi-Fi IP changes.
-- **Phase 4 (Control Deck UI & Live Testing - COMPLETE & TESTED LIVE ✅):**
-  - Created isolated `BluetoothAudioCard.kt` in `dev.desx.ui`:
-    - Real-time status pill: "Active Output" (Green), "Connected" (Amber), or "Disconnected" (Gray).
-    - Device name and background interval readout: `"checks every 60s"`.
-    - Auto Audio Routing switch allowing user to toggle auto-routing ON/OFF at will.
-    - Quick "Route Now" action button when device is connected but not currently the default sink.
-  - Integrated into `DeckScreen.kt` and `MainActivity.kt`.
-  - Compiled and deployed `app-debug.apk` directly to physical device (`realme RMX3868`).
-  - Live Tested: manually switched default sink to laptop speakers (`alsa_output.pci-0000_00_1f.3.analog-stereo`); daemon detected drift and automatically re-routed audio output to Rockerz 370 (`bluez_output.6E_72_6B_11_72_3C.1`) at the 60s tick interval. Verified via PipeWire and daemon logs.
+### 1. Multi-Device Auto Audio Routing Suite (Delivered & Verified Live):
+- **Phase 1 (Multi-Device Audio Sink & Jack Sense Detection Engine - COMPLETE):**
+  - Updated `linux/deckd/src/actions/audio_router.rs`.
+  - Added centralized variable `pub const DEFAULT_ROUTING_CHECK_INTERVAL_SECS: u64 = 5;` per user instruction (changed from 60s to 5s for rapid, near-instant auto-routing).
+  - Implemented `AudioDeviceType` enum (`Bluetooth`, `Wired`, `Usb`, `None`) and `DetectedTargetDevice` struct.
+  - Implemented `parse_target_devices_from_pactl_output` to parse:
+    1. Bluetooth sinks (`device.bus = "bluetooth"`, `bluez_output.*`).
+    2. USB audio devices (`device.bus = "usb"`).
+    3. 3.5mm wired headphones via hardware jack sense: checks `Ports:` for `analog-output-headphones` reporting `available` (and not `not available`).
+  - Added deterministic priority selector (`select_preferred_target`): Bluetooth (1st) > USB (2nd) > 3.5mm Wired Headphones (3rd).
+  - Implemented `switch_to_port(sink_name, port_name)` via `pactl set-sink-port` alongside `switch_to_sink(sink_name)`.
+  - Added comprehensive unit tests covering Bluetooth, USB, plugged-in 3.5mm headphones, unplugged headphones, and priority resolution (all 26/26 Rust tests passing).
+- **Phase 2 (5-Second Reactive Monitor, State Storage & Protocol Alignment - COMPLETE & TESTED LIVE ✅):**
+  - Updated `AudioRoutingStatus` model with `device_type: Option<String>` and 5s interval.
+  - Background monitor `run_audio_router_worker` ticks every 5 seconds, detecting connection/disconnection and routing drift.
+  - Updated `actions/mod.rs` to support `"audio_route_bluetooth_now" | "audio_route_device_now"`.
+  - Documented updated commands and `audio_routing_state` event in `protocol/v1.md`.
+  - Rebuilt release binary, deployed to `~/.local/bin/deckd`, restarted systemd service (`PID 259392`, 7.0M RSS).
+- **Phase 3 (Android State Management & Protocol Deserialization - COMPLETE & COMPILED ✅):**
+  - Updated `DEFAULT_ROUTING_CHECK_INTERVAL_SECS = 5L` and added `deviceType: String? = null` in `Protocol.kt`.
+  - Added `routeToAudioDeviceNow()` helper in `DeckConnectionManager.kt`.
+  - Verified Kotlin serialization compatibility and compilation (`assembleDebug --no-daemon` succeeded in 20s).
+- **Phase 4 (Unified Control Deck UI Card & Live Hardware Testing - COMPLETE & TESTED LIVE ✅):**
+  - Generalized `BluetoothAudioCard.kt` to dynamically adapt to the connected audio endpoint:
+    - Dynamic Header: "Wired Headphones" for 3.5mm jack, "Bluetooth Audio" for Bluetooth, "USB Audio" for USB DACs.
+    - Dynamic Device Label: e.g. "Built-in Audio Analog Stereo (3.5mm Jack)".
+    - Real-time Status Badge: "Active Output" (Green), "Connected" (Amber), or "Disconnected" (Gray).
+    - Dynamic Description: `"Output routed to Wired Headphones (checks every 5s)"`.
+    - Auto Audio Routing switch + "Route Now" button.
+  - Deployed `app-debug.apk` directly to physical device (`realme RMX3868`) over ADB.
+  - Captured live screenshot confirming dynamic UI rendering: `Wired Headphones` with green `Active Output` badge.
+  - Live Tested Auto-Routing & Drift Recovery: manually diverted default sink to `alsa_output.platform-snd_aloop.0.analog-stereo`; daemon detected drift on the 5-second tick, logged the auto-routing event, switched default sink back to `alsa_output.pci-0000_00_1f.3.analog-stereo`, and set active port to `analog-output-headphones`. Fully verified via PipeWire and daemon logs.
 
 ### 2. Studio Audio Enhancements Suite (Delivered & Verified):
 - **Phase 1 (Far-Field Mic Selection & Radius Expansion - COMPLETE):**
@@ -281,11 +283,12 @@
 
 ### 21. System Status:
 - **Physical Device:** Live, paired, screen keep-alive enabled, and permanently connected over Wi-Fi (`192.168.29.224:8765`), 0 dropped frames, 0 reconnects.
-- **Always-Running Daemon:** Active under systemd (`PID 546653`), linger enabled, `Restart=always`, `StartLimitIntervalSec=0`.
+- **Always-Running Daemon:** Active under systemd (`PID 259392`, 7.0M RSS), linger enabled, `Restart=always`, `StartLimitIntervalSec=0`.
 - **Audio Topology:** Clean native ALSA audio (`alsa_output.pci-0000_00_1f.3.analog-stereo` default sink, `alsa_input.pci-0000_00_1f.3.analog-stereo` default source). Zero virtual AudioRelay or echo-cancel devices present.
+- **Multi-Device Auto Audio Routing:** Active with 5-second polling interval; detects Bluetooth, USB DAC/headsets, and 3.5mm wired headphones via hardware jack sense. Live tested and verified on physical hardware.
 - **Call Recording Pipeline:** 100% operational with conditional phone mic mixing (sink monitor only when Phone Mic off; sink monitor + `desx_mic` when Phone Mic on). Verified live.
-- **Rust Tests:** 17/17 passing (`cargo test` in 0.26s).
-- **Android App:** Built and installed cleanly on `RMX3868`. Strictly 1 Gradle daemon running (`PID 366388`).
+- **Rust Tests:** 26/26 passing (`cargo test` in 0.09s).
+- **Android App:** Built and installed cleanly on `RMX3868`. Strictly 0 running Gradle daemons.
 - **HTTP APK Server:** Active at `http://10.202.125.50:8080/app-debug.apk`.
 
 ---

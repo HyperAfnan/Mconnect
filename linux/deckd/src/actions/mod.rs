@@ -57,7 +57,9 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "discord_mic_stop" => discord::stop_phone_mic().await,
         "discord_chunk_ack" => discord::handle_chunk_ack(params).await,
         "audio_auto_route_toggle" => audio_router::toggle_auto_route(params).await,
-        "audio_route_bluetooth_now" => audio_router::route_to_bluetooth_now().await,
+        "audio_route_bluetooth_now" | "audio_route_device_now" => {
+            audio_router::route_to_target_device_now().await
+        }
         "audio_auto_route_get_state" => audio_router::get_auto_route_state().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");

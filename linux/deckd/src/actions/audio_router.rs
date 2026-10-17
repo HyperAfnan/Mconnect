@@ -7,9 +7,29 @@ use tracing::{info, warn};
 
 use crate::protocol::WireMessage;
 
-/// Default background verification interval for auto audio routing.
-/// Centralized variable for easy configuration or future tuning.
-pub const DEFAULT_ROUTING_CHECK_INTERVAL_SECS: u64 = 60;
+/// Default background verification interval for auto audio routing (in seconds).
+/// Tuned to 5 seconds per user instruction for near-instant reactive routing.
+pub const DEFAULT_ROUTING_CHECK_INTERVAL_SECS: u64 = 5;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioDeviceType {
+    Bluetooth,
+    Wired,
+    Usb,
+    None,
+}
+
+impl AudioDeviceType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AudioDeviceType::Bluetooth => "bluetooth",
+            AudioDeviceType::Wired => "wired",
+            AudioDeviceType::Usb => "usb",
+            AudioDeviceType::None => "none",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BluetoothAudioSink {
@@ -18,12 +38,23 @@ pub struct BluetoothAudioSink {
     pub mac_address: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedTargetDevice {
+    pub name: String,
+    pub description: String,
+    pub device_type: AudioDeviceType,
+    pub port: Option<String>,
+    pub is_active: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AudioRoutingStatus {
     pub enabled: bool,
     pub is_connected: bool,
     pub device_name: Option<String>,
     pub sink_name: Option<String>,
+    #[serde(default)]
+    pub device_type: Option<String>,
     pub is_active_output: bool,
     pub check_interval_secs: u64,
 }
@@ -33,6 +64,7 @@ pub struct AudioRouterState {
     pub check_interval_secs: AtomicU64,
     pub stored_sink: Mutex<Option<String>>,
     pub stored_device: Mutex<Option<String>>,
+    pub stored_device_type: Mutex<Option<String>>,
     pub last_status: Mutex<Option<AudioRoutingStatus>>,
 }
 
@@ -43,6 +75,7 @@ impl AudioRouterState {
             check_interval_secs: AtomicU64::new(interval_secs),
             stored_sink: Mutex::new(None),
             stored_device: Mutex::new(None),
+            stored_device_type: Mutex::new(None),
             last_status: Mutex::new(None),
         }
     }
@@ -97,6 +130,7 @@ pub async fn get_cached_status() -> AudioRoutingStatus {
             is_connected: false,
             device_name: None,
             sink_name: None,
+            device_type: Some("none".to_string()),
             is_active_output: false,
             check_interval_secs: ROUTER_STATE.get_check_interval_secs(),
         }
@@ -121,47 +155,225 @@ async fn broadcast_routing_state(status: &AudioRoutingStatus) {
     }
 }
 
-/// Checks Bluetooth connectivity and automatically routes output if enabled.
-pub async fn check_and_route() -> AudioRoutingStatus {
-    let bt_sinks = get_bluetooth_sinks().await;
+/// Parses pactl output to find target output devices (Bluetooth, USB, and 3.5mm wired headphones).
+pub fn parse_target_devices_from_pactl_output(
+    output: &str,
+    default_sink: Option<&str>,
+) -> Vec<DetectedTargetDevice> {
+    let mut devices = Vec::new();
+
+    let mut current_name: Option<String> = None;
+    let mut current_description: Option<String> = None;
+    let mut is_bluetooth = false;
+    let mut is_usb = false;
+    let mut active_port: Option<String> = None;
+    let mut headphone_port: Option<String> = None;
+
+    let flush_current = |devices: &mut Vec<DetectedTargetDevice>,
+                         name: &mut Option<String>,
+                         desc: &mut Option<String>,
+                         is_bt: &mut bool,
+                         is_u: &mut bool,
+                         act_port: &mut Option<String>,
+                         hp_port: &mut Option<String>| {
+        if let Some(n) = name.take() {
+            let description = desc.take().unwrap_or_else(|| n.clone());
+            let is_default = default_sink == Some(n.as_str());
+
+            if *is_bt || n.starts_with("bluez_output.") {
+                devices.push(DetectedTargetDevice {
+                    name: n,
+                    description,
+                    device_type: AudioDeviceType::Bluetooth,
+                    port: None,
+                    is_active: is_default,
+                });
+            } else if *is_u || n.starts_with("alsa_output.usb-") {
+                devices.push(DetectedTargetDevice {
+                    name: n,
+                    description,
+                    device_type: AudioDeviceType::Usb,
+                    port: None,
+                    is_active: is_default,
+                });
+            } else if let Some(hp) = hp_port.take() {
+                let is_active = is_default && act_port.as_deref() == Some(hp.as_str());
+                let label = if description.is_empty() || description == "Built-in Audio" {
+                    "Wired Headphones (3.5mm Jack)".to_string()
+                } else {
+                    format!("{description} (3.5mm Jack)")
+                };
+                devices.push(DetectedTargetDevice {
+                    name: n,
+                    description: label,
+                    device_type: AudioDeviceType::Wired,
+                    port: Some(hp),
+                    is_active,
+                });
+            }
+        }
+
+        *desc = None;
+        *is_bt = false;
+        *is_u = false;
+        *act_port = None;
+        *hp_port = None;
+    };
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Sink #") {
+            flush_current(
+                &mut devices,
+                &mut current_name,
+                &mut current_description,
+                &mut is_bluetooth,
+                &mut is_usb,
+                &mut active_port,
+                &mut headphone_port,
+            );
+        } else if trimmed.starts_with("Name: ") {
+            current_name = Some(trimmed.trim_start_matches("Name: ").trim().to_string());
+        } else if trimmed.starts_with("Description: ") {
+            current_description =
+                Some(trimmed.trim_start_matches("Description: ").trim().to_string());
+        } else if trimmed.contains("device.bus = \"bluetooth\"")
+            || trimmed.contains("device.api = \"bluez5\"")
+            || trimmed.contains("api.bluez5.connection = \"connected\"")
+        {
+            is_bluetooth = true;
+        } else if trimmed.contains("device.bus = \"usb\"") {
+            is_usb = true;
+        } else if trimmed.starts_with("Active Port: ") {
+            active_port = Some(
+                trimmed
+                    .trim_start_matches("Active Port: ")
+                    .trim()
+                    .to_string(),
+            );
+        } else if trimmed.contains("headphone") || trimmed.contains("Headphone") {
+            // Check for jack sense: available vs not available
+            if trimmed.contains("available") && !trimmed.contains("not available") {
+                let port_name = trimmed.split(':').next().unwrap_or("").trim();
+                if !port_name.is_empty() {
+                    headphone_port = Some(port_name.to_string());
+                }
+            }
+        }
+    }
+
+    flush_current(
+        &mut devices,
+        &mut current_name,
+        &mut current_description,
+        &mut is_bluetooth,
+        &mut is_usb,
+        &mut active_port,
+        &mut headphone_port,
+    );
+
+    devices
+}
+
+/// Selects the preferred target audio device according to hierarchy:
+/// 1. Bluetooth devices (Primary wireless accessory)
+/// 2. USB audio devices (Dedicated external headset / DAC)
+/// 3. 3.5mm Wired Headphones (Analog jack sense available)
+pub fn select_preferred_target(devices: &[DetectedTargetDevice]) -> Option<&DetectedTargetDevice> {
+    if let Some(bt) = devices.iter().find(|d| d.device_type == AudioDeviceType::Bluetooth) {
+        return Some(bt);
+    }
+    if let Some(usb) = devices.iter().find(|d| d.device_type == AudioDeviceType::Usb) {
+        return Some(usb);
+    }
+    if let Some(wired) = devices.iter().find(|d| d.device_type == AudioDeviceType::Wired) {
+        return Some(wired);
+    }
+    None
+}
+
+/// Queries pactl to get all currently connected audio target devices.
+pub async fn get_target_audio_devices() -> (Vec<DetectedTargetDevice>, Option<String>) {
     let default_sink = get_default_sink().await;
+    let output = match Command::new("pactl").args(["list", "sinks"]).output().await {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).to_string(),
+        _ => {
+            if let Ok(out) = Command::new("pactl")
+                .args(["list", "short", "sinks"])
+                .output()
+                .await
+            {
+                String::from_utf8_lossy(&out.stdout).to_string()
+            } else {
+                return (Vec::new(), default_sink);
+            }
+        }
+    };
+
+    let devices = parse_target_devices_from_pactl_output(&output, default_sink.as_deref());
+    (devices, default_sink)
+}
+
+/// Checks device connectivity (Bluetooth, USB, or 3.5mm Wired) and automatically routes output if enabled.
+pub async fn check_and_route() -> AudioRoutingStatus {
+    let (devices, default_sink) = get_target_audio_devices().await;
     let enabled = ROUTER_STATE.is_enabled();
     let interval = ROUTER_STATE.get_check_interval_secs();
 
-    let status = if !bt_sinks.is_empty() {
-        let primary = &bt_sinks[0];
+    let target = select_preferred_target(&devices);
+
+    let status = if let Some(target) = target {
         {
             let mut s_sink = ROUTER_STATE.stored_sink.lock().await;
-            *s_sink = Some(primary.name.clone());
+            *s_sink = Some(target.name.clone());
             let mut s_dev = ROUTER_STATE.stored_device.lock().await;
-            *s_dev = Some(primary.description.clone());
+            *s_dev = Some(target.description.clone());
+            let mut s_type = ROUTER_STATE.stored_device_type.lock().await;
+            *s_type = Some(target.device_type.as_str().to_string());
         }
 
-        let is_already_default = default_sink.as_deref() == Some(primary.name.as_str());
-        let mut is_active_output = is_already_default;
+        let is_already_default = default_sink.as_deref() == Some(target.name.as_str());
+        let mut is_active_output = target.is_active;
 
-        if !is_already_default && enabled {
-            info!(
-                device = %primary.description,
-                sink = %primary.name,
-                "Bluetooth audio sink connected but not default; auto-routing output"
-            );
-            match switch_to_sink(&primary.name).await {
-                Ok(()) => {
-                    is_active_output = true;
-                    info!(
-                        device = %primary.description,
-                        sink = %primary.name,
-                        "Successfully auto-routed audio output to Bluetooth device"
-                    );
+        if enabled {
+            // Check if default sink needs to be switched
+            if !is_already_default {
+                info!(
+                    device = %target.description,
+                    sink = %target.name,
+                    device_type = target.device_type.as_str(),
+                    "Audio target connected but not default; auto-routing output"
+                );
+                match switch_to_sink(&target.name).await {
+                    Ok(()) => {
+                        is_active_output = true;
+                        info!(
+                            device = %target.description,
+                            sink = %target.name,
+                            "Successfully auto-routed audio output to target sink"
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            device = %target.description,
+                            sink = %target.name,
+                            error = %err,
+                            "Failed to auto-route audio output to target sink"
+                        );
+                    }
                 }
-                Err(err) => {
-                    warn!(
-                        device = %primary.description,
-                        sink = %primary.name,
-                        error = %err,
-                        "Failed to auto-route audio output to Bluetooth device"
+            }
+
+            // If target has a specific port (like analog-output-headphones), ensure port is active
+            if let Some(ref port) = target.port {
+                if !target.is_active {
+                    info!(
+                        sink = %target.name,
+                        port = %port,
+                        "Ensuring active port for wired headphones"
                     );
+                    let _ = switch_to_port(&target.name, port).await;
+                    is_active_output = true;
                 }
             }
         }
@@ -169,18 +381,21 @@ pub async fn check_and_route() -> AudioRoutingStatus {
         AudioRoutingStatus {
             enabled,
             is_connected: true,
-            device_name: Some(primary.description.clone()),
-            sink_name: Some(primary.name.clone()),
+            device_name: Some(target.description.clone()),
+            sink_name: Some(target.name.clone()),
+            device_type: Some(target.device_type.as_str().to_string()),
             is_active_output,
             check_interval_secs: interval,
         }
     } else {
         let stored_device = ROUTER_STATE.stored_device.lock().await.clone();
+        let stored_type = ROUTER_STATE.stored_device_type.lock().await.clone();
         AudioRoutingStatus {
             enabled,
             is_connected: false,
             device_name: stored_device,
             sink_name: None,
+            device_type: stored_type.or(Some("none".to_string())),
             is_active_output: false,
             check_interval_secs: interval,
         }
@@ -204,7 +419,7 @@ pub async fn run_audio_router_worker(
     ROUTER_STATE.set_check_interval_secs(interval_secs);
     info!(
         interval_secs = interval_secs,
-        "Started Bluetooth auto audio routing monitor worker"
+        "Started multi-device auto audio routing monitor worker"
     );
 
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
@@ -230,27 +445,33 @@ pub async fn toggle_auto_route(params: &serde_json::Value) -> Result<String, Str
         ROUTER_STATE.toggle_enabled()
     };
 
-    info!(enabled = new_enabled, "Toggled Bluetooth auto audio routing");
+    info!(enabled = new_enabled, "Toggled auto audio routing");
     let status = check_and_route().await;
     serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
 }
 
-/// Action: Force switch audio output to connected Bluetooth device now.
-pub async fn route_to_bluetooth_now() -> Result<String, String> {
-    let bt_sinks = get_bluetooth_sinks().await;
-    if bt_sinks.is_empty() {
-        let err = "No Bluetooth audio device connected".to_string();
-        warn!("{}", err);
-        return Err(err);
+/// Action: Force switch audio output to preferred connected device (Bluetooth, USB, or Wired) now.
+pub async fn route_to_target_device_now() -> Result<String, String> {
+    let (devices, _) = get_target_audio_devices().await;
+    let target = select_preferred_target(&devices)
+        .ok_or_else(|| "No Bluetooth or wired audio device connected".to_string())?;
+
+    switch_to_sink(&target.name).await?;
+    if let Some(ref port) = target.port {
+        let _ = switch_to_port(&target.name, port).await;
     }
 
-    let primary = &bt_sinks[0];
-    switch_to_sink(&primary.name).await?;
     let status = check_and_route().await;
     serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
 }
 
-/// Action: Get current Bluetooth audio routing state.
+/// Backwards compatibility alias for route_to_target_device_now.
+#[allow(dead_code)]
+pub async fn route_to_bluetooth_now() -> Result<String, String> {
+    route_to_target_device_now().await
+}
+
+/// Action: Get current audio routing state.
 pub async fn get_auto_route_state() -> Result<String, String> {
     let status = check_and_route().await;
     serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
@@ -336,11 +557,11 @@ pub fn parse_sinks_from_pactl_output(output: &str) -> Vec<BluetoothAudioSink> {
 }
 
 /// Queries `pactl list sinks` to get all currently connected Bluetooth audio sinks.
+#[allow(dead_code)]
 pub async fn get_bluetooth_sinks() -> Vec<BluetoothAudioSink> {
     let output = match Command::new("pactl").args(["list", "sinks"]).output().await {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).to_string(),
         _ => {
-            // Fallback to pactl list short sinks if full list failed
             if let Ok(out) = Command::new("pactl")
                 .args(["list", "short", "sinks"])
                 .output()
@@ -355,7 +576,6 @@ pub async fn get_bluetooth_sinks() -> Vec<BluetoothAudioSink> {
 
     let mut sinks = parse_sinks_from_pactl_output(&output);
 
-    // If full parsing did not find any but short lines have bluez_output, capture them
     if sinks.is_empty() {
         for line in output.lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -395,7 +615,7 @@ pub async fn switch_to_sink(sink_name: &str) -> Result<(), String> {
         .args(["set-default-sink", sink_name])
         .output()
         .await
-        .map_err(|e| format!("Failed to execute pactl: {e}"))?;
+        .map_err(|e| format!("Failed to execute pactl set-default-sink: {e}"))?;
 
     if output.status.success() {
         info!(sink = %sink_name, "Switched system default audio sink");
@@ -407,29 +627,35 @@ pub async fn switch_to_sink(sink_name: &str) -> Result<(), String> {
     }
 }
 
+/// Switches a sink's active port (e.g. analog-output-headphones).
+pub async fn switch_to_port(sink_name: &str, port_name: &str) -> Result<(), String> {
+    let output = Command::new("pactl")
+        .args(["set-sink-port", sink_name, port_name])
+        .output()
+        .await
+        .map_err(|e| format!("Failed to execute pactl set-sink-port: {e}"))?;
+
+    if output.status.success() {
+        info!(sink = %sink_name, port = %port_name, "Switched sink active port");
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        warn!(sink = %sink_name, port = %port_name, error = %stderr, "Failed to switch sink port via pactl");
+        Err(stderr)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MOCK_PACTL_OUTPUT: &str = r#"
+    const MOCK_BT_OUTPUT: &str = r#"
 Sink #72
 	State: SUSPENDED
 	Name: alsa_output.platform-snd_aloop.0.analog-stereo
 	Description: Loopback Analog Stereo
 	Driver: PipeWire
-	Sample Specification: s32le 2ch 48000Hz
 	Properties:
-		device.icon_name = "audio-card-analog"
-		media.class = "Audio/Sink"
-
-Sink #74
-	State: SUSPENDED
-	Name: alsa_output.pci-0000_00_1f.3.analog-stereo
-	Description: Built-in Audio Analog Stereo
-	Driver: PipeWire
-	Sample Specification: s32le 2ch 48000Hz
-	Properties:
-		device.bus = "pci"
 		device.icon_name = "audio-card-analog"
 		media.class = "Audio/Sink"
 
@@ -438,7 +664,6 @@ Sink #316
 	Name: bluez_output.6E_72_6B_11_72_3C.1
 	Description: Rockerz 370
 	Driver: PipeWire
-	Sample Specification: s16le 2ch 48000Hz
 	Properties:
 		device.bus = "bluetooth"
 		device.string = "6E:72:6B:11:72_3C"
@@ -448,9 +673,43 @@ Sink #316
 		api.bluez5.connection = "connected"
 "#;
 
+    const MOCK_WIRED_OUTPUT: &str = r#"
+Sink #112
+	State: RUNNING
+	Name: alsa_output.pci-0000_00_1f.3.analog-stereo
+	Description: Built-in Audio
+	Driver: PipeWire
+	Ports:
+		analog-output-speaker: Speakers (type: Speaker, priority: 10000, availability group: Legacy 3, not available)
+		analog-output-headphones: Headphones (type: Headphones, priority: 9900, availability group: Legacy 4, available)
+	Active Port: analog-output-headphones
+"#;
+
+    const MOCK_WIRED_UNPLUGGED_OUTPUT: &str = r#"
+Sink #112
+	State: RUNNING
+	Name: alsa_output.pci-0000_00_1f.3.analog-stereo
+	Description: Built-in Audio
+	Driver: PipeWire
+	Ports:
+		analog-output-speaker: Speakers (type: Speaker, priority: 10000, availability group: Legacy 3, available)
+		analog-output-headphones: Headphones (type: Headphones, priority: 9900, availability group: Legacy 4, not available)
+	Active Port: analog-output-speaker
+"#;
+
+    const MOCK_USB_OUTPUT: &str = r#"
+Sink #150
+	State: RUNNING
+	Name: alsa_output.usb-046d_Logitech_USB_Headset-00.analog-stereo
+	Description: Logitech USB Headset
+	Driver: PipeWire
+	Properties:
+		device.bus = "usb"
+"#;
+
     #[test]
     fn test_parse_sinks_finds_bluetooth_device() {
-        let sinks = parse_sinks_from_pactl_output(MOCK_PACTL_OUTPUT);
+        let sinks = parse_sinks_from_pactl_output(MOCK_BT_OUTPUT);
         assert_eq!(sinks.len(), 1);
         let sink = &sinks[0];
         assert_eq!(sink.name, "bluez_output.6E_72_6B_11_72_3C.1");
@@ -459,27 +718,68 @@ Sink #316
     }
 
     #[test]
-    fn test_parse_sinks_empty_on_no_bluetooth() {
-        let no_bt = r#"
-Sink #74
-	State: SUSPENDED
-	Name: alsa_output.pci-0000_00_1f.3.analog-stereo
-	Description: Built-in Audio Analog Stereo
-"#;
-        let sinks = parse_sinks_from_pactl_output(no_bt);
-        assert!(sinks.is_empty());
+    fn test_parse_target_devices_finds_wired_headphones() {
+        let devices = parse_target_devices_from_pactl_output(
+            MOCK_WIRED_OUTPUT,
+            Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        );
+        assert_eq!(devices.len(), 1);
+        let dev = &devices[0];
+        assert_eq!(dev.name, "alsa_output.pci-0000_00_1f.3.analog-stereo");
+        assert_eq!(dev.device_type, AudioDeviceType::Wired);
+        assert_eq!(dev.port.as_deref(), Some("analog-output-headphones"));
+        assert!(dev.is_active);
+    }
+
+    #[test]
+    fn test_parse_target_devices_ignores_unplugged_wired_headphones() {
+        let devices = parse_target_devices_from_pactl_output(
+            MOCK_WIRED_UNPLUGGED_OUTPUT,
+            Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        );
+        assert!(devices.is_empty());
+    }
+
+    #[test]
+    fn test_parse_target_devices_finds_usb_device() {
+        let devices = parse_target_devices_from_pactl_output(
+            MOCK_USB_OUTPUT,
+            Some("alsa_output.usb-046d_Logitech_USB_Headset-00.analog-stereo"),
+        );
+        assert_eq!(devices.len(), 1);
+        let dev = &devices[0];
+        assert_eq!(dev.device_type, AudioDeviceType::Usb);
+        assert_eq!(dev.description, "Logitech USB Headset");
+        assert!(dev.is_active);
+    }
+
+    #[test]
+    fn test_target_priority_bluetooth_over_wired() {
+        let combined = format!("{}\n{}", MOCK_BT_OUTPUT, MOCK_WIRED_OUTPUT);
+        let devices = parse_target_devices_from_pactl_output(&combined, None);
+        assert_eq!(devices.len(), 2);
+        let preferred = select_preferred_target(&devices).expect("Should pick target");
+        assert_eq!(preferred.device_type, AudioDeviceType::Bluetooth);
+        assert_eq!(preferred.description, "Rockerz 370");
+    }
+
+    #[test]
+    fn test_target_priority_wired_when_no_bluetooth() {
+        let devices = parse_target_devices_from_pactl_output(MOCK_WIRED_OUTPUT, None);
+        let preferred = select_preferred_target(&devices).expect("Should pick target");
+        assert_eq!(preferred.device_type, AudioDeviceType::Wired);
     }
 
     #[test]
     fn test_default_interval_constant() {
-        assert_eq!(DEFAULT_ROUTING_CHECK_INTERVAL_SECS, 60);
+        assert_eq!(DEFAULT_ROUTING_CHECK_INTERVAL_SECS, 5);
     }
 
     #[test]
     fn test_audio_router_state_toggle_and_interval() {
         let state = AudioRouterState::new(DEFAULT_ROUTING_CHECK_INTERVAL_SECS);
         assert!(state.is_enabled());
-        assert_eq!(state.get_check_interval_secs(), 60);
+        assert_eq!(state.get_check_interval_secs(), 5);
 
         let toggled = state.toggle_enabled();
         assert!(!toggled);
@@ -488,8 +788,8 @@ Sink #74
         state.set_enabled(true);
         assert!(state.is_enabled());
 
-        state.set_check_interval_secs(30);
-        assert_eq!(state.get_check_interval_secs(), 30);
+        state.set_check_interval_secs(10);
+        assert_eq!(state.get_check_interval_secs(), 10);
     }
 
     #[test]
@@ -497,16 +797,17 @@ Sink #74
         let status = AudioRoutingStatus {
             enabled: true,
             is_connected: true,
-            device_name: Some("Rockerz 370".to_string()),
-            sink_name: Some("bluez_output.6E_72_6B_11_72_3C.1".to_string()),
+            device_name: Some("Wired Headphones (3.5mm Jack)".to_string()),
+            sink_name: Some("alsa_output.pci-0000_00_1f.3.analog-stereo".to_string()),
+            device_type: Some("wired".to_string()),
             is_active_output: true,
-            check_interval_secs: 60,
+            check_interval_secs: 5,
         };
 
         let json = serde_json::to_string(&status).expect("Serialization failed");
         assert!(json.contains("\"enabled\":true"));
-        assert!(json.contains("\"device_name\":\"Rockerz 370\""));
-        assert!(json.contains("\"check_interval_secs\":60"));
+        assert!(json.contains("\"device_type\":\"wired\""));
+        assert!(json.contains("\"check_interval_secs\":5"));
 
         let deserialized: AudioRoutingStatus =
             serde_json::from_str(&json).expect("Deserialization failed");

@@ -537,6 +537,10 @@ class DeckConnectionManager(
         sendCommand("audio_route_bluetooth_now", null, onResult)
     }
 
+    fun routeToAudioDeviceNow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        sendCommand("audio_route_bluetooth_now", null, onResult)
+    }
+
     fun refreshAudioRoutingState(onResult: ((CommandResultPayload) -> Unit)? = null) {
         sendCommand("audio_auto_route_get_state", null, onResult)
     }

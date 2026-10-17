@@ -39,15 +39,21 @@ fun BluetoothAudioCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val headerTitle = when (audioRoutingState.deviceType) {
+                        "bluetooth" -> "Bluetooth Audio"
+                        "wired" -> "Wired Headphones"
+                        "usb" -> "USB Audio"
+                        else -> if (audioRoutingState.isConnected) "Audio Output" else "Auto Audio Routing"
+                    }
                     Icon(
                         imageVector = Icons.Filled.Headphones,
-                        contentDescription = "Bluetooth Audio",
+                        contentDescription = headerTitle,
                         tint = if (audioRoutingState.isActiveOutput) DeckAccent else DeckTextSecondary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Bluetooth Audio",
+                        text = headerTitle,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = DeckTextPrimary
                     )
@@ -114,19 +120,25 @@ fun BluetoothAudioCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = audioRoutingState.deviceName ?: "No Bluetooth device detected",
+                        text = audioRoutingState.deviceName ?: "No headphones detected",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = DeckTextPrimary,
                         maxLines = 1
                     )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val devTypeLabel = when (audioRoutingState.deviceType) {
+                        "bluetooth" -> "Bluetooth"
+                        "wired" -> "Wired Headphones"
+                        "usb" -> "USB Audio"
+                        else -> "headphone device"
+                    }
                     Text(
                         text = if (audioRoutingState.isActiveOutput) {
-                            "Output routed to Bluetooth (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            "Output routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
                         } else if (audioRoutingState.isConnected) {
-                            "Output not routed to Bluetooth (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            "Output not routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
                         } else {
-                            "Scans every ${audioRoutingState.checkIntervalSecs}s for connected headphones"
+                            "Scans every ${audioRoutingState.checkIntervalSecs}s for Bluetooth or Wired headphones"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = DeckTextSecondary
