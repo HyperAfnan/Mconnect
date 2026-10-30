@@ -3,6 +3,7 @@ package dev.desx
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -22,6 +23,8 @@ import dev.desx.discovery.DeckDiscoveryService
 import dev.desx.model.DeckLayoutManager
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
+import dev.desx.service.DeckService
+import dev.desx.session.DeckSession
 import dev.desx.ui.DeckScreen
 import dev.desx.ui.DiscoveryScreen
 import dev.desx.ui.PairingScreen
@@ -36,6 +39,7 @@ enum class ScreenState {
 
 class MainActivity : ComponentActivity() {
 
+    private lateinit var session: DeckSession
     private lateinit var discoveryService: DeckDiscoveryService
     private lateinit var pairingManager: PairingManager
     private lateinit var connectionManager: DeckConnectionManager
@@ -44,10 +48,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        session = (application as DesxApp).session
         discoveryService = DeckDiscoveryService(this)
-        pairingManager = PairingManager(this)
-        connectionManager = DeckConnectionManager(this, pairingManager)
-        layoutManager = DeckLayoutManager(this)
+        pairingManager = session.pairingManager
+        connectionManager = session.connectionManager
+        layoutManager = session.layoutManager
 
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -85,9 +90,24 @@ class MainActivity : ComponentActivity() {
                         contract = ActivityResultContracts.RequestPermission()
                     ) { isGranted ->
                         if (isGranted) {
-                            connectionManager.toggleDiscordMic()
+                            DeckService.setMic(this@MainActivity, true)
                         } else {
                             Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission()
+                    ) { }
+
+                    val requestNotificationPermissionIfNeeded = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(
+                                this@MainActivity,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     }
 
@@ -109,7 +129,8 @@ class MainActivity : ComponentActivity() {
 
                         val paired = pairingManager.getPairedDecks().firstOrNull()
                         if (paired != null && connectionStatus == ConnectionStatus.DISCONNECTED) {
-                            connectionManager.connect(paired)
+                            requestNotificationPermissionIfNeeded()
+                            session.connect(paired)
                         }
                     }
 
@@ -149,7 +170,8 @@ class MainActivity : ComponentActivity() {
                                     if (paired != null) {
                                         val updated = paired.copy(lastKnownEndpoint = deck.endpoint)
                                         pairingManager.updatePairedDeck(updated)
-                                        connectionManager.connect(updated)
+                                        requestNotificationPermissionIfNeeded()
+                                        session.connect(updated)
                                     } else {
                                         currentScreen = ScreenState.PAIRING
                                     }
@@ -168,7 +190,7 @@ class MainActivity : ComponentActivity() {
                                         lastKnownEndpoint = payload.endpoint,
                                         authToken = payload.pairingToken
                                     )
-                                    connectionManager.connect(
+                                    session.connect(
                                         deck = pairedDeck,
                                         isPairing = true,
                                         pairingToken = payload.pairingToken
@@ -260,9 +282,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onToggleDiscordMic = { callback ->
                                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        connectionManager.toggleDiscordMic { result ->
-                                            callback(result.success, result.message)
-                                        }
+                                        val turningOn = !session.isMicLive.value
+                                        DeckService.setMic(this@MainActivity, turningOn)
+                                        callback(true, if (turningOn) "Microphone on" else "Microphone off")
                                     } else {
                                         recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
@@ -275,7 +297,7 @@ class MainActivity : ComponentActivity() {
                                     connectionManager.routeToBluetoothNow()
                                 },
                                 onDisconnect = {
-                                    connectionManager.disconnect()
+                                    session.disconnect()
                                     currentScreen = ScreenState.DISCOVERY
                                 }
                             )
@@ -299,6 +321,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        connectionManager.disconnect()
+        // The deck session is application-scoped on purpose: Activity recreation
+        // (rotation, theme change) must not drop the socket or the microphone.
     }
 }

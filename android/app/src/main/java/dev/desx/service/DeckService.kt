@@ -1,0 +1,247 @@
+package dev.desx.service
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import dev.desx.DesxApp
+import dev.desx.MainActivity
+import dev.desx.R
+import dev.desx.connection.ConnectionStatus
+import dev.desx.session.DeckSession
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground anchor for the application-scoped [DeckSession].
+ *
+ * Owns no audio itself: it keeps the process alive, holds a partial wake lock so
+ * the WebSocket and capture loop survive Doze, and extends its foreground type to
+ * `microphone` only while capturing.
+ */
+class DeckService : Service() {
+
+    companion object {
+        private const val TAG = "DeckService"
+        private const val CHANNEL_ID = "desx_session"
+        private const val NOTIF_ID = 0xDE5
+
+        const val ACTION_START = "dev.desx.action.START"
+        const val ACTION_MIC_ON = "dev.desx.action.MIC_ON"
+        const val ACTION_MIC_OFF = "dev.desx.action.MIC_OFF"
+        const val ACTION_DISCONNECT = "dev.desx.action.DISCONNECT"
+
+        fun createChannel(context: Context) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                context.getString(R.string.notification_channel_session),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = context.getString(R.string.notification_channel_session_desc)
+                setShowBadge(false)
+                setSound(null, null)
+            }
+            manager.createNotificationChannel(channel)
+        }
+
+        fun ensureStarted(context: Context) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, DeckService::class.java).setAction(ACTION_START)
+            )
+        }
+
+        fun setMic(context: Context, enabled: Boolean) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, DeckService::class.java)
+                        .setAction(if (enabled) ACTION_MIC_ON else ACTION_MIC_OFF)
+                )
+            }.onFailure { Log.w(TAG, "Mic service start refused", it) }
+        }
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, DeckService::class.java))
+        }
+    }
+
+    private lateinit var session: DeckSession
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        session = (application as DesxApp).session
+        acquireWakeLock()
+        observeSession()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_MIC_ON -> {
+                if (promoteForeground(mic = true)) {
+                    if (!session.applyMicOn()) {
+                        promoteForeground(mic = false)
+                    }
+                } else {
+                    Log.w(TAG, "OS refused microphone foreground type; not starting capture")
+                    session.applyMicOff()
+                }
+            }
+
+            ACTION_MIC_OFF -> {
+                session.applyMicOff()
+                promoteForeground(mic = false)
+            }
+
+            ACTION_DISCONNECT -> {
+                session.disconnect()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            else -> promoteForeground(mic = session.isMicLive.value)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun observeSession() {
+        serviceScope.launch {
+            combine(
+                session.connectionManager.status,
+                session.connectionManager.connectedHost,
+                session.isMicLive
+            ) { status, host, mic -> Triple(status, host, mic) }
+                .distinctUntilChanged()
+                .collect { (status, _, mic) ->
+                    promoteForeground(mic)
+                    if (status == ConnectionStatus.DISCONNECTED && !mic) {
+                        stopSelf()
+                    }
+                }
+        }
+    }
+
+    /** Returns false when the OS refuses to add the microphone type. */
+    private fun promoteForeground(mic: Boolean): Boolean {
+        val notification = buildNotification(mic)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification)
+            return true
+        }
+
+        val type = if (mic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+
+        return try {
+            startForeground(NOTIF_ID, notification, type)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "startForeground(microphone) rejected", e)
+            runCatching {
+                startForeground(
+                    NOTIF_ID,
+                    buildNotification(false),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                )
+            }
+            false
+        }
+    }
+
+    private fun buildNotification(mic: Boolean): Notification {
+        val status = session.connectionManager.status.value
+        val host = session.connectionManager.connectedHost.value ?: getString(R.string.app_name)
+
+        val text = when {
+            mic -> getString(R.string.notification_mic_streaming, host)
+            status == ConnectionStatus.CONNECTED -> getString(R.string.notification_connected, host)
+            status == ConnectionStatus.CONNECTING || status == ConnectionStatus.RECONNECTING ->
+                getString(R.string.notification_reconnecting)
+            else -> getString(R.string.notification_disconnected)
+        }
+
+        val openIntent = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val disconnectIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, DeckService::class.java).setAction(ACTION_DISCONNECT),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_desx_notification)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, getString(R.string.notification_disconnect), disconnectIntent)
+            .build()
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = powerManager
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "desx:deck")
+            .apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        session.forceStopMic()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        session.forceStopMic()
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}

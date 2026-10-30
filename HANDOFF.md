@@ -1,7 +1,46 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-17 (Multi-Device Auto Audio Routing Suite: Bluetooth, USB & 3.5mm Wired Headphone Detection - 5s Sampling - All 4 Phases Complete & Verified Live ✅)
+2026-10-30 (AUD-01/AUD-02/AUD-14 fixed: application-scoped session + foreground service + unconditional mic release)
+
+> ⚠️ **Read `bugs.md` before starting work.** Most issues there are still open. Fixed so far: **AUD-01, AUD-02, AUD-14**
+> (and `PhoneMicStreamer`'s failure-path leak, AUD-07). The remaining CRITICAL items are **AUD-03/AUD-04/AUD-05**
+> (VC-end reconciliation) and **RST-01** (jitter-buffer deadlock), followed by the security batch.
+
+## 🔧 Session 2026-10-30 — Background-safe mic & session lifecycle (AUD-01/02/14)
+
+**What changed**
+- **New `DesxApp : Application`** + **`session/DeckSession.kt`**: the `PairingManager`, `DeckLayoutManager` and
+  `DeckConnectionManager` are now application-scoped, so Activity recreation (rotation) can no longer tear down the
+  socket or strand the microphone. `MainActivity.onDestroy()` no longer disconnects.
+- **New `service/DeckService.kt`**: foreground service, `foregroundServiceType="connectedDevice|microphone"`,
+  `PARTIAL_WAKE_LOCK` for the session lifetime, low-importance ongoing notification with a **Disconnect** action.
+  The mic type is added only while streaming (guarded for API 29/30; falls back to `connectedDevice` if the OS
+  refuses). `onTaskRemoved` force-releases the mic but keeps the deck connected.
+- **`PhoneMicStreamer`**: `stopStreaming()` no longer early-returns on the `isStreaming` flag — it always releases
+  `AudioRecord`, DSP effects and the Opus codec. Exposes `isStreamingFlow`. This is the AUD-02 + AUD-07 fix.
+- **`DeckConnectionManager`**: `startPhoneMic()` / `stopPhoneMic()` / `toggleDiscordMic()` (toggle now keys off local
+  live state). `disconnect()` stops capture, sends a best-effort `discord_mic_stop`, closes the socket and calls
+  `handleDisconnect(socket)` directly — teardown no longer depends on the swallowed `onClosed` callback.
+- **`MainActivity`**: reads managers from `DesxApp.session`, routes Connect/Disconnect through `session`, routes the
+  Phone Mic button through `DeckService.setMic`, requests `POST_NOTIFICATIONS` on API 33+.
+- **Manifest**: added `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `FOREGROUND_SERVICE_MICROPHONE`,
+  `POST_NOTIFICATIONS`, `WAKE_LOCK`; registered `.DesxApp` and `.service.DeckService`.
+- **New resources**: `drawable/ic_desx_notification.xml`; notification strings in `strings.xml`.
+
+**Verification**
+- `./android/gradlew assembleDebug` → **BUILD SUCCESSFUL**.
+- Merged manifest confirmed to contain all five permissions, `.DesxApp`, and the service with
+  `foregroundServiceType="connectedDevice|microphone"`.
+- `./gradlew lintDebug` → no findings in the new files; it still fails on a **pre-existing** error
+  (`OggOpusStitcher.kt:79`, `Environment.DIRECTORY_RECORDINGS` API 31 vs `minSdk 26` — now logged as LNT-01).
+- **Not yet live-tested**: `adb install -r` failed with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (the installed APK was
+  signed with a different debug keystore). Uninstalling would wipe the pairing, so it was left alone.
+
+**Remaining acceptance tests** (from the approved plan): background capture non-zero RMS; `dumpsys deviceidle
+force-idle` survival; Disconnect/rotate/swipe leave no `AudioRecord` session; `pactl list short sources | grep desx_mic`
+empty on the desktop afterwards.
+
 
 ## 📌 Project Overview
 - **Name:** desx (Linux Control Deck)
@@ -327,6 +366,15 @@
 ---
 
 ## 🚀 Next Steps
+
+0. **Lifecycle fixes — DONE (2026-10-30):** AUD-01 (foreground service + mic type), AUD-02 (unconditional
+   `stopStreaming` + direct `handleDisconnect` + app-scoped session), AUD-14 (service + partial wake lock).
+   Still needs a live device run — see the acceptance tests above.
+   - **AUD-03/AUD-04/AUD-05:** reconcile Discord state on the daemon — on `in_vc` going `false`, stop the recording (`stop_vc_record`) and the phone mic (`stop_phone_mic`); also stop the recording on client disconnect (only the mic is stopped today, `server.rs:338`).
+   - **RST-01:** fix the `JitterBuffer` ABBA lock-order inversion (`push`: ready→prebuf vs `pop_frame`: prebuf→ready) — it can deadlock phone-mic audio permanently.
+   - **AUD-06/AUD-08/AUD-09/AUD-10:** send `discord_mic_start` before starting local capture, back off on `AudioRecord.read() == 0`, join the capture job before release, and never replay a failed Opus frame as raw PCM.
+   - **SEC-01/SEC-02/SEC-03/SEC-04:** the transport is plaintext `ws://` (no TLS/pinning), `require_approval` is never enforced, `trusted_devices.toml` holds plaintext tokens at default permissions, and `devices --revoke` does not affect the running daemon.
+
 1. **Interactive Feature Verification:**
    - Verify Tile triggers on phone (Audio mute, volume, app launch).
    - Test Discord Voice and Phone Mic streaming live across WebSocket.

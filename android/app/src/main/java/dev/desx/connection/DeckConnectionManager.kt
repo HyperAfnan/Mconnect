@@ -83,6 +83,7 @@ class DeckConnectionManager(
     val phoneMicStreamer = PhoneMicStreamer(context) { bytes, offset, length ->
         sendAudioChunk(bytes, offset, length)
     }
+    val isMicStreaming: StateFlow<Boolean> = phoneMicStreamer.isStreamingFlow
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
     val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
     val micGain: StateFlow<Float> = phoneMicStreamer.gainFactor
@@ -391,6 +392,7 @@ class DeckConnectionManager(
         if (sourceSocket != null && sourceSocket !== activeWebSocket) {
             return
         }
+        val intentional = isUserInitiatedDisconnect
         activeWebSocket = null
         reconnectJob?.cancel()
         reconnectJob = null
@@ -400,7 +402,7 @@ class DeckConnectionManager(
         _obsState.value = null
         _discordState.value = null
         phoneMicStreamer.stopStreaming()
-        if (isUserInitiatedDisconnect) {
+        if (intentional) {
             _status.value = ConnectionStatus.DISCONNECTED
             return
         }
@@ -513,18 +515,33 @@ class DeckConnectionManager(
         sendCommand("discord_record_toggle", null, onResult)
     }
 
-    fun toggleDiscordMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val isCurrentlyActive = _discordState.value?.isMicActive == true
-        if (isCurrentlyActive) {
-            phoneMicStreamer.stopStreaming()
-            sendCommand("discord_mic_stop", null, onResult)
+    fun startPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null): Boolean {
+        val started = phoneMicStreamer.startStreaming()
+        if (started) {
+            sendCommand("discord_mic_start", null, onResult)
         } else {
-            val started = phoneMicStreamer.startStreaming()
-            if (started) {
-                sendCommand("discord_mic_start", null, onResult)
-            } else {
-                onResult?.invoke(CommandResultPayload(false, "discord_mic_start", "Microphone permission required or recording failed"))
-            }
+            onResult?.invoke(
+                CommandResultPayload(
+                    false,
+                    "discord_mic_start",
+                    "Microphone permission required or recording failed"
+                )
+            )
+        }
+        return started
+    }
+
+    fun stopPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        if (!phoneMicStreamer.isLive()) return
+        phoneMicStreamer.stopStreaming()
+        sendCommand("discord_mic_stop", null, onResult)
+    }
+
+    fun toggleDiscordMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        if (phoneMicStreamer.isLive()) {
+            stopPhoneMic(onResult)
+        } else {
+            startPhoneMic(onResult)
         }
     }
 
@@ -550,12 +567,19 @@ class DeckConnectionManager(
         failPendingCallbacks("User disconnected")
         reconnectJob?.cancel()
         reconnectJob = null
+
         val socket = activeWebSocket
-        activeWebSocket = null
-        socket?.close(1000, "User disconnected")
-        _status.value = ConnectionStatus.DISCONNECTED
+        if (phoneMicStreamer.isLive() && _status.value == ConnectionStatus.CONNECTED) {
+            sendCommand("discord_mic_stop")
+        }
+        phoneMicStreamer.stopStreaming()
+
+        try {
+            socket?.close(1000, "User disconnected")
+        } catch (_: Exception) {
+        }
+        handleDisconnect(socket)
         _connectedHost.value = null
-        _liveMetrics.value = null
         _audioRoutingState.value = AudioRoutingStateData()
     }
 }

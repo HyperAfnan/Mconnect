@@ -53,6 +53,9 @@ class PhoneMicStreamer(
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
 
+    private val _isStreamingFlow = MutableStateFlow(false)
+    val isStreamingFlow: StateFlow<Boolean> = _isStreamingFlow.asStateFlow()
+
     private val _currentSourceMode = MutableStateFlow(MicSourceMode.MIC)
     val currentSourceMode: StateFlow<MicSourceMode> = _currentSourceMode.asStateFlow()
 
@@ -226,6 +229,7 @@ class PhoneMicStreamer(
 
             activeRecord.startRecording()
             isStreaming.set(true)
+            _isStreamingFlow.value = true
 
             streamingJob = scope.launch {
                 val shortBuffer = ShortArray(CHUNK_SAMPLES)
@@ -320,12 +324,18 @@ class PhoneMicStreamer(
     }
 
     fun stopStreaming() {
-        if (!isStreaming.getAndSet(false)) return
-
+        isStreaming.set(false)
+        _isStreamingFlow.value = false
         _micLevel.value = 0f
+
         streamingJob?.cancel()
         streamingJob = null
 
+        releaseResources()
+        Log.i(TAG, "Stopped microphone streaming and released DSP effects")
+    }
+
+    private fun releaseResources() {
         try {
             opusEncoder?.release()
         } catch (e: Exception) {
@@ -356,12 +366,15 @@ class PhoneMicStreamer(
 
         try {
             audioRecord?.stop()
-            audioRecord?.release()
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping AudioRecord", e)
         }
+        try {
+            audioRecord?.release()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing AudioRecord", e)
+        }
         audioRecord = null
-        Log.i(TAG, "Stopped microphone streaming and released DSP effects")
     }
 
     fun isLive(): Boolean = isStreaming.get()
