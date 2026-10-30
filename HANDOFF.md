@@ -1,11 +1,36 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-30 (AUD-01/AUD-02/AUD-14 fixed: application-scoped session + foreground service + unconditional mic release)
+2026-10-30 (AUD-03/AUD-04/AUD-05 fixed: daemon-side VC reconciliation + defensive client mirror)
 
-> ⚠️ **Read `bugs.md` before starting work.** Most issues there are still open. Fixed so far: **AUD-01, AUD-02, AUD-14**
-> (and `PhoneMicStreamer`'s failure-path leak, AUD-07). The remaining CRITICAL items are **AUD-03/AUD-04/AUD-05**
-> (VC-end reconciliation) and **RST-01** (jitter-buffer deadlock), followed by the security batch.
+> ⚠️ **Read `bugs.md` before starting work.** Most issues there are still open. Fixed so far: **AUD-01, AUD-02,
+> AUD-03, AUD-04, AUD-05, AUD-07, AUD-14**. The remaining CRITICAL item is **RST-01** (jitter-buffer deadlock),
+> followed by the security batch (SEC-01…04).
+
+## 🔧 Session 2026-10-30 (2) — Discord state reconciliation (AUD-03/04/05)
+
+**What changed**
+- **Daemon (`actions/discord.rs`)**: added a single `reconcile_state(in_vc)` entry point used by the metrics loop.
+  It records the last poll that saw a VC (`LAST_VC_SEEN_AT`), and once Discord has reported "not in a VC" for
+  `VC_LEAVE_GRACE = 10s` it stops the VC recording first, then the phone mic. `note_activity_started()` registers
+  a VC the user was already in when capture starts, so leaving within one 3s tick is still detected.
+- **Daemon (`server.rs`)**: client disconnect now calls `reconcile_client_disconnect()`, which stops both the mic
+  and the recording. `stop_vc_record_internal(sync_to_phone)` skips the segment broadcast on disconnect (the phone
+  is gone) and keeps the remaining segments in `/tmp/desx_recordings` instead of lying about "uploaded to phone".
+- **Daemon (`metrics.rs`)**: reconciliation runs before the `discord_vc_state` event is built, so the broadcast
+  always reflects the post-reconcile flags.
+- **Android (`DeckConnectionManager`)**: `reconcileDiscordState()` mirrors it — it releases local capture as soon
+  as the daemon reports `is_mic_active: false` (5s start-grace so an in-flight stale event can't kill a fresh
+  mic), and as a fallback sends `discord_mic_stop` / `discord_record_stop` after a 10s in-VC absence.
+- **Android (`DeckScreen`)**: the Discord card no longer disappears the instant `in_vc` goes false; it stays while
+  a recording or mic is still active, shows "Discord VC ended", and keeps the stop controls reachable.
+- **Protocol (`protocol/v1.md`)**: documented the VC-end reconciliation contract and the grace period.
+
+**Verification**
+- `cargo build` clean; `cargo test test_vc_` → `test_vc_absence_grace_window` and `test_vc_tracking_note_and_clear`
+  pass (the hardware-dependent tests were filtered out on purpose — TST-01).
+- `./android/gradlew assembleDebug` → **BUILD SUCCESSFUL**.
+- Live test still pending (needs a paired phone in a Discord VC).
 
 ## 🔧 Session 2026-10-30 — Background-safe mic & session lifecycle (AUD-01/02/14)
 
@@ -34,8 +59,9 @@
   `foregroundServiceType="connectedDevice|microphone"`.
 - `./gradlew lintDebug` → no findings in the new files; it still fails on a **pre-existing** error
   (`OggOpusStitcher.kt:79`, `Environment.DIRECTORY_RECORDINGS` API 31 vs `minSdk 26` — now logged as LNT-01).
-- **Not yet live-tested**: `adb install -r` failed with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` (the installed APK was
-  signed with a different debug keystore). Uninstalling would wipe the pairing, so it was left alone.
+- **Partially live-tested**: the in-place install failed on a debug-keystore mismatch; after the approved
+  uninstall, the new build installed and cold-launched `dev.desx` with no crash, rendered the Discovery screen and
+  created the `desx_session` notification channel. Microphone/Doze behaviour still needs a paired VC run.
 
 **Remaining acceptance tests** (from the approved plan): background capture non-zero RMS; `dumpsys deviceidle
 force-idle` survival; Disconnect/rotate/swipe leave no `AudioRecord` session; `pactl list short sources | grep desx_mic`
@@ -367,10 +393,9 @@ empty on the desktop afterwards.
 
 ## 🚀 Next Steps
 
-0. **Lifecycle fixes — DONE (2026-10-30):** AUD-01 (foreground service + mic type), AUD-02 (unconditional
-   `stopStreaming` + direct `handleDisconnect` + app-scoped session), AUD-14 (service + partial wake lock).
-   Still needs a live device run — see the acceptance tests above.
-   - **AUD-03/AUD-04/AUD-05:** reconcile Discord state on the daemon — on `in_vc` going `false`, stop the recording (`stop_vc_record`) and the phone mic (`stop_phone_mic`); also stop the recording on client disconnect (only the mic is stopped today, `server.rs:338`).
+0. **Lifecycle fixes — DONE (2026-10-30):** AUD-01/02/03/04/05/14 (foreground service, app-scoped session,
+   unconditional audio release, daemon + client VC reconciliation). Still needs a live device run — see the
+   acceptance tests above. Next up:
    - **RST-01:** fix the `JitterBuffer` ABBA lock-order inversion (`push`: ready→prebuf vs `pop_frame`: prebuf→ready) — it can deadlock phone-mic audio permanently.
    - **AUD-06/AUD-08/AUD-09/AUD-10:** send `discord_mic_start` before starting local capture, back off on `AudioRecord.read() == 0`, join the capture job before release, and never replay a failed Opus frame as raw PCM.
    - **SEC-01/SEC-02/SEC-03/SEC-04:** the transport is plaintext `ws://` (no TLS/pinning), `require_approval` is never enforced, `trusted_devices.toml` holds plaintext tokens at default permissions, and `devices --revoke` does not affect the running daemon.

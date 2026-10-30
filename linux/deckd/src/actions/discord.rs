@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use tracing::{info, warn};
 
@@ -49,6 +50,45 @@ static OPUS_DECODER: LazyLock<Arc<Mutex<Option<opus::Decoder>>>> = LazyLock::new
 
 static MIC_CHUNK_COUNTER: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+/// How long Discord may report "not in a VC" before capture is torn down.
+/// Discord recreates its recStream on device changes, so a short absence is normal.
+const VC_LEAVE_GRACE: Duration = Duration::from_secs(10);
+
+/// Timestamp of the last poll that saw an active Discord voice channel.
+static LAST_VC_SEEN_AT: LazyLock<std::sync::Mutex<Option<Instant>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn note_vc_seen() {
+    if let Ok(mut lock) = LAST_VC_SEEN_AT.lock() {
+        *lock = Some(Instant::now());
+    }
+}
+
+fn clear_vc_tracking() {
+    if let Ok(mut lock) = LAST_VC_SEEN_AT.lock() {
+        *lock = None;
+    }
+}
+
+fn vc_absence_elapsed() -> Option<Duration> {
+    LAST_VC_SEEN_AT
+        .lock()
+        .ok()
+        .and_then(|guard| guard.map(|at| at.elapsed()))
+}
+
+fn absence_exceeded_grace(elapsed: Option<Duration>) -> bool {
+    elapsed.is_some_and(|elapsed| elapsed >= VC_LEAVE_GRACE)
+}
+
+/// Registers a VC the user was already in when capture started, so leaving shortly
+/// after starting (before the next metrics tick) is still detected.
+fn note_activity_started() {
+    if detect_discord_state().in_vc {
+        note_vc_seen();
+    }
+}
 
 /// Detects whether Discord is currently in an active voice channel and reads channel title
 pub fn detect_discord_state() -> DiscordState {
@@ -290,6 +330,8 @@ pub async fn start_vc_record() -> Result<String, String> {
         return Ok("VC recording is already active".to_string());
     }
 
+    note_activity_started();
+
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -354,6 +396,12 @@ pub async fn start_vc_record() -> Result<String, String> {
 
 /// Stops active VC recording cleanly and notifies user
 pub async fn stop_vc_record() -> Result<String, String> {
+    stop_vc_record_internal(true).await
+}
+
+/// Stops VC recording. With `sync_to_phone = false` the remaining segments are
+/// kept on the desktop instead of being broadcast to a client that is gone.
+async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> {
     let mut lock = RECORD_CHILD.lock().await;
     let mut child = match lock.take() {
         Some(c) => c,
@@ -375,26 +423,28 @@ pub async fn stop_vc_record() -> Result<String, String> {
         sess_lock.take()
     };
 
-    if let Some(session_id) = session_id {
-        let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
-        // Find remaining chunks in directory and send final chunk
-        if let Ok(entries) = std::fs::read_dir(&session_dir) {
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().map_or(false, |ext| ext == "opus"))
-                .collect();
-            files.sort();
+    if sync_to_phone {
+        if let Some(session_id) = session_id {
+            let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+            // Find remaining chunks in directory and send final chunk
+            if let Ok(entries) = std::fs::read_dir(&session_dir) {
+                let mut files: Vec<PathBuf> = entries
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().map_or(false, |ext| ext == "opus"))
+                    .collect();
+                files.sort();
 
-            let total = files.len();
-            for (idx, file) in files.iter().enumerate() {
-                if let Some(filename) = file.file_name().and_then(|f| f.to_str()) {
-                    if let Some(idx_str) = filename.strip_prefix("chunk_").and_then(|s| s.strip_suffix(".opus")) {
-                        if let Ok(chunk_idx) = idx_str.parse::<usize>() {
-                            if let Ok(bytes) = std::fs::read(file) {
-                                let b64 = encode_base64(&bytes);
-                                let is_last = idx == total - 1;
-                                info!(chunk = chunk_idx, is_last = is_last, session = %session_id, bytes = bytes.len(), "Broadcasting final recording segment to phone");
-                                send_recording_chunk(&session_id, chunk_idx, is_last, &b64).await;
+                let total = files.len();
+                for (idx, file) in files.iter().enumerate() {
+                    if let Some(filename) = file.file_name().and_then(|f| f.to_str()) {
+                        if let Some(idx_str) = filename.strip_prefix("chunk_").and_then(|s| s.strip_suffix(".opus")) {
+                            if let Ok(chunk_idx) = idx_str.parse::<usize>() {
+                                if let Ok(bytes) = std::fs::read(file) {
+                                    let b64 = encode_base64(&bytes);
+                                    let is_last = idx == total - 1;
+                                    info!(chunk = chunk_idx, is_last = is_last, session = %session_id, bytes = bytes.len(), "Broadcasting final recording segment to phone");
+                                    send_recording_chunk(&session_id, chunk_idx, is_last, &b64).await;
+                                }
                             }
                         }
                     }
@@ -403,14 +453,84 @@ pub async fn stop_vc_record() -> Result<String, String> {
         }
     }
 
+    let (notif_body, result) = if sync_to_phone {
+        (
+            "Recording finalized and uploaded to phone",
+            "Recording stopped and synced to phone",
+        )
+    } else {
+        (
+            "Recording stopped (phone disconnected) — segments kept in /tmp/desx_recordings",
+            "Recording stopped; segments kept on desktop",
+        )
+    };
+
     let _ = Command::new("notify-send")
         .arg("-i").arg("document-save")
         .arg("desx Call Recording")
-        .arg("Recording finalized and uploaded to phone")
+        .arg(notif_body)
         .spawn();
 
-    info!("Discord VC recording finalized");
-    Ok("Recording stopped and synced to phone".to_string())
+    info!(synced_to_phone = sync_to_phone, "Discord VC recording finalized");
+    Ok(result.to_string())
+}
+
+/// Single reconciliation entry point: stops the phone microphone and/or VC
+/// recording once Discord has reported "not in a VC" for longer than
+/// [`VC_LEAVE_GRACE`]. Returns true when something was actually torn down.
+pub async fn reconcile_state(in_vc: bool) -> bool {
+    if in_vc {
+        note_vc_seen();
+        return false;
+    }
+
+    if !absence_exceeded_grace(vc_absence_elapsed()) {
+        return false;
+    }
+
+    let recording = IS_RECORDING.load(Ordering::SeqCst);
+    let mic_active = IS_MIC_ACTIVE.load(Ordering::SeqCst);
+    if !recording && !mic_active {
+        clear_vc_tracking();
+        return false;
+    }
+
+    warn!(
+        recording = recording,
+        mic_active = mic_active,
+        grace_secs = VC_LEAVE_GRACE.as_secs(),
+        "Discord VC absent past grace period; reconciling capture state"
+    );
+
+    if recording {
+        if let Err(err) = stop_vc_record_internal(true).await {
+            warn!(error = %err, "Failed to stop VC recording during reconciliation");
+        }
+    }
+    if mic_active {
+        if let Err(err) = stop_phone_mic().await {
+            warn!(error = %err, "Failed to stop phone mic during reconciliation");
+        }
+    }
+
+    clear_vc_tracking();
+    true
+}
+
+/// Everything that depends on a connected phone (recordings are streamed to it,
+/// the mic is fed by it) is torn down when the client goes away.
+pub async fn reconcile_client_disconnect() {
+    if IS_RECORDING.load(Ordering::SeqCst) {
+        if let Err(err) = stop_vc_record_internal(false).await {
+            warn!(error = %err, "Failed to stop VC recording after client disconnect");
+        }
+    }
+    if IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+        if let Err(err) = stop_phone_mic().await {
+            warn!(error = %err, "Failed to stop phone mic after client disconnect");
+        }
+    }
+    clear_vc_tracking();
 }
 
 pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, String> {
@@ -460,6 +580,8 @@ pub async fn start_phone_mic() -> Result<String, String> {
     if stdin_lock.is_some() {
         return Ok("Phone microphone is already active".to_string());
     }
+
+    note_activity_started();
 
     // 0. Clean up any stale modules or pacat processes first
     let _ = Command::new("pkill").arg("-9").arg("-f").arg("pacat.*desx_mic").status();
@@ -729,6 +851,31 @@ pub async fn toggle_phone_mic() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_vc_absence_grace_window() {
+        assert!(!absence_exceeded_grace(None));
+        assert!(!absence_exceeded_grace(Some(Duration::from_secs(0))));
+        assert!(!absence_exceeded_grace(Some(
+            VC_LEAVE_GRACE - Duration::from_millis(1)
+        )));
+        assert!(absence_exceeded_grace(Some(VC_LEAVE_GRACE)));
+        assert!(absence_exceeded_grace(Some(
+            VC_LEAVE_GRACE + Duration::from_secs(5)
+        )));
+    }
+
+    #[test]
+    fn test_vc_tracking_note_and_clear() {
+        clear_vc_tracking();
+        assert!(vc_absence_elapsed().is_none());
+
+        note_vc_seen();
+        assert!(vc_absence_elapsed().is_some());
+
+        clear_vc_tracking();
+        assert!(vc_absence_elapsed().is_none());
+    }
 
     #[test]
     fn test_detect_discord_state() {

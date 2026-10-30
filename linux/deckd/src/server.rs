@@ -335,7 +335,7 @@ async fn handle_connection(
     }
 
     if authenticated_device_id.is_some() {
-        let _ = crate::actions::discord::stop_phone_mic().await;
+        crate::actions::discord::reconcile_client_disconnect().await;
         {
             let mut count = state.connected_count.lock().unwrap();
             *count = count.saturating_sub(1);

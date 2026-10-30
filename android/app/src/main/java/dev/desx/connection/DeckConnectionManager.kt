@@ -1,6 +1,7 @@
 package dev.desx.connection
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import dev.desx.audio.MicSourceMode
 import dev.desx.audio.OggOpusStitcher
@@ -115,6 +116,10 @@ class DeckConnectionManager(
     private var reconnectJob: Job? = null
     private var isUserInitiatedDisconnect = false
 
+    @Volatile private var vcAbsentSinceMs = -1L
+    @Volatile private var vcReconcileSent = false
+    @Volatile private var micStartedAtMs = -1L
+
     private data class PendingCommand(
         val action: String,
         val callback: (CommandResultPayload) -> Unit,
@@ -126,6 +131,8 @@ class DeckConnectionManager(
     companion object {
         private const val TAG = "DeckConnection"
         private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
+        private const val VC_LEAVE_GRACE_MS = 10_000L
+        private const val MIC_STATE_STALE_MS = 5_000L
     }
 
     private var isPairingSession = false
@@ -138,6 +145,10 @@ class DeckConnectionManager(
         pendingPairingToken = pairingToken
         reconnectAttempt = 0
         reconnectJob?.cancel()
+
+        vcAbsentSinceMs = -1L
+        vcReconcileSent = false
+        micStartedAtMs = -1L
 
         initiateConnection(deck)
     }
@@ -314,6 +325,7 @@ class DeckConnectionManager(
                             _syncedChunksCount.value = 0
                             _lastSavedRecording.value = null
                         }
+                        reconcileDiscordState(discord)
                         _discordState.value = discord
                     } else if (event?.eventType == "audio_routing_state" && event.data != null) {
                         val routing = json.decodeFromJsonElement<AudioRoutingStateData>(event.data)
@@ -335,6 +347,47 @@ class DeckConnectionManager(
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing wire message", e)
         }
+    }
+
+    /**
+     * Defensive mirror of the daemon's Discord reconciliation. The daemon owns the
+     * authoritative stop (it has a 10s grace period); this guarantees the phone's
+     * own AudioRecord is released even if that never arrives.
+     */
+    private fun reconcileDiscordState(state: DiscordVcStateData) {
+        val now = SystemClock.elapsedRealtime()
+
+        // Authoritative: the daemon reports capture off. Honour it once the local
+        // start has had time to reach the daemon (events arrive about every 3s).
+        if (!state.isMicActive && phoneMicStreamer.isLive()) {
+            val startedAt = micStartedAtMs
+            if (startedAt >= 0 && now - startedAt > MIC_STATE_STALE_MS) {
+                Log.i(TAG, "Daemon reports mic inactive; releasing local capture")
+                micStartedAtMs = -1L
+                phoneMicStreamer.stopStreaming()
+            }
+        }
+
+        if (state.inVc) {
+            vcAbsentSinceMs = -1L
+            vcReconcileSent = false
+            return
+        }
+
+        if (vcAbsentSinceMs < 0L) {
+            vcAbsentSinceMs = now
+            return
+        }
+        if (vcReconcileSent || now - vcAbsentSinceMs < VC_LEAVE_GRACE_MS) return
+
+        vcReconcileSent = true
+        Log.i(TAG, "Discord VC ended; defensively stopping phone mic and VC recording")
+        if (phoneMicStreamer.isLive()) {
+            micStartedAtMs = -1L
+            phoneMicStreamer.stopStreaming()
+        }
+        if (state.isMicActive) sendCommand("discord_mic_stop")
+        if (state.isRecording) sendCommand("discord_record_stop")
     }
 
     private suspend fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
@@ -396,6 +449,9 @@ class DeckConnectionManager(
         activeWebSocket = null
         reconnectJob?.cancel()
         reconnectJob = null
+        vcAbsentSinceMs = -1L
+        vcReconcileSent = false
+        micStartedAtMs = -1L
 
         failPendingCallbacks("Connection lost")
         _liveMetrics.value = null
@@ -518,6 +574,7 @@ class DeckConnectionManager(
     fun startPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null): Boolean {
         val started = phoneMicStreamer.startStreaming()
         if (started) {
+            micStartedAtMs = SystemClock.elapsedRealtime()
             sendCommand("discord_mic_start", null, onResult)
         } else {
             onResult?.invoke(
@@ -533,6 +590,7 @@ class DeckConnectionManager(
 
     fun stopPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
         if (!phoneMicStreamer.isLive()) return
+        micStartedAtMs = -1L
         phoneMicStreamer.stopStreaming()
         sendCommand("discord_mic_stop", null, onResult)
     }

@@ -115,7 +115,9 @@ fun DeckScreen(
                 modifier = Modifier.padding(bottom = 16.dp)
             )
 
-            if (discordState?.inVc == true) {
+            if (discordState != null &&
+                (discordState.inVc || discordState.isRecording || discordState.isMicActive)
+            ) {
                 DiscordVcCard(
                     discordState = discordState,
                     syncedChunksCount = syncedChunksCount,
@@ -849,11 +851,11 @@ fun DiscordVcCard(
                         modifier = Modifier
                             .size(10.dp)
                             .clip(CircleShape)
-                            .background(DeckSuccess)
+                            .background(if (discordState.inVc) DeckSuccess else DeckWarning)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Discord Voice Active",
+                        text = if (discordState.inVc) "Discord Voice Active" else "Discord VC ended",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
                     if (discordState.isRecording) {
