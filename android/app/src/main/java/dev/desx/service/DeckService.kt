@@ -97,13 +97,17 @@ class DeckService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_MIC_ON -> {
-                if (promoteForeground(mic = true)) {
-                    if (!session.applyMicOn()) {
-                        promoteForeground(mic = false)
-                    }
-                } else {
+                if (!promoteForeground(mic = true)) {
                     Log.w(TAG, "OS refused microphone foreground type; not starting capture")
-                    session.applyMicOff()
+                    session.reportMicError("Microphone foreground service unavailable")
+                    session.forceStopMic()
+                    serviceScope.launch { promoteForeground(mic = false) }
+                    return START_NOT_STICKY
+                }
+                session.startMic { ok, _ ->
+                    if (!ok) {
+                        serviceScope.launch { promoteForeground(mic = false) }
+                    }
                 }
             }
 

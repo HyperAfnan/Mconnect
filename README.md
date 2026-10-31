@@ -56,6 +56,24 @@ desx/
 
 See the full implementation plan in [`docs/plan.md`](docs/plan.md).
 
+The plan is historical; current behaviour, gaps, and subsystem detail live in the documentation set below.
+
+---
+
+## 📚 Documentation
+
+Start at [`docs/README.md`](docs/README.md) for the full index and reading paths.
+
+| I want to… | Read |
+|---|---|
+| Install, upgrade, or recover the daemon | [`docs/operations.md`](docs/operations.md) |
+| Fix a problem | [`docs/troubleshooting.md`](docs/troubleshooting.md) |
+| Understand the system | [`docs/architecture.md`](docs/architecture.md) |
+| Work on the daemon / app | [`docs/daemon.md`](docs/daemon.md), [`docs/android-app.md`](docs/android-app.md) |
+| Understand the mic and recording pipeline | [`docs/audio.md`](docs/audio.md) |
+| Write another client | [`docs/protocol.md`](docs/protocol.md) and [`protocol/v1.md`](protocol/v1.md) |
+| Know what is not implemented / secure yet | [`docs/limitations.md`](docs/limitations.md), [`docs/security.md`](docs/security.md) |
+
 ---
 
 ## 🤖 Agent Guidelines

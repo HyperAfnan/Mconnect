@@ -29,7 +29,8 @@ enum class MicSourceMode(val displayName: String, val audioSource: Int) {
 
 class PhoneMicStreamer(
     private val context: Context,
-    private val onAudioChunk: (ByteArray, Int, Int) -> Unit
+    private val onAudioChunk: (ByteArray, Int, Int) -> Unit,
+    private val onCaptureStalled: (String) -> Unit = {}
 ) {
     constructor(context: Context, legacyOnAudioChunk: (ByteArray) -> Unit) : this(
         context,
@@ -120,6 +121,9 @@ class PhoneMicStreamer(
         // 960 samples @ 48kHz = 20ms of audio, 16-bit mono = 1920 bytes
         const val CHUNK_SAMPLES = 960
         const val CHUNK_SIZE_BYTES = CHUNK_SAMPLES * 2
+
+        private const val ZERO_READ_BACKOFF_MS = 10L
+        private const val MAX_CONSECUTIVE_ZERO_READS = 100
     }
 
     @SuppressLint("MissingPermission")
@@ -235,15 +239,31 @@ class PhoneMicStreamer(
                 val shortBuffer = ShortArray(CHUNK_SAMPLES)
                 val byteBuffer = ByteBuffer.allocate(CHUNK_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 var chunkCounter = 0
-                while (isActive && isStreaming.get()) {
+                var captureStalled: String? = null
+
+                capture@ while (isActive && isStreaming.get()) {
                     var offset = 0
+                    var zeroReads = 0
                     while (offset < shortBuffer.size && isActive && isStreaming.get()) {
                         val samplesRead = activeRecord.read(shortBuffer, offset, shortBuffer.size - offset)
-                        if (samplesRead > 0) {
-                            offset += samplesRead
-                        } else if (samplesRead < 0) {
-                            Log.w(TAG, "AudioRecord read error: $samplesRead")
-                            break
+                        when {
+                            samplesRead > 0 -> {
+                                offset += samplesRead
+                                zeroReads = 0
+                            }
+                            samplesRead < 0 -> {
+                                captureStalled = "AudioRecord read error ($samplesRead)"
+                                break@capture
+                            }
+                            else -> {
+                                zeroReads++
+                                if (zeroReads >= MAX_CONSECUTIVE_ZERO_READS) {
+                                    captureStalled =
+                                        "Microphone delivered no audio for ${ZERO_READ_BACKOFF_MS * MAX_CONSECUTIVE_ZERO_READS} ms"
+                                    break@capture
+                                }
+                                delay(ZERO_READ_BACKOFF_MS)
+                            }
                         }
                     }
                     if (offset == shortBuffer.size) {
@@ -311,6 +331,16 @@ class PhoneMicStreamer(
                             onAudioChunk(pcmPacketBuffer, 0, 1 + CHUNK_SIZE_BYTES)
                         }
                     }
+                }
+
+                val stallReason = captureStalled
+                if (stallReason != null && isStreaming.get()) {
+                    Log.w(TAG, "Capture stalled: $stallReason")
+                    isStreaming.set(false)
+                    _isStreamingFlow.value = false
+                    _micLevel.value = 0f
+                    releaseResources()
+                    onCaptureStalled(stallReason)
                 }
             }
 

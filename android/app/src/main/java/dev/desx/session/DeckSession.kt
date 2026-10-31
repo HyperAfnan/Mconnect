@@ -1,11 +1,7 @@
 package dev.desx.session
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
-import androidx.core.content.ContextCompat
-import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.model.DeckLayoutManager
 import dev.desx.pairing.PairedDeck
@@ -47,29 +43,25 @@ class DeckSession(context: Context) {
 
     /**
      * Called by [DeckService] only, after the foreground service has been promoted
-     * to the microphone type. Capture must not begin before that promotion.
+     * to the microphone type. Capture does not begin until the daemon accepts the
+     * start command (AUD-06).
      */
-    fun applyMicOn(): Boolean {
-        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            Log.w(TAG, "Refusing to start mic: RECORD_AUDIO not granted")
-            return false
-        }
-        if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
-            Log.w(TAG, "Refusing to start mic: deck not connected")
-            return false
-        }
-        return connectionManager.startPhoneMic()
+    fun startMic(onOutcome: (Boolean, String) -> Unit) {
+        connectionManager.startPhoneMic(onOutcome)
     }
 
     fun applyMicOff() {
         connectionManager.stopPhoneMic()
     }
 
+    fun reportMicError(message: String) {
+        connectionManager.reportMicError(message)
+    }
+
     /** Privacy guard used by onTaskRemoved and service teardown. */
     fun forceStopMic() {
-        if (connectionManager.phoneMicStreamer.isLive()) {
+        val daemonMicActive = connectionManager.discordState.value?.isMicActive == true
+        if (connectionManager.phoneMicStreamer.isLive() || daemonMicActive) {
             connectionManager.stopPhoneMic()
         }
     }

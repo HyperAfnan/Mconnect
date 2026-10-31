@@ -84,7 +84,15 @@ class MainActivity : ComponentActivity() {
                     val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
                     val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
                     val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
+                    val micError by connectionManager.micError.collectAsStateWithLifecycle()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
+
+                    LaunchedEffect(micError) {
+                        micError?.let { message ->
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                            connectionManager.clearMicError()
+                        }
+                    }
 
                     val recordAudioLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.RequestPermission()
@@ -284,7 +292,7 @@ class MainActivity : ComponentActivity() {
                                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                                         val turningOn = !session.isMicLive.value
                                         DeckService.setMic(this@MainActivity, turningOn)
-                                        callback(true, if (turningOn) "Microphone on" else "Microphone off")
+                                        callback(true, if (turningOn) "Starting microphone…" else "Microphone off")
                                     } else {
                                         recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }

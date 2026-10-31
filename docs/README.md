@@ -1,63 +1,120 @@
 # desx Documentation
 
-Welcome to the **desx** documentation. `desx` turns your mobile phone into an interactive wireless macro deck, telemetry monitor, and audio companion for Arch Linux.
+| | |
+|---|---|
+| **Audience** | Everyone |
+| **Status** | Implemented |
+| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
+| **Source of truth** | This page, `README.md`, `protocol/v1.md` |
+
+desx turns an Android phone into a control deck for an Arch Linux desktop. The phone runs a Kotlin/Compose app; the
+desktop runs `deckd`, a small Rust/Tokio daemon. They discover each other over mDNS, pair once with a QR code, then
+talk over a persistent WebSocket carrying commands, telemetry, and live microphone audio.
+
+This page is the map. It also defines the conventions every other page follows.
 
 ---
 
-## 🗺️ Feature Index & Status Matrix
+## Documentation map
 
-| Feature | Document | Status | Linux Subsystem | Android Subsystem |
-|---|---|---|---|---|
-| **Device Discovery & Pairing** | [`device-discovery-and-pairing.md`](./device-discovery-and-pairing.md) | ✅ Working | `mdns-sd`, ephemeral tokens, JWT | `NsdManager`, CameraX, Keystore |
-| **System Telemetry & Metrics** | [`system-telemetry-and-metrics.md`](./system-telemetry-and-metrics.md) | ✅ Working | `sysinfo`, `/proc` sampling | Compose radial gauges, Live Flow |
-| **RAM Tasks & Process Killer** | [`ram-process-manager.md`](./ram-process-manager.md) | ✅ Working | `/proc` scanner, `nix` signals, safety guard | Bottom sheet, kill chip, instant UI |
-| **OBS Studio Control** | [`obs-studio-integration.md`](./obs-studio-integration.md) | ✅ Working | `obws` (OBS-WebSocket v5), scene item toggles | Scene switcher row, Source Eye chips |
-| **Discord VC Call Recording** | [`discord-vc-recording.md`](./discord-vc-recording.md) | ✅ Working | PipeWire capture, `ffmpeg` 10s chunks, auto-clean | `OggOpusStitcher`, `Recordings/desx/` |
-| **Phone as Wireless Microphone** | [`phone-as-microphone.md`](./phone-as-microphone.md) | ✅ Working | `pacat`, PipeWire null-sink `desx_mic` | `AudioRecord` (AudioSource.MIC), AGC |
-| **Macro Deck Tiles & Actions** | [`macro-tiles-and-actions.md`](./macro-tiles-and-actions.md) | ✅ Working | D-Bus MPRIS, `pactl`, allowlisted actions | 4x3 haptic tile grid, Compose UI |
+| Page | Audience | Answers |
+|---|---|---|
+| [`architecture.md`](./architecture.md) | Contributors | How the pieces fit together; runtime and state model |
+| [`daemon.md`](./daemon.md) | Contributors, operators | `deckd` internals, CLI, config, storage, tray, workers |
+| [`android-app.md`](./android-app.md) | Contributors | App modules, navigation, session/FGS ownership, permissions |
+| [`protocol.md`](./protocol.md) | Integrators | Command and event catalogues, error codes, versioning |
+| [`connectivity.md`](./connectivity.md) | Contributors, operators | Discovery, pairing, authentication, reconnection |
+| [`audio.md`](./audio.md) | Contributors, operators | Phone microphone pipeline, jitter buffer, PipeWire, call recording |
+| [`features/`](./features/README.md) | Users, contributors | One page per user-facing capability |
+| [`operations.md`](./operations.md) | Operators | Install, upgrade, remove, health checks, recovery |
+| [`security.md`](./security.md) | Operators, auditors | Threat model, implemented controls, current gaps |
+| [`troubleshooting.md`](./troubleshooting.md) | Operators | Symptom → diagnosis → fix playbook |
+| [`development.md`](./development.md) | Contributors | Toolchain, build, test, conventions, release |
+| [`testing.md`](./testing.md) | Contributors | Test strategy and manual QA matrix |
+| [`limitations.md`](./limitations.md) | Everyone | What is not implemented or is known to be weak |
+| [`decisions/`](./decisions/README.md) | Contributors | Architecture decision records |
+| [`plan.md`](./plan.md) | — | Historical v1 roadmap |
+
+`protocol/v1.md` at the repository root is **normative** for the wire format. `docs/protocol.md` is a catalogue and
+index; if the two disagree, `protocol/v1.md` wins and `docs/protocol.md` is the bug.
 
 ---
 
-## 🏛️ System Architecture
+## Reading paths
 
-```mermaid
-flowchart TB
-    subgraph Phone [Android Device]
-        UI[Jetpack Compose Deck Screen]
-        AudioIn[AudioRecord VoIP DSP]
-        Stitcher[Ogg Opus Stream Stitcher]
-        MediaStorage[MediaStore Recordings/desx/]
-        ClientWS[OkHttp WebSocket Client]
-    end
+**Operator** — you want it running and healthy:
+[`operations.md`](./operations.md) → [`troubleshooting.md`](./troubleshooting.md) → [`security.md`](./security.md).
 
-    subgraph Desktop [Arch Linux Host]
-        Daemon[deckd Rust Daemon]
-        DBus[D-Bus / MPRIS / PulseAudio / PipeWire]
-        FFmpeg[FFmpeg Opus Segmenter]
-        OBS[OBS Studio WebSocket v5]
-        Pacat[pacat -> desx_mic virtual sink]
-    end
+**Contributor** — you are changing code:
+[`architecture.md`](./architecture.md) → [`daemon.md`](./daemon.md) / [`android-app.md`](./android-app.md) →
+[`development.md`](./development.md) → [`testing.md`](./testing.md). Read [`AGENTS.md`](../AGENTS.md) first.
 
-    ClientWS <===>|TLS / WebSocket :8765| Daemon
-    Daemon -->|Poll / Introspect| DBus
-    Daemon -->|Events & Controls| OBS
-    FFmpeg -->|10s Opus Chunks| Daemon
-    Daemon -->|discord_recording_chunk| ClientWS
-    ClientWS --> Stitcher --> MediaStorage
-    AudioIn -->|Raw PCM / Voice Chunks| ClientWS
-    ClientWS -->|Binary frames| Daemon
-    Daemon --> Pacat
+**Integrator** — you are writing another client:
+[`protocol.md`](./protocol.md) → [`protocol/v1.md`](../protocol/v1.md) → [`connectivity.md`](./connectivity.md) →
+[`audio.md`](./audio.md).
+
+---
+
+## Page template
+
+Every page in this directory starts with:
+
+```markdown
+# Title
+
+| | |
+|---|---|
+| **Audience** | ... |
+| **Status** | Implemented \| Partial \| Planned \| Historical |
+| **Verified against** | commit or working tree + date |
+| **Source of truth** | file paths |
+
+Summary paragraph: what this covers and what it deliberately does not.
+
+## ...
+## Failure modes
+## Verification
+## Related
 ```
 
----
+Conventions:
 
-## 📂 Documentation Directory Contents
+- No decorative emoji in headings.
+- Commands are fenced, and the working directory is stated when it is not the repository root.
+- Wire payloads are JSON; diagrams are Mermaid (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`).
+- Every behavioural claim about the code names the file that implements it.
+- Untested or unverified behaviour is either labelled as such or moved to [`limitations.md`](./limitations.md).
 
-- [`device-discovery-and-pairing.md`](./device-discovery-and-pairing.md): Zero-configuration discovery via mDNS and single-use QR pairing protocol.
-- [`system-telemetry-and-metrics.md`](./system-telemetry-and-metrics.md): Real-time CPU, RAM, and system load streaming.
-- [`ram-process-manager.md`](./ram-process-manager.md): Inspecting top memory-consuming processes and safe termination.
-- [`obs-studio-integration.md`](./obs-studio-integration.md): Remote control of scenes, sources, and recording state.
-- [`discord-vc-recording.md`](./discord-vc-recording.md): Automated Discord call recording, segmented streaming, desktop cleanup, and on-device Opus stitching.
-- [`phone-as-microphone.md`](./phone-as-microphone.md): Feeding phone microphone input into a virtual Linux microphone.
-- [`macro-tiles-and-actions.md`](./macro-tiles-and-actions.md): The responsive grid of macro tiles for system actions.
-- [`plan.md`](./plan.md): Initial project implementation roadmap.
+## Status legend
+
+| Status | Meaning |
+|---|---|
+| **Implemented** | Works today and is exercised on real hardware at least once |
+| **Partial** | Works, but with a documented gap or a workaround requirement |
+| **Planned** | Designed but not built |
+| **Historical** | Kept for context; not a description of current behaviour |
+
+## Maintenance contract
+
+1. A behaviour change and its documentation change ship together.
+2. When you touch a page, update its **Verified against** row (commit + date).
+3. Command and event catalogues are generated by hand from `actions/mod.rs`; re-check them whenever an action is
+   added or renamed.
+4. Do not link to `bugs.md` — it is gitignored and local-only. User-visible gaps belong in
+   [`limitations.md`](./limitations.md).
+
+## Repository at a glance
+
+```
+android/          Kotlin + Jetpack Compose client
+linux/deckd/      Rust + Tokio daemon
+protocol/v1.md    Normative wire protocol
+docs/             This documentation
+packaging/        systemd unit + install script
+```
+
+## Related
+
+- Root [`README.md`](../README.md) — project overview and quick start
+- [`AGENTS.md`](../AGENTS.md) — contribution rules, including the mandatory `HANDOFF.md` update
+- [`HANDOFF.md`](../HANDOFF.md) — current work state (not a specification)

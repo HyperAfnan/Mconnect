@@ -1,0 +1,196 @@
+# Audio Pipeline
+
+| | |
+|---|---|
+| **Audience** | Contributors, operators |
+| **Status** | Implemented |
+| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
+| **Source of truth** | `android/.../audio/`, `linux/deckd/src/actions/{discord,jitter_buffer}.rs`, `protocol/v1.md` §8-9 |
+
+The phone can act as the desktop microphone and can record Discord voice-channel audio to the phone. Both features
+share the same capture, framing, and lifecycle rules. This page covers the full signal chain, the start/stop contract,
+and the failure modes that matter in practice.
+
+## Signal chain
+
+```mermaid
+flowchart LR
+    subgraph Phone
+        A["AudioRecord\n48 kHz mono s16le\n960 samples / 20 ms"] --> B["DSP: gate, gain,\ntanh limiter"]
+        B --> C{"MediaCodec Opus\n48 kbps"}
+        C -- ok --> D["0x01 + Opus packet"]
+        C -- unavailable --> E["0x00 + 1920 B PCM"]
+    end
+    D --> F["WebSocket binary frame"]
+    E --> F
+    subgraph Daemon
+        F --> G{"classify_frame"}
+        G -- 0x01 --> H["opus::Decoder"]
+        H -- decode error --> I["20 ms silence frame"]
+        H -- ok --> J["PCM bytes"]
+        G -- 0x00/legacy --> J
+        J --> K["JitterBuffer\n3 prebuffer / 8 max"]
+        I --> K
+        K -- "20 ms cadence" --> L["pacat stdin"]
+    end
+    L --> M["desx_mic_sink\n(null sink, mono 48k)"]
+    M --> N["desx_mic\n(module-remap-source)"]
+    N --> O["Discord / OBS / any app"]
+```
+
+## Capture
+
+`PhoneMicStreamer` (`android/.../audio/PhoneMicStreamer.kt`):
+
+- Format: 48 kHz, mono, 16-bit little-endian; 960 samples = 20 ms per chunk.
+- Source selection: `MicSourceMode.MIC` by default (close-talk, universally available). The user can switch to
+  `CAMCORDER` (far-field). If the preferred source fails to initialise, the fallback order is
+  `CAMCORDER → VOICE_RECOGNITION → MIC`.
+- Hardware DSP: `NoiseSuppressor`, `AcousticEchoCanceler`, `AutomaticGainControl`, each attached to the recorder's
+  audio session and individually toggleable.
+- Software processing, per 20 ms chunk:
+  - Noise gate: if raw RMS < 35, attenuate by `(rawRms / 35)²` so room noise fades to digital silence.
+  - Gain: 0.5× to 3.0× (default 1.5×), set from the UI slider.
+  - Limiter: above ±28000, apply `28000 + 4767·tanh((x − 28000)/4767)` (and the mirrored negative branch) to avoid
+    hard clipping.
+- The processed chunk updates the VU meter every other chunk.
+
+## Encoding and framing
+
+- `OpusEncoderWrapper` uses `MediaCodec` with `audio/opus`, 48 kbps, complexity 5.
+- Successful encode → binary frame `0x01 || opus_packet`.
+- Encoder unavailable or encode failure → `0x00 || 1920 bytes s16le`.
+- The daemon classifies once (`classify_frame`) and never reinterprets an Opus payload as PCM. A decode failure
+  pushes one 20 ms concealment-silence frame instead of a noise burst.
+- Legacy un-prefixed PCM is still accepted for compatibility, except when its first byte is `0x01`.
+
+## Jitter buffer and playback
+
+`linux/deckd/src/actions/jitter_buffer.rs`:
+
+- Frame size 1920 bytes, prebuffer target 3 frames (60 ms), maximum 8 frames (160 ms).
+- Before the prebuffer target is reached, consumers receive comfort silence.
+- On starvation it re-enters prebuffering and returns silence rather than letting the pipe underrun.
+- Oldest frames are dropped when the queue exceeds the maximum, bounding latency.
+- All state sits behind a single mutex. This is deliberate: the earlier three-mutex design could deadlock producer
+  against consumer and wedge the entire WebSocket task (see [`decisions/0003`](./decisions/0003-single-mutex-jitter-buffer.md)).
+- A Tokio task pops one frame every 20 ms and writes it to `pacat` stdin at 100 ms latency, 40 ms process time.
+
+## PipeWire graph
+
+`start_phone_mic` (`linux/deckd/src/actions/discord.rs`):
+
+1. Remove stale `pacat` processes and `desx_mic` modules.
+2. `module-null-sink sink_name=desx_mic_sink` (mono, 48 kHz).
+3. `module-remap-source master=desx_mic_sink.monitor source_name=desx_mic`. The remap is what makes the node appear
+   as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
+4. Set `desx_mic` as the default source, unmute, and normalise volumes.
+5. Spawn `pacat --playback --device=desx_mic_sink --rate=48000 --channels=1`.
+6. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
+
+`stop_phone_mic` reverses all of it: stop the feeder, close stdin, kill `pacat`, unload modules, sweep for leftovers.
+
+## Start and stop contract
+
+Start is transactional and command-first:
+
+```mermaid
+sequenceDiagram
+    participant U as UI
+    participant S as DeckService
+    participant C as DeckConnectionManager
+    participant D as deckd
+    participant M as PhoneMicStreamer
+    U->>S: MIC_ON intent
+    S->>S: startForeground(connectedDevice|microphone)
+    S->>C: startPhoneMic()
+    C->>C: check RECORD_AUDIO + CONNECTED
+    C->>D: discord_mic_start
+    D-->>C: result
+    alt success
+        C->>M: startStreaming()
+        M-->>C: true
+    else failure or timeout
+        C->>D: discord_mic_stop (best effort)
+        C-->>U: error Toast
+    end
+```
+
+- A generation counter makes rapid On/Off/On taps converge: stale command results are ignored, and the newest intent
+  owns the state.
+- `stopPhoneMic` always sends `discord_mic_stop`, even if local capture is already stopped, so a desynced daemon is
+  corrected.
+- A stall (100 consecutive zero-byte reads, or a negative read) releases the recorder, effects, and codec, then tells
+  the manager to stop the daemon side and surface an error.
+- `onTaskRemoved` stops the microphone but keeps the connection.
+- Disconnect and socket loss release local capture and the daemon releases the virtual source.
+
+## Discord VC recording
+
+Detection (`detect_discord_state`) treats Discord as "in a VC" when `pactl list source-outputs` contains a
+`recStream` owned by `Discord` that is not corked. The channel title is read from the Niri window list.
+
+Recording:
+
+- `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `/tmp/desx_recordings/<session>/chunk_%04d.opus`.
+- Inputs: `@DEFAULT_SINK@.monitor` plus `desx_mic` **only when the phone mic is active** (mixed with `normalize=0`).
+  The laptop's own microphone is never captured.
+- Toggling the mic mid-recording finalizes the current ffmpeg process and restarts it with the next segment number, so
+  the segment sequence stays contiguous.
+- A dispatcher (1 s poll) base64-encodes completed segments and broadcasts `discord_recording_chunk`. The phone saves
+  them and acks; the daemon deletes the desktop copy on ack.
+- Stopping finalizes ffmpeg, sends the remaining segments with `is_last`, and the phone stitches them.
+
+Stitching (`OggOpusStitcher`): keeps the first `OpusHead`/`OpusTags`, strips headers from later chunks, unifies the
+stream serial and page sequence numbers, offsets granule positions, clears intermediate EOS flags, recomputes CRCs,
+then writes one file to `Recordings/desx/Discord_Call_<session>.opus` through MediaStore.
+
+VC-end reconciliation: the daemon records the last poll that saw a VC. After 10 seconds of continuous absence it stops
+the recording first and then the phone mic, and the next `discord_vc_state` carries both flags false. The client
+mirrors this and releases local capture. See [`decisions/0004`](./decisions/0004-vc-state-reconciliation.md).
+
+## Failure modes
+
+| Symptom | Root cause | Check |
+|---|---|---|
+| Mic silent only when the app is backgrounded | No microphone-typed foreground service | `dumpsys activity services dev.desx` |
+| Mic hot after Disconnect | Teardown skipped the streamer | Check `DeckConnectionManager.disconnect` |
+| Desktop hears nothing | `desx_mic` not the default source, or mic not active | `pactl get-default-source`, `pactl list short sources` |
+| Loud noise burst | Old bug: undecodable Opus replayed as PCM | Fixed; verify `Dropping undecodable Opus frame` in the journal |
+| Robotic / stuttering | Underruns, CPU starvation, or Wi-Fi jitter | `journalctl` queued_chunks, `pw-top`, CPU |
+| Recording empty | Wrong ffmpeg input or a muted sink | `journalctl` "Spawning ffmpeg …" lines |
+| Recording missing on phone | Stitch or MediaStore failure | logcat `OggOpusStitcher` |
+| Mic left on after leaving VC | Daemon reconciliation broken | `journalctl` "VC absent past grace period" |
+
+## Operations
+
+```bash
+# Is the virtual source present and default?
+pactl list short sources | grep desx
+pactl get-default-source
+
+# Watch the daemon side of the pipeline
+journalctl --user -u deckd -f | grep -E "Phone microphone|Decoded Opus|queued_chunks"
+
+# Find orphaned capture processes after a crash
+pgrep -af 'pacat|ffmpeg.*desx_recordings'
+```
+
+## Historical fixes
+
+These shape the current design and are why the code looks the way it does:
+
+- 16-bit sample misalignment produced full-scale noise; capture moved to `ShortArray` and explicit little-endian
+  serialisation.
+- Raw PCM writes starved PipeWire; the adaptive jitter buffer and 20 ms feeder replaced direct writes.
+- Monitor-only sources were ducked by Discord; `module-remap-source` fixed the node class.
+- The three-mutex jitter buffer could deadlock; it is now one mutex.
+- Undecodable Opus frames were replayed as PCM; the Opus branch is now terminal and emits silence.
+
+## Related
+
+- [`decisions/0002`](./decisions/0002-command-before-capture.md)
+- [`decisions/0003`](./decisions/0003-single-mutex-jitter-buffer.md)
+- [`decisions/0005`](./decisions/0005-chunked-recording-sync.md)
+- [`features/discord-recording.md`](./features/discord-recording.md)
+- [`protocol.md`](./protocol.md)

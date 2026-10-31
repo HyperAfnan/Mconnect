@@ -1,5 +1,8 @@
 # Implementation Plan — Linux Control Deck
 
+> **Historical.** This is the original v1 roadmap, kept for context. Current behaviour and status live in the
+> [documentation index](./README.md), [limitations](./limitations.md), and the per-subsystem pages.
+
 The goal for v1 is a native Android app that turns an old phone into a wireless control panel for your Arch Linux laptop. The desktop side runs a small Rust daemon that discovers the phone, accepts authenticated connections, and eventually executes system actions.
 
 I'd build the connection foundation first, then add controls. No AI, recording pipeline, elaborate desktop GUI, or multi-distro packaging in the first milestone.

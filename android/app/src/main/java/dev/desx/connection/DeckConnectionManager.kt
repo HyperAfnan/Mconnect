@@ -1,8 +1,11 @@
 package dev.desx.connection
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import dev.desx.audio.MicSourceMode
 import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
@@ -27,6 +30,7 @@ import okio.ByteString.Companion.toByteString
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 enum class ConnectionStatus {
     DISCONNECTED,
@@ -81,9 +85,19 @@ class DeckConnectionManager(
     private val _audioRoutingState = MutableStateFlow(AudioRoutingStateData())
     val audioRoutingState: StateFlow<AudioRoutingStateData> = _audioRoutingState.asStateFlow()
 
-    val phoneMicStreamer = PhoneMicStreamer(context) { bytes, offset, length ->
-        sendAudioChunk(bytes, offset, length)
-    }
+    private val _micError = MutableStateFlow<String?>(null)
+    val micError: StateFlow<String?> = _micError.asStateFlow()
+
+    val phoneMicStreamer = PhoneMicStreamer(
+        context,
+        onAudioChunk = { bytes, offset, length -> sendAudioChunk(bytes, offset, length) },
+        onCaptureStalled = { message ->
+            scope.launch {
+                stopPhoneMic()
+                reportMicError(message)
+            }
+        }
+    )
     val isMicStreaming: StateFlow<Boolean> = phoneMicStreamer.isStreamingFlow
     val micLevel: StateFlow<Float> = phoneMicStreamer.micLevel
     val micSourceMode: StateFlow<MicSourceMode> = phoneMicStreamer.currentSourceMode
@@ -119,6 +133,8 @@ class DeckConnectionManager(
     @Volatile private var vcAbsentSinceMs = -1L
     @Volatile private var vcReconcileSent = false
     @Volatile private var micStartedAtMs = -1L
+    @Volatile private var micWanted = false
+    private val micGeneration = AtomicLong(0)
 
     private data class PendingCommand(
         val action: String,
@@ -149,6 +165,8 @@ class DeckConnectionManager(
         vcAbsentSinceMs = -1L
         vcReconcileSent = false
         micStartedAtMs = -1L
+        micWanted = false
+        micGeneration.incrementAndGet()
 
         initiateConnection(deck)
     }
@@ -363,6 +381,8 @@ class DeckConnectionManager(
             val startedAt = micStartedAtMs
             if (startedAt >= 0 && now - startedAt > MIC_STATE_STALE_MS) {
                 Log.i(TAG, "Daemon reports mic inactive; releasing local capture")
+                micWanted = false
+                micGeneration.incrementAndGet()
                 micStartedAtMs = -1L
                 phoneMicStreamer.stopStreaming()
             }
@@ -383,6 +403,8 @@ class DeckConnectionManager(
         vcReconcileSent = true
         Log.i(TAG, "Discord VC ended; defensively stopping phone mic and VC recording")
         if (phoneMicStreamer.isLive()) {
+            micWanted = false
+            micGeneration.incrementAndGet()
             micStartedAtMs = -1L
             phoneMicStreamer.stopStreaming()
         }
@@ -452,6 +474,8 @@ class DeckConnectionManager(
         vcAbsentSinceMs = -1L
         vcReconcileSent = false
         micStartedAtMs = -1L
+        micWanted = false
+        micGeneration.incrementAndGet()
 
         failPendingCallbacks("Connection lost")
         _liveMetrics.value = null
@@ -571,36 +595,79 @@ class DeckConnectionManager(
         sendCommand("discord_record_toggle", null, onResult)
     }
 
-    fun startPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null): Boolean {
-        val started = phoneMicStreamer.startStreaming()
-        if (started) {
-            micStartedAtMs = SystemClock.elapsedRealtime()
-            sendCommand("discord_mic_start", null, onResult)
-        } else {
-            onResult?.invoke(
-                CommandResultPayload(
-                    false,
-                    "discord_mic_start",
-                    "Microphone permission required or recording failed"
-                )
-            )
+    fun reportMicError(message: String) {
+        _micError.value = message
+    }
+
+    fun clearMicError() {
+        _micError.value = null
+    }
+
+    /**
+     * Starts the phone microphone transactionally: the daemon must accept
+     * `discord_mic_start` before any local capture begins, and every failure
+     * undoes the other side.
+     */
+    fun startPhoneMic(onOutcome: (Boolean, String) -> Unit) {
+        val fail = { message: String ->
+            micWanted = false
+            _micError.value = message
+            onOutcome(false, message)
         }
-        return started
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            fail("Microphone permission required")
+            return
+        }
+        if (_status.value != ConnectionStatus.CONNECTED || activeWebSocket == null) {
+            fail("Not connected to daemon")
+            return
+        }
+        if (phoneMicStreamer.isLive()) {
+            micWanted = true
+            _micError.value = null
+            onOutcome(true, "Microphone already active")
+            return
+        }
+
+        micWanted = true
+        val generation = micGeneration.incrementAndGet()
+
+        sendCommand("discord_mic_start") { result ->
+            // A newer start/stop owns the state; never act on a stale result.
+            if (micGeneration.get() != generation) return@sendCommand
+
+            if (!result.success) {
+                sendCommand("discord_mic_stop")
+                fail(result.message)
+                return@sendCommand
+            }
+
+            scope.launch {
+                if (micGeneration.get() != generation) return@launch
+                if (phoneMicStreamer.startStreaming()) {
+                    micStartedAtMs = SystemClock.elapsedRealtime()
+                    _micError.value = null
+                    onOutcome(true, result.message)
+                } else {
+                    sendCommand("discord_mic_stop")
+                    fail("Microphone permission required or local capture failed")
+                }
+            }
+        }
     }
 
     fun stopPhoneMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
-        if (!phoneMicStreamer.isLive()) return
+        micWanted = false
+        micGeneration.incrementAndGet()
         micStartedAtMs = -1L
-        phoneMicStreamer.stopStreaming()
-        sendCommand("discord_mic_stop", null, onResult)
-    }
-
-    fun toggleDiscordMic(onResult: ((CommandResultPayload) -> Unit)? = null) {
         if (phoneMicStreamer.isLive()) {
-            stopPhoneMic(onResult)
-        } else {
-            startPhoneMic(onResult)
+            phoneMicStreamer.stopStreaming()
         }
+        _micError.value = null
+        sendCommand("discord_mic_stop", null, onResult)
     }
 
     fun toggleAutoAudioRouting(enabled: Boolean? = null, onResult: ((CommandResultPayload) -> Unit)? = null) {

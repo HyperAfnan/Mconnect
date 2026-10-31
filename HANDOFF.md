@@ -1,11 +1,32 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-30 (RST-01 fixed: jitter-buffer deadlock eliminated with a single-lock state)
+2026-10-31 (Documentation overhaul: 28-page production documentation set under `docs/`)
 
 > ⚠️ **Read `bugs.md` before starting work.** Fixed so far: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-07,
 > AUD-14, RST-01**. Next up: **AUD-06/AUD-08/AUD-09/AUD-10** (capture correctness) and **SEC-01…04**
 > (TLS, pairing approval, token storage, working revocation).
+>
+> Documentation now lives under [`docs/`](docs/README.md). Keep `docs/limitations.md` and
+> `docs/security.md` honest when behaviour changes.
+
+## 📚 Session 2026-10-31 — Documentation overhaul
+
+**What changed**
+- Restructured `docs/` into an audited set: index/conventions, architecture, daemon, android-app, protocol catalogue,
+  connectivity, audio, six feature pages, operations, security, troubleshooting, development, testing, limitations,
+  and six ADRs under `docs/decisions/`.
+- Deleted eight superseded pages after absorbing their content: both discovery drafts, and the old phone-mic,
+  recording, OBS, telemetry, process-manager, and macro-tile pages.
+- Corrected claims that never matched the code: plaintext `ws://` (not TLS), no JWT, no `obws`, no `sysinfo`, shell
+  `kill` (not `nix`), 2-column tile grid, 60/160 ms jitter buffer, `MIC` default source, and the actual conditional
+  ffmpeg inputs.
+- Added a docs audit pass: all relative links resolve; the command catalogue matches `actions/mod.rs`; the event
+  catalogue matches the five emitted event types; TLS/JWT mentions are explicitly qualified as gaps.
+- Root `README.md` gained a Documentation routing table; `docs/plan.md` is marked historical; HANDOFF links updated.
+- `bugs.md` stays gitignored and is not linked from committed docs; user-visible gaps live in
+  `docs/limitations.md`.
+
 
 ## 🔧 Session 2026-10-30 (3) — Jitter-buffer deadlock (RST-01)
 
@@ -156,7 +177,7 @@ empty on the desktop afterwards.
     - **Spectral Noise Gate Switch:** Software room gate toggle for silent-room black background.
     - **Volume Boost Slider:** Continuous gain control with dB readout.
   - Wired full preference persistence (`desx_audio_prefs`) in `MainActivity.kt` with immediate restoration on launch and reconnection.
-  - Updated comprehensive documentation in [`docs/phone-as-microphone.md`](docs/phone-as-microphone.md).
+  - Updated comprehensive documentation in [`docs/audio.md`](docs/audio.md) (formerly `docs/phone-as-microphone.md`).
   - Verified compilation (`assembleDebug` succeeded in 16s).
 
 ### 2. Core Audio Streaming Pipeline (Rock Solid):

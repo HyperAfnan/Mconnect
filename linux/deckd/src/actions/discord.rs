@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -35,9 +35,18 @@ static MIC_MODULE_IDS: LazyLock<Arc<Mutex<Vec<String>>>> =
 static PACAT_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+/// 20 ms of 48 kHz mono s16le PCM.
+const MIC_FRAME_BYTES: usize = 1920;
+const MIC_FRAME_SAMPLES: usize = 960;
+
+/// Concealment frame pushed when an Opus packet cannot be decoded.
+static SILENCE_FRAME: [u8; MIC_FRAME_BYTES] = [0u8; MIC_FRAME_BYTES];
+
+static OPUS_DECODE_ERRORS: AtomicU64 = AtomicU64::new(0);
+
 static JITTER_BUFFER: LazyLock<Arc<JitterBuffer>> = LazyLock::new(|| {
-    // 1920 bytes (20ms @ 48kHz mono 16-bit), 3 chunks prebuffer (60ms), 8 chunks max (160ms)
-    Arc::new(JitterBuffer::new(1920, 3, 8))
+    // 3 chunks prebuffer (60ms), 8 chunks max (160ms)
+    Arc::new(JitterBuffer::new(MIC_FRAME_BYTES, 3, 8))
 });
 
 static FEEDER_ABORT: LazyLock<Arc<Mutex<Option<tokio::task::AbortHandle>>>> =
@@ -722,46 +731,24 @@ pub async fn start_phone_mic() -> Result<String, String> {
     }
 }
 
-/// Writes incoming binary audio chunk (either Opus-compressed or raw PCM) to adaptive jitter buffer
-pub async fn write_phone_mic_chunk(chunk: &[u8]) {
-    if !IS_MIC_ACTIVE.load(Ordering::SeqCst) || chunk.is_empty() {
-        return;
+/// Wire framing for phone-mic binary frames.
+enum WireFrame<'a> {
+    Opus(&'a [u8]),
+    Pcm(&'a [u8]),
+}
+
+/// Splits the 1-byte wire prefix from an audio frame. `0x01` is always Opus and
+/// `0x00` is always prefixed PCM; any other leading byte is legacy un-prefixed PCM.
+fn classify_frame(chunk: &[u8]) -> Option<WireFrame<'_>> {
+    match *chunk.first()? {
+        0x01 if chunk.len() > 1 => Some(WireFrame::Opus(&chunk[1..])),
+        0x00 if chunk.len() > 1 => Some(WireFrame::Pcm(&chunk[1..])),
+        0x01 | 0x00 => None,
+        _ => Some(WireFrame::Pcm(chunk)),
     }
+}
 
-    if chunk[0] == 0x01 && chunk.len() > 1 {
-        // Opus compressed frame (Phase 3)
-        let opus_data = &chunk[1..];
-        let mut pcm_out = vec![0i16; 960];
-        let mut dec_lock = OPUS_DECODER.lock().await;
-        if let Some(decoder) = dec_lock.as_mut() {
-            if let Ok(samples) = decoder.decode(opus_data, &mut pcm_out, false) {
-                let mut byte_buf = Vec::with_capacity(samples * 2);
-                for s in &pcm_out[..samples] {
-                    byte_buf.extend_from_slice(&s.to_le_bytes());
-                }
-                let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
-                if count % 50 == 0 {
-                    let mut sum_squares = 0.0f64;
-                    for &sample in &pcm_out[..samples] {
-                        let val = sample as f64;
-                        sum_squares += val * val;
-                    }
-                    let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
-                    info!(chunk_num = count, opus_bytes = opus_data.len(), pcm_samples = samples, queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Decoded Opus phone mic frame");
-                }
-                JITTER_BUFFER.push(&byte_buf);
-                return;
-            }
-        }
-    }
-
-    // Fallback: Raw PCM (either with 0x00 flag or legacy 1920-byte payload)
-    let pcm_data = if chunk[0] == 0x00 && chunk.len() > 1 {
-        &chunk[1..]
-    } else {
-        chunk
-    };
-
+fn push_pcm_frame(pcm_data: &[u8]) {
     let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
     if count % 50 == 0 {
         let mut sum_squares = 0.0f64;
@@ -775,6 +762,63 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
         info!(chunk_num = count, bytes = pcm_data.len(), queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Buffered raw PCM phone mic chunk");
     }
     JITTER_BUFFER.push(pcm_data);
+}
+
+async fn decode_opus_frame(opus_data: &[u8]) {
+    let mut pcm_out = vec![0i16; MIC_FRAME_SAMPLES];
+
+    let decoded = {
+        let mut dec_lock = OPUS_DECODER.lock().await;
+        dec_lock
+            .as_mut()
+            .and_then(|decoder| decoder.decode(opus_data, &mut pcm_out, false).ok())
+    };
+
+    let Some(samples) = decoded else {
+        // Never reinterpret the compressed payload as PCM: that produced a
+        // full-scale noise burst on a single corrupt frame.
+        let errors = OPUS_DECODE_ERRORS.fetch_add(1, Ordering::SeqCst) + 1;
+        if errors == 1 || errors % 100 == 0 {
+            warn!(
+                errors = errors,
+                bytes = opus_data.len(),
+                "Dropping undecodable Opus frame; inserting concealment silence"
+            );
+        }
+        JITTER_BUFFER.push(&SILENCE_FRAME);
+        return;
+    };
+
+    let mut byte_buf = Vec::with_capacity(samples * 2);
+    for s in &pcm_out[..samples] {
+        byte_buf.extend_from_slice(&s.to_le_bytes());
+    }
+
+    let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
+    if count % 50 == 0 {
+        let mut sum_squares = 0.0f64;
+        for &sample in &pcm_out[..samples] {
+            let val = sample as f64;
+            sum_squares += val * val;
+        }
+        let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
+        info!(chunk_num = count, opus_bytes = opus_data.len(), pcm_samples = samples, queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Decoded Opus phone mic frame");
+    }
+    JITTER_BUFFER.push(&byte_buf);
+}
+
+/// Writes an incoming binary audio frame (Opus-compressed or raw PCM) to the
+/// adaptive jitter buffer.
+pub async fn write_phone_mic_chunk(chunk: &[u8]) {
+    if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+        return;
+    }
+
+    match classify_frame(chunk) {
+        None => {}
+        Some(WireFrame::Opus(opus_data)) => decode_opus_frame(opus_data).await,
+        Some(WireFrame::Pcm(pcm_data)) => push_pcm_frame(pcm_data),
+    }
 }
 
 /// Stops phone microphone and cleans up PipeWire modules
@@ -851,6 +895,27 @@ pub async fn toggle_phone_mic() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_classify_frame_wire_prefixes() {
+        assert!(classify_frame(&[]).is_none());
+        assert!(classify_frame(&[0x01]).is_none());
+        assert!(classify_frame(&[0x00]).is_none());
+
+        assert!(matches!(
+            classify_frame(&[0x01, 0xAA, 0xBB]),
+            Some(WireFrame::Opus(&[0xAA, 0xBB]))
+        ));
+        assert!(matches!(
+            classify_frame(&[0x00, 0x11, 0x22]),
+            Some(WireFrame::Pcm(&[0x11, 0x22]))
+        ));
+        // Legacy un-prefixed PCM that does not collide with a wire prefix.
+        assert!(matches!(
+            classify_frame(&[0x7F, 0x33]),
+            Some(WireFrame::Pcm(&[0x7F, 0x33]))
+        ));
+    }
 
     #[test]
     fn test_vc_absence_grace_window() {
