@@ -1,5 +1,15 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
+
+/// All mutable buffer state, guarded by a single mutex so there is exactly one
+/// lock order to reason about. The previous three-mutex layout allowed
+/// `push()` (ready_chunks → is_prebuffering) to deadlock against `pop_frame()`
+/// (is_prebuffering → ready_chunks) and wedge the whole WebSocket task.
+struct Inner {
+    byte_accumulator: Vec<u8>,
+    ready_chunks: VecDeque<Vec<u8>>,
+    is_prebuffering: bool,
+}
 
 /// A thread-safe adaptive jitter buffer designed for real-time 48kHz 16-bit mono PCM audio.
 /// Decouples network packet arrival jitter from sound server playback clock.
@@ -7,9 +17,7 @@ pub struct JitterBuffer {
     chunk_size: usize,
     target_prebuffer_chunks: usize,
     max_chunks: usize,
-    byte_accumulator: Mutex<Vec<u8>>,
-    ready_chunks: Mutex<VecDeque<Vec<u8>>>,
-    is_prebuffering: Mutex<bool>,
+    state: Mutex<Inner>,
 }
 
 impl JitterBuffer {
@@ -18,37 +26,49 @@ impl JitterBuffer {
     /// - `target_prebuffer_chunks`: chunks to accumulate before starting playback (e.g. 3 = 60ms).
     /// - `max_chunks`: maximum chunks to hold before dropping oldest to bound latency (e.g. 8 = 160ms).
     pub fn new(chunk_size: usize, target_prebuffer_chunks: usize, max_chunks: usize) -> Self {
+        assert!(chunk_size > 0, "jitter buffer chunk_size must be non-zero");
         Self {
             chunk_size,
             target_prebuffer_chunks,
             max_chunks,
-            byte_accumulator: Mutex::new(Vec::with_capacity(chunk_size * 4)),
-            ready_chunks: Mutex::new(VecDeque::with_capacity(max_chunks + 2)),
-            is_prebuffering: Mutex::new(true),
+            state: Mutex::new(Inner {
+                byte_accumulator: Vec::with_capacity(chunk_size * 4),
+                ready_chunks: VecDeque::with_capacity(max_chunks + 2),
+                is_prebuffering: true,
+            }),
         }
+    }
+
+    /// Recovers from poisoning so a single panic cannot turn every later audio
+    /// call into another panic.
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Pushes incoming network bytes into the buffer.
     /// Handles arbitrary byte lengths, slice reassembly, and frame boundary preservation.
     pub fn push(&self, data: &[u8]) {
-        let mut acc = self.byte_accumulator.lock().unwrap();
-        acc.extend_from_slice(data);
+        let mut inner = self.lock();
+        inner.byte_accumulator.extend_from_slice(data);
 
-        let mut ready = self.ready_chunks.lock().unwrap();
-        while acc.len() >= self.chunk_size {
-            let chunk = acc.drain(..self.chunk_size).collect::<Vec<u8>>();
-            ready.push_back(chunk);
+        while inner.byte_accumulator.len() >= self.chunk_size {
+            let chunk = inner
+                .byte_accumulator
+                .drain(..self.chunk_size)
+                .collect::<Vec<u8>>();
+            inner.ready_chunks.push_back(chunk);
         }
 
         // Drop oldest chunks if latency grows beyond max_chunks (e.g. after network pause burst)
-        while ready.len() > self.max_chunks {
-            ready.pop_front();
+        while inner.ready_chunks.len() > self.max_chunks {
+            inner.ready_chunks.pop_front();
         }
 
         // Release pre-buffering gate once target cushion is reached
-        if ready.len() >= self.target_prebuffer_chunks {
-            let mut prebuf = self.is_prebuffering.lock().unwrap();
-            *prebuf = false;
+        if inner.ready_chunks.len() >= self.target_prebuffer_chunks {
+            inner.is_prebuffering = false;
         }
     }
 
@@ -56,36 +76,35 @@ impl JitterBuffer {
     /// If the buffer is empty or pre-buffering, returns comfort silence (zeros)
     /// to prevent sound server underruns (xruns) and audible blast noise.
     pub fn pop_frame(&self) -> Vec<u8> {
-        let mut prebuf = self.is_prebuffering.lock().unwrap();
-        if *prebuf {
+        let mut inner = self.lock();
+        if inner.is_prebuffering {
             return vec![0u8; self.chunk_size];
         }
 
-        let mut ready = self.ready_chunks.lock().unwrap();
-        if let Some(frame) = ready.pop_front() {
-            frame
-        } else {
-            // Buffer starvation occurred: re-enter pre-buffering to rebuild jitter cushion
-            // and return comfort silence instead of letting the pipe starve.
-            *prebuf = true;
-            vec![0u8; self.chunk_size]
+        match inner.ready_chunks.pop_front() {
+            Some(frame) => frame,
+            None => {
+                // Buffer starvation occurred: re-enter pre-buffering to rebuild
+                // the jitter cushion and return comfort silence instead of
+                // letting the pipe starve.
+                inner.is_prebuffering = true;
+                vec![0u8; self.chunk_size]
+            }
         }
     }
 
     /// Resets the buffer to initial pre-buffering state and clears stored audio.
+    /// Clears in place so allocation capacity survives mic stop/start cycles.
     pub fn reset(&self) {
-        let mut acc = self.byte_accumulator.lock().unwrap();
-        acc.clear();
-        let mut ready = self.ready_chunks.lock().unwrap();
-        ready.clear();
-        let mut prebuf = self.is_prebuffering.lock().unwrap();
-        *prebuf = true;
+        let mut inner = self.lock();
+        inner.byte_accumulator.clear();
+        inner.ready_chunks.clear();
+        inner.is_prebuffering = true;
     }
 
     /// Returns current number of ready chunks waiting in the buffer.
     pub fn len(&self) -> usize {
-        let ready = self.ready_chunks.lock().unwrap();
-        ready.len()
+        self.lock().ready_chunks.len()
     }
 
     #[allow(dead_code)]
@@ -97,6 +116,10 @@ impl JitterBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn test_jitter_buffer_prebuffering_and_silence() {
@@ -151,5 +174,64 @@ mod tests {
         assert_eq!(jb.pop_frame(), vec![3, 3, 3, 3]);
         assert_eq!(jb.pop_frame(), vec![4, 4, 4, 4]);
         assert_eq!(jb.pop_frame(), vec![5, 5, 5, 5]);
+    }
+
+    #[test]
+    fn test_reset_restores_initial_state() {
+        let jb = JitterBuffer::new(4, 2, 4);
+        jb.push(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(jb.len(), 2);
+
+        jb.reset();
+        assert_eq!(jb.len(), 0);
+        // Back to comfort silence, not queued audio.
+        assert_eq!(jb.pop_frame(), vec![0u8; 4]);
+    }
+
+    #[test]
+    #[should_panic(expected = "chunk_size must be non-zero")]
+    fn test_zero_chunk_size_rejected() {
+        let _ = JitterBuffer::new(0, 3, 8);
+    }
+
+    /// Regression guard for RST-01: the old three-mutex layout could deadlock
+    /// producer against consumer. Any future reintroduction of nested locks
+    /// should make this fail instead of hanging the suite.
+    #[test]
+    fn test_concurrent_push_pop_does_not_deadlock() {
+        let jb = Arc::new(JitterBuffer::new(16, 2, 8));
+        let producer_done = Arc::new(AtomicBool::new(false));
+        let consumer_done = Arc::new(AtomicBool::new(false));
+
+        let producer = {
+            let jb = Arc::clone(&jb);
+            let done = Arc::clone(&producer_done);
+            thread::spawn(move || {
+                for i in 0..200_000usize {
+                    jb.push(&(i as u32).to_le_bytes());
+                }
+                done.store(true, Ordering::SeqCst);
+            })
+        };
+
+        let consumer = {
+            let jb = Arc::clone(&jb);
+            let done = Arc::clone(&consumer_done);
+            thread::spawn(move || {
+                for _ in 0..400_000usize {
+                    let _ = jb.pop_frame();
+                }
+                done.store(true, Ordering::SeqCst);
+            })
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(producer_done.load(Ordering::SeqCst) && consumer_done.load(Ordering::SeqCst)) {
+            assert!(Instant::now() < deadline, "jitter buffer deadlocked");
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        producer.join().unwrap();
+        consumer.join().unwrap();
     }
 }

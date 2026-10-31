@@ -1,11 +1,30 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-30 (AUD-03/AUD-04/AUD-05 fixed: daemon-side VC reconciliation + defensive client mirror)
+2026-10-30 (RST-01 fixed: jitter-buffer deadlock eliminated with a single-lock state)
 
-> ⚠️ **Read `bugs.md` before starting work.** Most issues there are still open. Fixed so far: **AUD-01, AUD-02,
-> AUD-03, AUD-04, AUD-05, AUD-07, AUD-14**. The remaining CRITICAL item is **RST-01** (jitter-buffer deadlock),
-> followed by the security batch (SEC-01…04).
+> ⚠️ **Read `bugs.md` before starting work.** Fixed so far: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-07,
+> AUD-14, RST-01**. Next up: **AUD-06/AUD-08/AUD-09/AUD-10** (capture correctness) and **SEC-01…04**
+> (TLS, pairing approval, token storage, working revocation).
+
+## 🔧 Session 2026-10-30 (3) — Jitter-buffer deadlock (RST-01)
+
+**What changed**
+- **`linux/deckd/src/actions/jitter_buffer.rs`**: replaced the three independent mutexes (`byte_accumulator`,
+  `ready_chunks`, `is_prebuffering`) with a single `Mutex<Inner>`. The old layout had two lock orders —
+  `push()` took ready→prebuffering while `pop_frame()` took prebuffering→ready — which could deadlock a Tokio
+  worker pair permanently. Because `push()` is called inline from the WebSocket handler while holding
+  `OPUS_DECODER`, the hang also froze pings, commands and telemetry, not just audio.
+- Mutex poisoning now recovers via `into_inner()` instead of panicking on every later call.
+- `new()` asserts `chunk_size > 0` (a zero would spin the split loop forever).
+- Behaviour is unchanged: same pre-buffer gate, frame reassembly, oldest-drop latency bound, and comfort silence.
+
+**Tests** (`cargo test jitter_buffer`, hardware-free)
+- Kept the four existing semantic tests unchanged.
+- Added `test_concurrent_push_pop_does_not_deadlock` (200k producer / 400k consumer iterations on OS threads
+  with a 10s watchdog), `test_reset_restores_initial_state`, and `test_zero_chunk_size_rejected`.
+- **7/7 pass**, and 20 consecutive runs passed. `cargo build --release` succeeds.
+
 
 ## 🔧 Session 2026-10-30 (2) — Discord state reconciliation (AUD-03/04/05)
 
@@ -393,11 +412,10 @@ empty on the desktop afterwards.
 
 ## 🚀 Next Steps
 
-0. **Lifecycle fixes — DONE (2026-10-30):** AUD-01/02/03/04/05/14 (foreground service, app-scoped session,
-   unconditional audio release, daemon + client VC reconciliation). Still needs a live device run — see the
+0. **Fixed so far (2026-10-30):** AUD-01/02/03/04/05/07/14 and RST-01. Still needs a live device run — see the
    acceptance tests above. Next up:
-   - **RST-01:** fix the `JitterBuffer` ABBA lock-order inversion (`push`: ready→prebuf vs `pop_frame`: prebuf→ready) — it can deadlock phone-mic audio permanently.
    - **AUD-06/AUD-08/AUD-09/AUD-10:** send `discord_mic_start` before starting local capture, back off on `AudioRecord.read() == 0`, join the capture job before release, and never replay a failed Opus frame as raw PCM.
+   - **RST-02/RST-03/RST-06:** remove blocking `Child::wait()`/`pactl` calls from async critical sections, stop reconnecting to OBS every 3s, and replace the lossy 64-slot broadcast channel for recording chunks.
    - **SEC-01/SEC-02/SEC-03/SEC-04:** the transport is plaintext `ws://` (no TLS/pinning), `require_approval` is never enforced, `trusted_devices.toml` holds plaintext tokens at default permissions, and `devices --revoke` does not affect the running daemon.
 
 1. **Interactive Feature Verification:**
