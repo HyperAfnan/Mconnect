@@ -1,5 +1,5 @@
 [Unit]
-Description=desx Linux Control Deck Daemon
+Description=MConnect Linux Control Deck Daemon
 After=default.target network.target pipewire.service
 Wants=pipewire.service
 StartLimitIntervalSec=0

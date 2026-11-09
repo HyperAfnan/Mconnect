@@ -17,10 +17,13 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 @Composable
-fun DesxTheme(content: @Composable () -> Unit) {
+fun MConnectTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = DarkColorScheme,
         typography = Typography,
         content = content
     )
 }
+
+@Composable
+fun DesxTheme(content: @Composable () -> Unit) = MConnectTheme(content)

@@ -122,7 +122,7 @@ fun PairingScreen(
                                     onPairSuccess(payload)
                                 }
                             }.onFailure {
-                                scanError = "Invalid desx QR format"
+                                scanError = "Invalid MConnect QR format"
                             }
                         }
                     )

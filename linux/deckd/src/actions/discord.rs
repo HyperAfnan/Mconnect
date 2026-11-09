@@ -228,7 +228,7 @@ fn spawn_vc_ffmpeg(
     start_segment: usize,
     is_phone_mic_active: bool,
 ) -> Result<std::process::Child, String> {
-    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
     let _ = std::fs::create_dir_all(&session_dir);
     let pattern = session_dir.join("chunk_%04d.opus");
     let pattern_str = pattern.to_string_lossy().to_string();
@@ -294,7 +294,7 @@ async fn switch_recording_stream(is_phone_mic_active: bool) {
         }
     };
 
-    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
     let next_chunk = if let Ok(entries) = std::fs::read_dir(&session_dir) {
         entries
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -347,7 +347,7 @@ pub async fn start_vc_record() -> Result<String, String> {
         .unwrap_or(0);
 
     let session_id = format!("vc_{}", timestamp);
-    let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
     let _ = std::fs::create_dir_all(&session_dir);
 
     {
@@ -373,7 +373,7 @@ pub async fn start_vc_record() -> Result<String, String> {
 
     let _ = Command::new("notify-send")
         .arg("-i").arg("media-record")
-        .arg("desx Call Recording")
+        .arg("MConnect Call Recording")
         .arg(notif_msg)
         .spawn();
 
@@ -434,7 +434,7 @@ async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> 
 
     if sync_to_phone {
         if let Some(session_id) = session_id {
-            let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+            let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
             // Find remaining chunks in directory and send final chunk
             if let Ok(entries) = std::fs::read_dir(&session_dir) {
                 let mut files: Vec<PathBuf> = entries
@@ -469,14 +469,14 @@ async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> 
         )
     } else {
         (
-            "Recording stopped (phone disconnected) — segments kept in /tmp/desx_recordings",
+            "Recording stopped (phone disconnected) — segments kept in /tmp/mconnect_recordings",
             "Recording stopped; segments kept on desktop",
         )
     };
 
     let _ = Command::new("notify-send")
         .arg("-i").arg("document-save")
-        .arg("desx Call Recording")
+        .arg("MConnect Call Recording")
         .arg(notif_body)
         .spawn();
 
@@ -555,7 +555,7 @@ pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, Stri
         .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i as u64)))
         .ok_or_else(|| "Missing 'chunk_index' parameter".to_string())? as usize;
 
-    let chunk_path = PathBuf::from(format!("/tmp/desx_recordings/{}/chunk_{:04}.opus", session_id, chunk_index));
+    let chunk_path = PathBuf::from(format!("/tmp/mconnect_recordings/{}/chunk_{:04}.opus", session_id, chunk_index));
     if chunk_path.exists() {
         let _ = std::fs::remove_file(&chunk_path);
         info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk: deleted temporary file from desktop");
@@ -563,7 +563,7 @@ pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, Stri
 
     // If recording is stopped and folder is empty, remove session folder
     if !IS_RECORDING.load(Ordering::SeqCst) {
-        let session_dir = PathBuf::from(format!("/tmp/desx_recordings/{}", session_id));
+        let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
         if let Ok(mut entries) = std::fs::read_dir(&session_dir) {
             if entries.next().is_none() {
                 let _ = std::fs::remove_dir(&session_dir);
@@ -719,7 +719,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
 
         let _ = Command::new("notify-send")
             .arg("-i").arg("audio-input-microphone")
-            .arg("desx Phone Microphone")
+            .arg("MConnect Phone Microphone")
             .arg("Phone is now streaming microphone input to desktop")
             .spawn();
 
@@ -876,7 +876,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
 
     let _ = Command::new("notify-send")
         .arg("-i").arg("audio-input-microphone-muted")
-        .arg("desx Phone Microphone")
+        .arg("MConnect Phone Microphone")
         .arg("Phone microphone stopped")
         .spawn();
 

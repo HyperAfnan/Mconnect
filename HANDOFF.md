@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-10-31 (Documentation overhaul: 28-page production documentation set under `docs/`)
+2026-11-09 (Rebranding & Alignment: `bhang-bhosda` -> `MConnect`)
 
 > ⚠️ **Read `bugs.md` before starting work.** Fixed so far: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-07,
 > AUD-14, RST-01**. Next up: **AUD-06/AUD-08/AUD-09/AUD-10** (capture correctness) and **SEC-01…04**
@@ -9,6 +9,38 @@
 >
 > Documentation now lives under [`docs/`](docs/README.md). Keep `docs/limitations.md` and
 > `docs/security.md` honest when behaviour changes.
+
+## 🏷️ Session 2026-11-09 — Project & App Alignment to MConnect
+
+**What changed**
+- **Repository & Workspace Migration:**
+  - Renamed `/home/afnan/Projects/bhang-bhosda` to `/home/afnan/Projects/MConnect`.
+  - Maintained backward compatibility symlink `/home/afnan/Projects/bhang-bhosda -> /home/afnan/Projects/MConnect` to avoid breaking active sessions or tools.
+- **Android App (`android/`):**
+  - Updated app display name to `MConnect` in `strings.xml`.
+  - Updated notification channel and notification title strings to `MConnect session` and `MConnect`.
+  - Updated `DiscoveryScreen` header title to `MConnect`.
+  - Updated `PairingScreen` QR validation error message to `"Invalid MConnect QR format"`.
+  - Updated `OggOpusStitcher` public recording destination path to `Recordings/MConnect/` (`/sdcard/Recordings/MConnect/`).
+  - Added `MConnectTheme` in `Theme.kt` and `Theme.MConnect` in `themes.xml` (aliasing legacy `Theme.Desx` for backwards compatibility).
+  - Updated Gradle root project name to `"MConnect"` in `settings.gradle.kts`.
+  - Verified compilation: `./android/gradlew -p android assembleDebug` finished with **BUILD SUCCESSFUL**.
+- **Linux Control Daemon (`linux/deckd/`):**
+  - Updated package description in `Cargo.toml` to `"MConnect Linux Control Daemon for Arch Linux"`.
+  - Updated CLI about text, status banners, QR modal display, and trusted devices headers in `main.rs`.
+  - Updated system tray applet ID, window title, tooltip, and menu status text to `MConnect Control Deck` in `tray/mod.rs`.
+  - Updated pairing modal title, QR temporary file, and notifications to `MConnect` in `tray/qr_modal.rs`.
+  - Updated desktop call recording temporary session directory to `/tmp/mconnect_recordings/` and desktop notification strings to `MConnect Call Recording` and `MConnect Phone Microphone` in `actions/discord.rs`.
+  - Updated device hostname fallback to `mconnect-host` and resolved device name to `mconnect-linux`.
+  - Verified tests: `cargo test` passing **32/32 tests**.
+- **Systemd & Packaging:**
+  - Updated unit description in `packaging/deckd.service` and user service `~/.config/systemd/user/deckd.service` to `MConnect Linux Control Deck Daemon`.
+  - Updated installer script header in `packaging/install.sh`.
+- **Documentation & Protocols:**
+  - Updated `AGENTS.md` and `README.md` to reference `MConnect`.
+  - Updated wire specification in `protocol/v1.md` and docs index in `docs/README.md`.
+
+---
 
 ## 📚 Session 2026-10-31 — Documentation overhaul
 
@@ -109,7 +141,7 @@ empty on the desktop afterwards.
 
 
 ## 📌 Project Overview
-- **Name:** desx (Linux Control Deck)
+- **Name:** MConnect (Linux Control Deck)
 - **Goal:** Native Android app turning an old phone into a wireless macro and monitoring control panel for an Arch Linux laptop via a lightweight, secure Rust daemon (`deckd`).
 
 ---

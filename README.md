@@ -1,6 +1,6 @@
-# desx — Linux Control Deck
+# MConnect — Linux Control Deck
 
-**desx** is a lightweight, wireless control deck that turns an Android phone into a dedicated physical-style macro and monitoring panel for your Arch Linux desktop/laptop.
+**MConnect** is a lightweight, wireless control deck that turns an Android phone into a dedicated physical-style macro and monitoring panel for your Arch Linux desktop/laptop.
 
 The system pairs a native Android application with a minimal, resource-conscious Rust daemon (`deckd`) running in user-space on Arch Linux.
 
@@ -23,7 +23,7 @@ The system pairs a native Android application with a minimal, resource-conscious
 ## 📁 Repository Structure
 
 ```
-desx/
+MConnect/
 ├── android/            # Android client (Kotlin + Jetpack Compose)
 │   └── app/
 ├── linux/              # Linux daemon (Rust + Tokio)

@@ -42,7 +42,7 @@ fun DiscoveryScreen(
                 title = {
                     Column {
                         Text(
-                            text = "desx",
+                            text = "MConnect",
                             style = MaterialTheme.typography.headlineMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = DeckAccent

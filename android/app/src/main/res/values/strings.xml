@@ -1,9 +1,9 @@
 <resources>
-    <string name="app_name">desx</string>
+    <string name="app_name">MConnect</string>
 
-    <string name="notification_channel_session">desx session</string>
+    <string name="notification_channel_session">MConnect session</string>
     <string name="notification_channel_session_desc">Keeps the deck connection and phone microphone running in the background</string>
-    <string name="notification_title">desx</string>
+    <string name="notification_title">MConnect</string>
     <string name="notification_connected">Connected to %1$s</string>
     <string name="notification_mic_streaming">Microphone streaming to %1$s</string>
     <string name="notification_reconnecting">Reconnecting…</string>

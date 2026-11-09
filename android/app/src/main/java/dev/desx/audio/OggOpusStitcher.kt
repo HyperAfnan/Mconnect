@@ -53,7 +53,7 @@ object OggOpusStitcher {
 
         val sortedFiles = chunkFiles.sortedBy { it.name }
         val fileName = "Discord_Call_${sessionId}.opus"
-        var finalDisplayPath = "Recordings/desx/$fileName"
+        var finalDisplayPath = "Recordings/MConnect/$fileName"
         var outputUri: Uri? = null
         var outputStream: OutputStream? = null
 
@@ -64,7 +64,7 @@ object OggOpusStitcher {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
                     put(MediaStore.Audio.Media.TITLE, "Discord Call $sessionId")
                     put(MediaStore.Audio.Media.MIME_TYPE, "audio/ogg")
-                    put(MediaStore.Audio.Media.RELATIVE_PATH, "Recordings/desx")
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "Recordings/MConnect")
                     put(MediaStore.Audio.Media.IS_PENDING, 1)
                 }
                 outputUri = context.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, contentValues)
@@ -76,7 +76,7 @@ object OggOpusStitcher {
 
             // Fallback to direct public filesystem or app storage if MediaStore wasn't available
             if (outputStream == null) {
-                val publicRecordings = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS), "desx")
+                val publicRecordings = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS), "MConnect")
                 if (!publicRecordings.exists()) publicRecordings.mkdirs()
                 val targetFile = File(publicRecordings, fileName)
                 outputStream = FileOutputStream(targetFile)
@@ -109,7 +109,7 @@ object OggOpusStitcher {
             try {
                 MediaScannerConnection.scanFile(
                     context,
-                    arrayOf("/sdcard/Recordings/desx/$fileName", finalDisplayPath),
+                    arrayOf("/sdcard/Recordings/MConnect/$fileName", finalDisplayPath),
                     arrayOf("audio/ogg", "audio/opus"),
                     null
                 )

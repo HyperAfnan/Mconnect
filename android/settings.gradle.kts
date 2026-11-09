@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "desx-android"
+rootProject.name = "MConnect"
 include(":app")

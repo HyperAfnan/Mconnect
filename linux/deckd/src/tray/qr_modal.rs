@@ -37,7 +37,7 @@ pub fn spawn_qr_modal(
         let temp_dir = std::env::var("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir());
-        let qr_png_path = temp_dir.join("desx-pair-qr.png");
+        let qr_png_path = temp_dir.join("mconnect-pair-qr.png");
 
         if let Err(e) = render_qr_png(&qr_payload_str, &qr_png_path) {
             warn!("Failed to render QR PNG: {}", e);
@@ -53,13 +53,13 @@ pub fn spawn_qr_modal(
         let _ = Command::new("notify-send")
             .arg("-i")
             .arg("input-gaming")
-            .arg("desx Pairing Mode")
-            .arg(format!("Scan QR code on screen with desx app\nHost: {}\nEndpoint: {}", device_name, endpoint))
+            .arg("MConnect Pairing Mode")
+            .arg(format!("Scan QR code on screen with MConnect app\nHost: {}\nEndpoint: {}", device_name, endpoint))
             .spawn();
 
         let child_res = Command::new("feh")
             .arg("--title")
-            .arg("desx — Pair Device (Scan with Phone)")
+            .arg("MConnect — Pair Device (Scan with Phone)")
             .arg("--geometry")
             .arg("420x420")
             .arg("--auto-zoom")
@@ -70,10 +70,10 @@ pub fn spawn_qr_modal(
             .or_else(|_| {
                 Command::new("zenity")
                     .arg("--info")
-                    .arg("--title=desx — Pair Device")
+                    .arg("--title=MConnect — Pair Device")
                     .arg(format!("--icon={}", qr_png_path.display()))
                     .arg(format!(
-                        "--text=Scan this QR code using the desx Android App.\n\nHost: {}\nEndpoint: {}\nValid for: 60s",
+                        "--text=Scan this QR code using the MConnect Android App.\n\nHost: {}\nEndpoint: {}\nValid for: 60s",
                         device_name, endpoint
                     ))
                     .spawn()
@@ -121,7 +121,7 @@ pub fn spawn_qr_modal(
                 let _ = Command::new("notify-send")
                     .arg("-i")
                     .arg("input-gaming")
-                    .arg("desx Control Deck")
+                    .arg("MConnect Control Deck")
                     .arg("Pairing successful! Phone connected.")
                     .spawn();
 
@@ -139,7 +139,7 @@ pub fn spawn_qr_modal(
                 let _ = Command::new("notify-send")
                     .arg("-i")
                     .arg("dialog-warning")
-                    .arg("desx Control Deck")
+                    .arg("MConnect Control Deck")
                     .arg("Pairing request timed out.")
                     .spawn();
 

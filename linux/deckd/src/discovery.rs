@@ -34,7 +34,7 @@ impl DiscoveryAdvertiser {
         let raw_host = hostname::get()
             .ok()
             .and_then(|h| h.into_string().ok())
-            .unwrap_or_else(|| "desx-host".to_string());
+            .unwrap_or_else(|| "mconnect-host".to_string());
         let host_name = format!("{}.local.", raw_host.trim_end_matches(".local."));
 
         let service_info = ServiceInfo::new(
@@ -83,7 +83,7 @@ mod tests {
     #[test]
     fn test_advertiser_lifecycle() {
         let id = Uuid::new_v4();
-        let adv = DiscoveryAdvertiser::start("desx-test", 8765, &id);
+        let adv = DiscoveryAdvertiser::start("mconnect-test", 8765, &id);
         assert!(adv.is_ok());
         if let Ok(adv) = adv {
             adv.stop();

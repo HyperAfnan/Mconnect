@@ -7,7 +7,7 @@ BIN_DIR="${HOME}/.local/bin"
 SERVICE_DIR="${HOME}/.config/systemd/user"
 
 echo "========================================="
-echo " desx Linux Daemon (deckd) Installer"
+echo " MConnect Linux Daemon (deckd) Installer"
 echo "========================================="
 
 echo "[1/4] Building release binary..."

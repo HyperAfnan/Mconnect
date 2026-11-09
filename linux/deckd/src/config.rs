@@ -86,7 +86,7 @@ impl DeviceConfig {
                     .ok()
                     .and_then(|h| h.into_string().ok())
             })
-            .unwrap_or_else(|| "desx-linux".to_string())
+            .unwrap_or_else(|| "mconnect-linux".to_string())
     }
 }
 

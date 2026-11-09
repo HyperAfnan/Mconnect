@@ -21,11 +21,11 @@ pub struct DeckTray {
 
 impl Tray for DeckTray {
     fn id(&self) -> String {
-        "desx-deckd".to_string()
+        "mconnect-deckd".to_string()
     }
 
     fn title(&self) -> String {
-        "desx Control Deck".to_string()
+        "MConnect Control Deck".to_string()
     }
 
     fn category(&self) -> Category {
@@ -56,7 +56,7 @@ impl Tray for DeckTray {
         };
 
         ToolTip {
-            title: "desx Control Deck".to_string(),
+            title: "MConnect Control Deck".to_string(),
             description: desc,
             icon_name: self.icon_name(),
             icon_pixmap: Vec::new(),
@@ -70,7 +70,7 @@ impl Tray for DeckTray {
         let status_text = if count > 0 {
             format!("🟢 Active: {}", last_device.as_deref().unwrap_or("Phone connected"))
         } else {
-            "⚪ desx Ready (0 connected)".to_string()
+            "⚪ MConnect Ready (0 connected)".to_string()
         };
 
         let (trusted, _) = TrustedDevices::load_or_create(&self.config_dir).unwrap_or_default();
@@ -168,7 +168,7 @@ impl Tray for DeckTray {
                         .arg(&endpoint_copy)
                         .spawn();
                     let _ = Command::new("notify-send")
-                        .arg("desx")
+                        .arg("MConnect")
                         .arg(format!("Copied {} to clipboard", endpoint_copy))
                         .spawn();
                 }),

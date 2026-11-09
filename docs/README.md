@@ -1,4 +1,4 @@
-# desx Documentation
+# MConnect Documentation
 
 | | |
 |---|---|
@@ -7,7 +7,7 @@
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
 | **Source of truth** | This page, `README.md`, `protocol/v1.md` |
 
-desx turns an Android phone into a control deck for an Arch Linux desktop. The phone runs a Kotlin/Compose app; the
+MConnect turns an Android phone into a control deck for an Arch Linux desktop. The phone runs a Kotlin/Compose app; the
 desktop runs `deckd`, a small Rust/Tokio daemon. They discover each other over mDNS, pair once with a QR code, then
 talk over a persistent WebSocket carrying commands, telemetry, and live microphone audio.
 

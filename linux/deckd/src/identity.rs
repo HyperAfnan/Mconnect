@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn test_identity_creation_and_load() {
-        let temp_dir = std::env::temp_dir().join(format!("desx-test-{}", Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-test-{}", Uuid::new_v4()));
         let (id1, file_path) = DeviceIdentity::load_or_create(&temp_dir).expect("Create identity");
 
         assert!(file_path.exists());

@@ -1,6 +1,6 @@
 # Guidelines for AI Agents (AGENTS.md)
 
-Welcome to **desx**. All AI coding agents working on this codebase must adhere to the rules and conventions established in this document.
+Welcome to **MConnect**. All AI coding agents working on this codebase must adhere to the rules and conventions established in this document.
 
 ---
 
@@ -22,7 +22,7 @@ Whenever you work on this codebase, **you must maintain and update [`HANDOFF.md`
 
 ## 🏗️ 2. Project Architecture & Standards
 
-- **Project Name:** `desx`
+- **Project Name:** `MConnect`
 - **Linux Daemon (`linux/deckd`):**
   - Language: Rust (Tokio runtime)
   - Focus: Minimal footprint (< 20MB idle RSS), zero unneeded polling, safe resource cleanup.

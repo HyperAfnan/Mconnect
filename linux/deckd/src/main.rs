@@ -24,8 +24,8 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
     name = "deckd",
     author = "Afnan",
     version = env!("CARGO_PKG_VERSION"),
-    about = "desx Linux Control Daemon — Arch Linux desktop controller",
-    long_about = "Lightweight background daemon for desx that turns an Android device into a wireless control deck for Arch Linux."
+    about = "MConnect Linux Control Daemon — Arch Linux desktop controller",
+    long_about = "Lightweight background daemon for MConnect that turns an Android device into a wireless control deck for Arch Linux."
 )]
 struct Cli {
     /// Path to a custom configuration TOML file
@@ -136,7 +136,7 @@ async fn main() -> ExitCode {
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
                 } else {
                     println!("=========================================");
-                    println!(" desx Linux Daemon (deckd) Status");
+                    println!(" MConnect Linux Daemon (deckd) Status");
                     println!("=========================================");
                     println!("Daemon ID:       {}", ident.daemon_id);
                     println!("Device Name:     {}", cfg.device.resolved_name());
@@ -182,8 +182,8 @@ async fn main() -> ExitCode {
 
                 match session.render_terminal_qr() {
                     Ok(qr_art) => {
-                        println!("\n=== desx One-Time Pairing Code ===");
-                        println!("Scan this QR code using the desx Android App:\n");
+                        println!("\n=== MConnect One-Time Pairing Code ===");
+                        println!("Scan this QR code using the MConnect Android App:\n");
                         println!("{qr_art}");
                         println!("\nDaemon ID:      {}", ident.daemon_id);
                         println!("Device Name:    {}", cfg.device.resolved_name());
@@ -237,7 +237,7 @@ async fn main() -> ExitCode {
                 }
 
                 println!("=========================================");
-                println!(" desx Trusted Paired Devices (Total: {})", trusted.devices.len());
+                println!(" MConnect Trusted Paired Devices (Total: {})", trusted.devices.len());
                 println!("=========================================");
                 if trusted.devices.is_empty() {
                     println!("No devices paired yet. Run 'deckd pair' to pair a phone.");
@@ -273,7 +273,7 @@ async fn main() -> ExitCode {
         daemon_id = %identity_arc.daemon_id,
         friendly_name = %friendly_name,
         bind = format!("{}:{}", config_arc.server.bind_address, config_arc.server.port),
-        "Starting desx daemon (deckd)"
+        "Starting MConnect daemon (deckd)"
     );
 
     info!(config = %config_path.display(), "Configuration active");
