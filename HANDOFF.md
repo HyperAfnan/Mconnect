@@ -1,11 +1,63 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 (Auto-Clipboard Sync Across Devices & Notification Bar Widget Live ✅)
+2026-11-11 (DeckScreen Decomposition & Modular Refactor Live ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🗂️ Session 2026-11-11 (14) — DeckScreen God-File Decomposed into Single-Responsibility Composables ✅
+
+**Objective:**
+Refactor and decompose the monolithic `DeckScreen.kt` (1,514 lines) into modular, single-responsibility composables without breaking state hoisting, callbacks, or styling tokens. In addition, establish "Tools & Devices" as the default first tab (Tab 0) and "Macro Deck" as the second tab (Tab 1).
+
+**Current State & Live Verification:**
+- **Android Application (`dev.desx.ui`):**
+  - Refactored `android/app/src/main/java/dev/desx/ui/DeckScreen.kt` from **1,514 lines down to 391 lines** (a ~74% reduction).
+  - Extracted 8 dedicated, single-responsibility composables in `dev.desx.ui`:
+    1. [`DeckHeader.kt`](android/app/src/main/java/dev/desx/ui/DeckHeader.kt) (92 lines): TopAppBar host status indicator, RAM telemetry pill, and disconnect button.
+    2. [`SystemMetricsSheet.kt`](android/app/src/main/java/dev/desx/ui/SystemMetricsSheet.kt) (185 lines): Modal bottom sheet for memory consumption and process termination.
+    3. [`DeckTileButton.kt`](android/app/src/main/java/dev/desx/ui/DeckTileButton.kt) (151 lines): Tactile physical keycap styling, animated scale press, micro-LED border, and haptic feedback.
+    4. [`DeckTileGrid.kt`](android/app/src/main/java/dev/desx/ui/DeckTileGrid.kt) (33 lines): Responsive 2-column grid layout for macro actions.
+    5. [`MicLevelMeter.kt`](android/app/src/main/java/dev/desx/ui/MicLevelMeter.kt) (53 lines): Multi-segment LED VU meter ladder with smooth decay.
+    6. [`AudioTuningSection.kt`](android/app/src/main/java/dev/desx/ui/AudioTuningSection.kt) (255 lines): Software mic gain slider, pickup mode filter chips, and hardware DSP toggles (NS, AEC, Noise Gate).
+    7. [`DiscordVcCard.kt`](android/app/src/main/java/dev/desx/ui/DiscordVcCard.kt) (234 lines): Discord call status, 10s segmented recording controls, phone mic toggle, and embedded tuning drawer.
+    8. [`ObsStudioCard.kt`](android/app/src/main/java/dev/desx/ui/ObsStudioCard.kt) (255 lines): OBS Studio scene switcher, source visibility toggles, recording, virtual cam, and window focus.
+  - Kotlin compilation: Clean pass (`compileReleaseKotlin` in 26s).
+  - Built signed release APK (`assembleRelease` + `apksigner` with debug keystore).
+  - Deployed to Realme RMX3868 device (`adb install -r`).
+  - Stopped Gradle daemons (`./android/gradlew -p android --stop`).
+- **Live Device Verification:**
+  - App launched cleanly on Realme device (`dev.desx.MainActivity`).
+  - Tab 0 ("Tools & Devices") selected and active on landing; all auxiliary cards render with correct spacing.
+  - Tab 1 ("Macro Deck") renders `DeckTileGrid` with tactile keycaps and responsive press animations.
+  - Captured live screenshots:
+    - `deck_refactored_live.png`: Tools & Devices tab active with `BluetoothAudioCard`, `NotificationSyncCard`, `ClipboardControlCard`, `CameraControlCard`.
+    - `deck_refactored_macro.png`: Macro Deck tab active with tactile 2-column grid.
+- **Linux Control Daemon (`linux/deckd`):**
+  - Unchanged; all 43 unit tests pass (`cargo test`). Running under systemd (`PID 2131345`, 1.7 MB RSS).
+
+**Recent Changes:**
+- `android/app/src/main/java/dev/desx/ui/DeckHeader.kt`: Extracted top bar and host status telemetry.
+- `android/app/src/main/java/dev/desx/ui/SystemMetricsSheet.kt`: Extracted modal bottom sheet for process monitoring.
+- `android/app/src/main/java/dev/desx/ui/DeckTileButton.kt`: Extracted individual tactile macro button component.
+- `android/app/src/main/java/dev/desx/ui/DeckTileGrid.kt`: Extracted macro grid container.
+- `android/app/src/main/java/dev/desx/ui/MicLevelMeter.kt`: Extracted audio level VU meter.
+- `android/app/src/main/java/dev/desx/ui/AudioTuningSection.kt`: Extracted microphone DSP tuning controls.
+- `android/app/src/main/java/dev/desx/ui/DiscordVcCard.kt`: Extracted Discord call card.
+- `android/app/src/main/java/dev/desx/ui/ObsStudioCard.kt`: Extracted OBS Studio card.
+- `android/app/src/main/java/dev/desx/ui/DeckScreen.kt`: Trimmed down from 1,514 to 391 lines; reordered tabs to set "Tools & Devices" as Tab 0 and "Macro Deck" as Tab 1.
+
+**Decisions & Rationales:**
+- **Flat Package Alignment (`dev.desx.ui`):** By placing the newly extracted files directly alongside existing cards (`BluetoothAudioCard.kt`, `CameraControlCard.kt`, `ClipboardControlCard.kt`, `NotificationSyncCard.kt`, `NotificationFilterSheet.kt`), the entire UI component layer follows a single, consistent convention without nested package clutter or complex import paths.
+- **Pure Composable Extraction with Zero Contract Breaking:** All parameter signatures, callback types, and state hoisting were preserved exactly as-is, ensuring `MainActivity.kt` and `DeckSession.kt` required zero modifications.
+
+**Next Steps:**
+- Address any remaining lifecycle or reconnection edge cases documented in `bugs.md` (e.g. `LIF-01`, `CON-01`).
+- Continue monitoring daemon RSS and ensure daemon remains < 20MB under sustained usage.
+
+---
 
 ## 📋 Session 2026-11-11 (13) — Auto-Clipboard Sync Across Devices & Notification Bar Widget Fully Implemented & Live ✅
 
