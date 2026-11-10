@@ -148,27 +148,6 @@ fun DeckScreen(
                             text = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        Icons.Default.GridView,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        "Macro Deck",
-                                        fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                }
-                            },
-                            selectedContentColor = DeckAccent,
-                            unselectedContentColor = DeckTextSecondary
-                        )
-
-                        Tab(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            text = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
                                         Icons.Default.Tune,
                                         contentDescription = null,
                                         modifier = Modifier.size(18.dp)
@@ -176,7 +155,7 @@ fun DeckScreen(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         "Tools & Devices",
-                                        fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal
                                     )
                                     if (isCameraStreaming || discordState?.isMicActive == true || audioRoutingState.isConnected) {
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -192,13 +171,34 @@ fun DeckScreen(
                             selectedContentColor = DeckAccent,
                             unselectedContentColor = DeckTextSecondary
                         )
+
+                        Tab(
+                            selected = selectedTab == 1,
+                            onClick = { selectedTab = 1 },
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Default.GridView,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        "Macro Deck",
+                                        fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                            },
+                            selectedContentColor = DeckAccent,
+                            unselectedContentColor = DeckTextSecondary
+                        )
                     }
                 }
             },
             containerColor = DeckDarkBg
         ) { padding ->
             when (selectedTab) {
-                0 -> {
+                1 -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -214,7 +214,7 @@ fun DeckScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 12.dp)
-                                    .clickable { selectedTab = 1 }
+                                    .clickable { selectedTab = 0 }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -253,7 +253,7 @@ fun DeckScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 12.dp)
-                                    .clickable { selectedTab = 1 }
+                                    .clickable { selectedTab = 0 }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -291,7 +291,7 @@ fun DeckScreen(
                         )
                     }
                 }
-                1 -> {
+                0 -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
