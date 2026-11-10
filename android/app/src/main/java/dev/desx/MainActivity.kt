@@ -86,12 +86,34 @@ class MainActivity : ComponentActivity() {
                     val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
                     val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
                     val micError by connectionManager.micError.collectAsStateWithLifecycle()
+                    val cameraState by connectionManager.cameraState.collectAsStateWithLifecycle()
+                    val isCameraStreaming by connectionManager.isCameraStreaming.collectAsStateWithLifecycle()
+                    val isCameraTorchEnabled by connectionManager.isCameraTorchEnabled.collectAsStateWithLifecycle()
+                    val cameraLensFacing by connectionManager.cameraLensFacing.collectAsStateWithLifecycle()
+                    val cameraZoomRatio by connectionManager.cameraZoomRatio.collectAsStateWithLifecycle()
+                    val cameraError by connectionManager.cameraError.collectAsStateWithLifecycle()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
 
                     LaunchedEffect(micError) {
                         micError?.let { message ->
                             Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
                             connectionManager.clearMicError()
+                        }
+                    }
+
+                    LaunchedEffect(cameraError) {
+                        cameraError?.let { message ->
+                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+
+                    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission()
+                    ) { isGranted ->
+                        if (isGranted) {
+                            connectionManager.startCamera(this@MainActivity)
+                        } else {
+                            Toast.makeText(this@MainActivity, "Camera permission required for Virtual Camera", Toast.LENGTH_SHORT).show()
                         }
                     }
 
@@ -312,6 +334,23 @@ class MainActivity : ComponentActivity() {
                                 onRouteAudioNow = {
                                     connectionManager.routeToBluetoothNow()
                                 },
+                                cameraState = cameraState,
+                                isCameraStreaming = isCameraStreaming,
+                                isCameraTorchEnabled = isCameraTorchEnabled,
+                                cameraLensFacing = cameraLensFacing,
+                                cameraZoomRatio = cameraZoomRatio,
+                                cameraError = cameraError,
+                                onToggleCamera = {
+                                    if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        connectionManager.toggleCamera(this@MainActivity)
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                onToggleCameraTorch = { connectionManager.toggleCameraTorch() },
+                                onSwitchCameraLens = { connectionManager.switchCameraLens(this@MainActivity) },
+                                onSetCameraZoom = { zoom -> connectionManager.setCameraZoom(zoom) },
+                                onClearCameraError = { connectionManager.clearCameraError() },
                                 onDisconnect = {
                                     session.disconnect()
                                     currentScreen = ScreenState.DISCOVERY

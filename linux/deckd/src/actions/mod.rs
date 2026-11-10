@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod audio;
 pub mod audio_router;
+pub mod camera;
 pub mod discord;
 pub mod jitter_buffer;
 pub mod metrics;
@@ -61,6 +62,10 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
             audio_router::route_to_target_device_now().await
         }
         "audio_auto_route_get_state" => audio_router::get_auto_route_state().await,
+        "camera_start" => camera::start_camera(params).await,
+        "camera_stop" => camera::stop_camera().await,
+        "camera_set_control" => camera::set_camera_control(params).await,
+        "camera_get_state" => camera::get_camera_state().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

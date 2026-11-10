@@ -336,6 +336,7 @@ async fn handle_connection(
 
     if authenticated_device_id.is_some() {
         crate::actions::discord::reconcile_client_disconnect().await;
+        crate::actions::camera::reconcile_client_disconnect().await;
         {
             let mut count = state.connected_count.lock().unwrap();
             *count = count.saturating_sub(1);

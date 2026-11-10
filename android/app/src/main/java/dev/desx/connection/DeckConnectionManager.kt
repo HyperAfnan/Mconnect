@@ -9,6 +9,9 @@ import androidx.core.content.ContextCompat
 import dev.desx.audio.MicSourceMode
 import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
+import dev.desx.camera.CameraStreamClient
+import dev.desx.camera.PhoneCameraStreamer
+import androidx.lifecycle.LifecycleOwner
 import dev.desx.model.*
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
@@ -125,6 +128,37 @@ class DeckConnectionManager(
     fun setNoiseGate(enabled: Boolean) {
         phoneMicStreamer.setNoiseGate(enabled)
     }
+
+    private val _cameraState = MutableStateFlow(CameraStateData())
+    val cameraState: StateFlow<CameraStateData> = _cameraState.asStateFlow()
+
+    private val _cameraError = MutableStateFlow<String?>(null)
+    val cameraError: StateFlow<String?> = _cameraError.asStateFlow()
+
+    val cameraStreamClient = CameraStreamClient(
+        onConnected = { Log.i(TAG, "Camera stream socket connected and verified") },
+        onDisconnected = { reason ->
+            if (reason != null) {
+                Log.w(TAG, "Camera stream disconnected: $reason")
+                _cameraError.value = reason
+            }
+        }
+    )
+
+    val phoneCameraStreamer = PhoneCameraStreamer(
+        context,
+        onH264Chunk = { bytes, offset, length ->
+            cameraStreamClient.sendH264Chunk(bytes, offset, length)
+        },
+        onError = { msg ->
+            _cameraError.value = msg
+        }
+    )
+
+    val isCameraStreaming: StateFlow<Boolean> = phoneCameraStreamer.isStreamingFlow
+    val isCameraTorchEnabled: StateFlow<Boolean> = phoneCameraStreamer.isTorchEnabledFlow
+    val cameraLensFacing: StateFlow<Int> = phoneCameraStreamer.lensFacingFlow
+    val cameraZoomRatio: StateFlow<Float> = phoneCameraStreamer.zoomRatioFlow
 
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
@@ -352,6 +386,9 @@ class DeckConnectionManager(
                     } else if (event?.eventType == "audio_routing_state" && event.data != null) {
                         val routing = json.decodeFromJsonElement<AudioRoutingStateData>(event.data)
                         _audioRoutingState.value = routing
+                    } else if (event?.eventType == "camera_state" && event.data != null) {
+                        val cam = json.decodeFromJsonElement<CameraStateData>(event.data)
+                        _cameraState.value = cam
                     } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
                         val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
                         scope.launch(Dispatchers.IO) {
@@ -692,6 +729,124 @@ class DeckConnectionManager(
         sendCommand("audio_auto_route_get_state", null, onResult)
     }
 
+    fun reportCameraError(message: String) {
+        _cameraError.value = message
+    }
+
+    fun clearCameraError() {
+        _cameraError.value = null
+    }
+
+    fun startCamera(lifecycleOwner: LifecycleOwner, onOutcome: ((Boolean, String) -> Unit)? = null) {
+        val fail = { msg: String ->
+            _cameraError.value = msg
+            onOutcome?.invoke(false, msg)
+        }
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            fail("Camera permission required")
+            return
+        }
+        if (_status.value != ConnectionStatus.CONNECTED || activeWebSocket == null) {
+            fail("Not connected to daemon")
+            return
+        }
+        if (phoneCameraStreamer.isStreamingFlow.value) {
+            onOutcome?.invoke(true, "Camera already active")
+            return
+        }
+
+        val deck = activeDeck
+        if (deck == null) {
+            fail("No active host paired")
+            return
+        }
+
+        val host = deck.lastKnownEndpoint.substringBefore(":")
+
+        val startParams = buildJsonObject {
+            put("resolution", "1920x1080")
+            put("fps", 30)
+            put("port", 8766)
+        }
+
+        sendCommand("camera_start", startParams) { result ->
+            if (!result.success) {
+                fail(result.message)
+                return@sendCommand
+            }
+
+            scope.launch {
+                val token = try {
+                    val parsed = json.decodeFromString<CameraStartResult>(result.message)
+                    parsed.sessionToken
+                } catch (e: Exception) {
+                    result.message.substringAfter("session_token\":\"").substringBefore("\"")
+                }
+
+                val streamPort = try {
+                    val parsed = json.decodeFromString<CameraStartResult>(result.message)
+                    parsed.streamPort
+                } catch (e: Exception) {
+                    8766
+                }
+
+                Log.i(TAG, "Connecting to camera ingestion at $host:$streamPort...")
+                val connected = cameraStreamClient.connect(host, streamPort, token)
+                if (connected) {
+                    withContext(Dispatchers.Main) {
+                        phoneCameraStreamer.startStreaming(lifecycleOwner)
+                    }
+                    _cameraError.value = null
+                    onOutcome?.invoke(true, "Virtual Camera Live")
+                } else {
+                    sendCommand("camera_stop")
+                    fail("Failed to connect to video stream port $host:$streamPort")
+                }
+            }
+        }
+    }
+
+    fun stopCamera(onResult: ((CommandResultPayload) -> Unit)? = null) {
+        scope.launch(Dispatchers.Main) {
+            phoneCameraStreamer.stopStreaming()
+        }
+        cameraStreamClient.disconnect()
+        _cameraError.value = null
+        sendCommand("camera_stop", null, onResult)
+    }
+
+    fun toggleCamera(lifecycleOwner: LifecycleOwner, onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (phoneCameraStreamer.isStreamingFlow.value) {
+            stopCamera { res -> onOutcome?.invoke(res.success, res.message) }
+        } else {
+            startCamera(lifecycleOwner, onOutcome)
+        }
+    }
+
+    fun toggleCameraTorch() {
+        val next = !phoneCameraStreamer.isTorchEnabledFlow.value
+        phoneCameraStreamer.toggleTorch(next)
+        val params = buildJsonObject { put("torch", next) }
+        sendCommand("camera_set_control", params)
+    }
+
+    fun switchCameraLens(lifecycleOwner: LifecycleOwner) {
+        phoneCameraStreamer.switchLens(lifecycleOwner)
+        val isBack = phoneCameraStreamer.lensFacingFlow.value == androidx.camera.core.CameraSelector.LENS_FACING_BACK
+        val lensName = if (isBack) "back" else "front"
+        val params = buildJsonObject { put("lens", lensName) }
+        sendCommand("camera_set_control", params)
+    }
+
+    fun setCameraZoom(zoomRatio: Float) {
+        phoneCameraStreamer.setZoomRatio(zoomRatio)
+        val params = buildJsonObject { put("zoom_ratio", zoomRatio.toDouble()) }
+        sendCommand("camera_set_control", params)
+    }
+
     fun disconnect() {
         isUserInitiatedDisconnect = true
         failPendingCallbacks("User disconnected")
@@ -704,6 +859,16 @@ class DeckConnectionManager(
         }
         phoneMicStreamer.stopStreaming()
 
+        if (phoneCameraStreamer.isStreamingFlow.value) {
+            scope.launch(Dispatchers.Main) {
+                phoneCameraStreamer.stopStreaming()
+            }
+            cameraStreamClient.disconnect()
+            if (_status.value == ConnectionStatus.CONNECTED) {
+                sendCommand("camera_stop")
+            }
+        }
+
         try {
             socket?.close(1000, "User disconnected")
         } catch (_: Exception) {
@@ -711,5 +876,6 @@ class DeckConnectionManager(
         handleDisconnect(socket)
         _connectedHost.value = null
         _audioRoutingState.value = AudioRoutingStateData()
+        _cameraState.value = CameraStateData()
     }
 }

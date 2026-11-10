@@ -187,4 +187,36 @@ data class DiscoveryAnnouncePayload(
     val port: Int = DEFAULT_UDP_DISCOVERY_PORT
 )
 
+@Serializable
+data class CameraStateData(
+    @SerialName("is_active")
+    val isActive: Boolean = false,
+    @SerialName("v4l2_device")
+    val v4l2Device: String = "/dev/video10",
+    @SerialName("device_label")
+    val deviceLabel: String = "Virtual Camera",
+    val resolution: String = "1920x1080",
+    val fps: Int = 30,
+    @SerialName("stream_port")
+    val streamPort: Int = 8766,
+    @SerialName("session_token")
+    val sessionToken: String? = null,
+    val lens: String = "back",
+    @SerialName("torch_on")
+    val torchOn: Boolean = false,
+    @SerialName("zoom_ratio")
+    val zoomRatio: Float = 1.0f
+)
+
+@Serializable
+data class CameraStartResult(
+    val status: String = "ready",
+    @SerialName("stream_port")
+    val streamPort: Int = 8766,
+    @SerialName("session_token")
+    val sessionToken: String = "",
+    @SerialName("v4l2_device")
+    val v4l2Device: String = "/dev/video10"
+)
+
 

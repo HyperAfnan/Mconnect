@@ -50,6 +50,7 @@ class DeckSession(context: Context) {
     )
 
     val isMicLive: StateFlow<Boolean> = connectionManager.isMicStreaming
+    val isCameraLive: StateFlow<Boolean> = connectionManager.isCameraStreaming
 
     init {
         autoConnectCoordinator.start()
@@ -89,6 +90,12 @@ class DeckSession(context: Context) {
         val daemonMicActive = connectionManager.discordState.value?.isMicActive == true
         if (connectionManager.phoneMicStreamer.isLive() || daemonMicActive) {
             connectionManager.stopPhoneMic()
+        }
+    }
+
+    fun forceStopCamera() {
+        if (connectionManager.isCameraStreaming.value) {
+            connectionManager.stopCamera()
         }
     }
 

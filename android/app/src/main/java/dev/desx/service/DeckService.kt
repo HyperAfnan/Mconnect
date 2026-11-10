@@ -127,48 +127,59 @@ class DeckService : Service() {
         return START_NOT_STICKY
     }
 
+    private data class SessionState(
+        val status: ConnectionStatus,
+        val host: String?,
+        val mic: Boolean,
+        val cam: Boolean
+    )
+
     private fun observeSession() {
         serviceScope.launch {
             combine(
                 session.connectionManager.status,
                 session.connectionManager.connectedHost,
-                session.isMicLive
-            ) { status, host, mic -> Triple(status, host, mic) }
+                session.isMicLive,
+                session.isCameraLive
+            ) { status, host, mic, cam -> SessionState(status, host, mic, cam) }
                 .distinctUntilChanged()
-                .collect { (status, _, mic) ->
-                    promoteForeground(mic)
-                    if (status == ConnectionStatus.DISCONNECTED && !mic) {
+                .collect { state ->
+                    promoteForeground(state.mic, state.cam)
+                    if (state.status == ConnectionStatus.DISCONNECTED && !state.mic && !state.cam) {
                         stopSelf()
                     }
                 }
         }
     }
 
-    /** Returns false when the OS refuses to add the microphone type. */
-    private fun promoteForeground(mic: Boolean): Boolean {
-        val notification = buildNotification(mic)
+    /** Returns false when the OS refuses to add the microphone/camera type. */
+    private fun promoteForeground(mic: Boolean, cam: Boolean = false): Boolean {
+        val notification = buildNotification(mic, cam)
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification)
             return true
         }
 
-        val type = if (mic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (mic) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (cam) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
         }
 
         return try {
             startForeground(NOTIF_ID, notification, type)
             true
         } catch (e: Exception) {
-            Log.w(TAG, "startForeground(microphone) rejected", e)
+            Log.w(TAG, "startForeground(mic/camera) rejected", e)
             runCatching {
                 startForeground(
                     NOTIF_ID,
-                    buildNotification(false),
+                    buildNotification(false, false),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
             }
@@ -176,11 +187,13 @@ class DeckService : Service() {
         }
     }
 
-    private fun buildNotification(mic: Boolean): Notification {
+    private fun buildNotification(mic: Boolean, cam: Boolean = false): Notification {
         val status = session.connectionManager.status.value
         val host = session.connectionManager.connectedHost.value ?: getString(R.string.app_name)
 
         val text = when {
+            cam && mic -> "Virtual Camera & Microphone streaming to $host"
+            cam -> "Virtual Camera streaming to $host"
             mic -> getString(R.string.notification_mic_streaming, host)
             status == ConnectionStatus.CONNECTED -> getString(R.string.notification_connected, host)
             status == ConnectionStatus.CONNECTING || status == ConnectionStatus.RECONNECTING ->
@@ -237,12 +250,14 @@ class DeckService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         session.forceStopMic()
+        session.forceStopCamera()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         serviceScope.cancel()
         session.forceStopMic()
+        session.forceStopCamera()
         releaseWakeLock()
         super.onDestroy()
     }

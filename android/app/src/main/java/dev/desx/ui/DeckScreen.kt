@@ -46,6 +46,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import dev.desx.audio.MicSourceMode
 import dev.desx.model.AudioRoutingStateData
+import dev.desx.model.CameraStateData
 import dev.desx.model.DiscordVcStateData
 import dev.desx.model.ObsStateData
 
@@ -83,37 +84,72 @@ fun DeckScreen(
     audioRoutingState: AudioRoutingStateData = AudioRoutingStateData(),
     onToggleAutoAudioRoute: () -> Unit = {},
     onRouteAudioNow: () -> Unit = {},
+    cameraState: CameraStateData = CameraStateData(),
+    isCameraStreaming: Boolean = false,
+    isCameraTorchEnabled: Boolean = false,
+    cameraLensFacing: Int = androidx.camera.core.CameraSelector.LENS_FACING_BACK,
+    cameraZoomRatio: Float = 1.0f,
+    cameraError: String? = null,
+    onToggleCamera: () -> Unit = {},
+    onToggleCameraTorch: () -> Unit = {},
+    onSwitchCameraLens: () -> Unit = {},
+    onSetCameraZoom: (Float) -> Unit = {},
+    onClearCameraError: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var showTasksSheet by remember { mutableStateOf(false) }
+    var isBlackoutMode by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = {
-            DeckHeader(
-                connectedHost = connectedHost,
-                connectionStatus = connectionStatus,
-                liveMetrics = liveMetrics,
-                onOpenTasksSheet = { showTasksSheet = true },
-                onDisconnect = onDisconnect
-            )
-        },
-        containerColor = DeckDarkBg
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp)
-        ) {
-            BluetoothAudioCard(
-                audioRoutingState = audioRoutingState,
-                onToggleAutoRoute = onToggleAutoAudioRoute,
-                onRouteNow = onRouteAudioNow,
-                modifier = Modifier.padding(bottom = 16.dp)
-            )
+    if (isBlackoutMode && isCameraStreaming) {
+        CameraBlackoutOverlay(
+            isTorchEnabled = isCameraTorchEnabled,
+            onToggleTorch = onToggleCameraTorch,
+            onExit = { isBlackoutMode = false }
+        )
+    } else {
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                DeckHeader(
+                    connectedHost = connectedHost,
+                    connectionStatus = connectionStatus,
+                    liveMetrics = liveMetrics,
+                    onOpenTasksSheet = { showTasksSheet = true },
+                    onDisconnect = onDisconnect
+                )
+            },
+            containerColor = DeckDarkBg
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(16.dp)
+            ) {
+                BluetoothAudioCard(
+                    audioRoutingState = audioRoutingState,
+                    onToggleAutoRoute = onToggleAutoAudioRoute,
+                    onRouteNow = onRouteAudioNow,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
+
+                CameraControlCard(
+                    cameraState = cameraState,
+                    isStreaming = isCameraStreaming,
+                    isTorchEnabled = isCameraTorchEnabled,
+                    lensFacing = cameraLensFacing,
+                    zoomRatio = cameraZoomRatio,
+                    cameraError = cameraError,
+                    onToggleCamera = onToggleCamera,
+                    onToggleTorch = onToggleCameraTorch,
+                    onSwitchLens = onSwitchCameraLens,
+                    onSetZoom = onSetCameraZoom,
+                    onEnterBlackoutMode = { isBlackoutMode = true },
+                    onClearError = onClearCameraError,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                )
 
             if (discordState != null &&
                 (discordState.inVc || discordState.isRecording || discordState.isMicActive)
@@ -162,6 +198,7 @@ fun DeckScreen(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
     }
 
     if (showTasksSheet && liveMetrics != null) {
