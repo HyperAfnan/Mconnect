@@ -61,6 +61,9 @@ enum Commands {
         #[arg(long)]
         revoke: Option<String>,
     },
+    /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
+    #[command(hide = true)]
+    ClipHook,
 }
 
 fn init_logging(default_level: &str) {
@@ -88,6 +91,15 @@ pub(crate) fn get_local_ip() -> Option<std::net::IpAddr> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    // Fast-path for clipboard hook (invoked by wl-paste --watch)
+    if let Some(Commands::ClipHook) = cli.command {
+        if let Err(e) = actions::clipboard::send_clip_hook().await {
+            eprintln!("Clipboard hook error: {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
 
     // Determine config directory (~/.config/deck)
     let config_dir = match Config::default_config_dir() {
@@ -258,6 +270,7 @@ async fn main() -> ExitCode {
                 println!("=========================================");
                 return ExitCode::SUCCESS;
             }
+            Commands::ClipHook => unreachable!("ClipHook handled in early main fast-path"),
         }
     }
 
@@ -292,14 +305,29 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, audio_router_task, tray_handle) = match server {
+    let (server_task, metrics_task, audio_router_task, clipboard_task, tray_handle) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
+            if config_arc.notifications.enabled {
+                actions::notifications::init(
+                    &config_arc.notifications.ignored_packages,
+                    config_arc.notifications.timeout_ms,
+                    event_tx.clone(),
+                ).await;
+            }
             let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx.clone()));
             let ar_task = tokio::spawn(actions::audio_router::run_audio_router_worker(
-                event_tx,
+                event_tx.clone(),
                 actions::audio_router::DEFAULT_ROUTING_CHECK_INTERVAL_SECS,
             ));
+            let clip_task = if config_arc.clipboard.enabled {
+                Some(tokio::spawn(actions::clipboard::run_clipboard_supervisor(
+                    event_tx,
+                    config_arc.clipboard.max_size_bytes,
+                )))
+            } else {
+                None
+            };
 
             // Start Wayland / X11 StatusNotifierItem Tray Applet
             let t_handle = tray::start_tray_service(
@@ -315,9 +343,9 @@ async fn main() -> ExitCode {
             }
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), Some(ar_task), t_handle)
+            (Some(s_task), Some(m_task), Some(ar_task), clip_task, t_handle)
         }
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -364,6 +392,9 @@ async fn main() -> ExitCode {
         task.abort();
     }
     if let Some(task) = audio_router_task {
+        task.abort();
+    }
+    if let Some(task) = clipboard_task {
         task.abort();
     }
     if let Some(h) = tray_handle {

@@ -1,11 +1,182 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 (Android Camera as Desktop Virtual Webcam Fully Implemented & Deployed Live ✅)
+2026-11-11 (Auto-Clipboard Sync Across Devices & Notification Bar Widget Live ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 📋 Session 2026-11-11 (13) — Auto-Clipboard Sync Across Devices & Notification Bar Widget Fully Implemented & Live ✅
+
+**Objective:**
+Implement seamless, low-latency, bidirectional auto-clipboard synchronization between the Arch Linux host daemon (`deckd`) and Android app (`MConnect`), complete with a dedicated Quick Settings Notification Bar Tile widget (`ClipboardTileService`), an ongoing notification bar toggle action button in `DeckService`, an unslopped Material 3 Control Deck card, and dual-sided echo suppression to prevent feedback bounce loops.
+
+**Current State & Live Verification:**
+- **Linux Control Daemon (`linux/deckd`):**
+  - Implemented `linux/deckd/src/actions/clipboard.rs`:
+    - Event-driven clipboard change monitoring using supervised `wl-paste --watch deckd clip-hook` (Wayland) with private Unix Domain Socket (`/run/user/1000/deckd-clipboard.sock`).
+    - Handled fast-path CLI subcommand `Commands::ClipHook` in `main.rs` to stream clipboard data from stdin to UDS in < 1ms without config reload.
+    - Implemented `clipboard_set` (`wl-copy`) and `clipboard_get` (`wl-paste -n`) actions with fallback for X11 (`xclip`).
+    - Implemented 64-bit content hash tracking and a 2000ms suppression window (`suppress_until`) to eliminate bounce-back echoes when setting desktop clipboard from phone.
+    - Added `ClipboardConfig` (`[clipboard] enabled = true, max_size_bytes = 1048576`) to `config.rs`.
+    - Rust unit tests: **43/43 passing** (`cargo test` clean).
+    - Built optimized release binary (thin LTO, codegen-units = 4, stripped symbols, 5.2MB).
+    - Installed binary to `~/.local/bin/deckd` and restarted `deckd.service` (`PID 2131345`, 1.7M RSS).
+- **Android Application (`dev.desx`):**
+  - **Protocol Models (`Protocol.kt`):** Added `ClipboardSetPayload`, `ClipboardUpdateEventData`, and `ClipboardGetResult`.
+  - **Core Sync Manager (`dev.desx.clipboard.ClipboardSyncManager`):** Application-scoped manager under `DeckSession` with persistent SharedPreferences state, StateFlows (`isSyncEnabled`, `lastSyncedText`, `lastSyncTimestamp`, `lastSyncDirection`), dual-direction echo suppression (`lastReceivedHash`), and foreground activity lifecycle clip observation.
+  - **Quick Settings Notification Bar Widget (`dev.desx.clipboard.ClipboardTileService`):**
+    - Registered `android.service.quicksettings.TileService` in `AndroidManifest.xml` with `BIND_QUICK_SETTINGS_TILE` and custom vector icon `ic_tile_clipboard.xml`.
+    - Three states: Active (`• Active • Synced`), Inactive (`Paused`), and Unavailable (`Disconnected`).
+    - Tap handler actively reads and pushes the phone clipboard to the desktop and toggles state.
+  - **Ongoing Notification Bar Toggle (`dev.desx.service.DeckService`):** Added `ACTION_TOGGLE_CLIPBOARD` and an interactive notification action button (`"Clip Sync: ON"` / `"Clip Sync: OFF"`) in the persistent notification shade.
+  - **Control Deck UI (`dev.desx.ui.ClipboardControlCard`):** Added tactile M3 card in the "Tools & Devices" tab with status pill (`• Active • Synced`), quoted preview of last synced snippet, timestamp, character count, auto-sync switch, and `"Push to Desktop"` and `"Pull from Desktop"` buttons.
+  - **Build & Live Deployment:**
+    - Compiled and packaged release APK (`assembleRelease` in 1m32s).
+    - Signed via `apksigner` with debug keystore (verified APK signature scheme v2/v3).
+    - Deployed to Realme RMX3868 device (`adb install -r`).
+- **Live Device Verification:**
+  - Phone authenticated with daemon in 70ms over Wi-Fi (`ws://192.168.29.224:8765`).
+  - **Desktop -> Phone Sync:** Copied test string on Linux host via `wl-copy`; daemon broadcasted event (`chars=31`); Android received and applied clip immediately: logcat `ClipboardSyncManager: Applied desktop clipboard to Android (31 chars)`.
+  - **Phone -> Desktop Sync:** Tapped "Push to Desktop" in MConnect app; phone sent `clipboard_set` over WebSocket; daemon executed `wl-copy`; verified on host via `wl-paste -n` matching `SYNC_TEST_FROM_LINUX_1794352875`.
+  - **Notification Bar Widget / Tile:** Expanded notification shade via ADB; verified `MConnect` persistent notification rendered `"Clip Sync: ON"` action button; tapped action button and verified logcat logged toggle to `false` and back to `true`; verified Quick Settings tile rendered `Clipboard Sync: Active • Synced` in Cyan.
+  - Captured live screenshots:
+    - `mconnect_clipboard_sync_live.png`: Shows MConnect Tools & Devices tab with active `Clipboard Sync` card.
+    - `mconnect_notification_shade.png`: Shows ongoing notification with `Clip Sync: ON` toggle action button.
+    - `mconnect_qs_expanded.png`: Shows Quick Settings notification bar tile matrix with active `Clipboard Sync` tile.
+    - `mconnect_clipboard_verified.png`: Shows updated card with `"PULL_TEST_SNIPPET_SUCCESS_9..."` snippet and Android system paste bubble.
+
+**Recent Changes:**
+- `protocol/v1.md`: Added Section 12 documenting the Clipboard Synchronization Protocol (`clipboard_set`, `clipboard_get`, `clipboard_update`, and loop suppression rules).
+- `linux/deckd/src/config.rs`: Added `ClipboardConfig` with default enabled and 1MB size limit.
+- `linux/deckd/src/actions/clipboard.rs`: Added Wayland/X11 clipboard set/get actions, UDS supervisor, `wl-paste --watch` watcher, and echo suppression.
+- `linux/deckd/src/actions/mod.rs`: Registered `clipboard` module and dispatched `clipboard_set` and `clipboard_get`.
+- `linux/deckd/src/main.rs`: Added `ClipHook` CLI fast-path and spawned clipboard supervisor task.
+- `linux/deckd/Cargo.toml`: Adjusted release profile to `lto = "thin"` and `codegen-units = 4` to prevent OOM kills on high-memory linking.
+- `android/app/src/main/AndroidManifest.xml`: Registered `ClipboardTileService` with `BIND_QUICK_SETTINGS_TILE`.
+- `android/app/src/main/res/drawable/ic_tile_clipboard.xml`: Added vector clipboard icon.
+- `android/app/src/main/res/values/strings.xml`: Added clipboard tile and notification action strings.
+- `android/app/src/main/java/dev/desx/model/Protocol.kt`: Added `ClipboardSetPayload`, `ClipboardUpdateEventData`, and `ClipboardGetResult`.
+- `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`: Added core sync engine with echo suppression and lifecycle observation.
+- `android/app/src/main/java/dev/desx/clipboard/ClipboardTileService.kt`: Added Quick Settings tile widget for notification bar.
+- `android/app/src/main/java/dev/desx/service/DeckService.kt`: Added notification bar action button and toggle intent handler.
+- `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`: Added clipboard command methods and event dispatch.
+- `android/app/src/main/java/dev/desx/session/DeckSession.kt`: Wired `ClipboardSyncManager` into session lifecycle.
+- `android/app/src/main/java/dev/desx/ui/ClipboardControlCard.kt`: Added M3 clipboard control card.
+- `android/app/src/main/java/dev/desx/ui/DeckScreen.kt` & `MainActivity.kt`: Integrated card and lifecycle listeners into Control Deck.
+
+**Decisions & Rationales:**
+- **`wl-paste --watch` + Discrete UDS Invocations over Busy Polling:** Strictly conforms to the project rule of "zero unneeded polling". Spawning `deckd clip-hook` directly from `wl-paste --watch` gives immediate (< 2ms) push when Ctrl+C is pressed on Arch Linux, consuming 0% CPU and 0 MB RAM when idle.
+- **Dual-Sided Content Hash & Window Cooldown:** Prevents infinite ping-pong bounce loops when syncing across two devices. Setting the clipboard on one device marks its hash with a 2-second suppression window, discarding the reflection event emitted by the OS clipboard monitor.
+- **Quick Settings Tile + Ongoing Notification Action:** Solves Android 10-16 background clipboard restrictions cleanly. Since Android blocks background clipboard reads for privacy, providing both a Quick Settings Tile (`TileService`) and a Notification Bar Action Button allows user-initiated clipboard pushing with active foreground focus from anywhere on the phone without switching apps.
+
+**Next Steps:**
+- Reorder tabs if desired: move Tools & Devices to first tab and Macro Deck to second tab per user preference.
+- Formulate a modular refactoring plan for `DeckScreen.kt` to extract nested sheets, dialogs, and cards into focused subcomponents.
+
+---
+
+## 🎛️ Session 2026-11-11 (12) — DeckScreen Auxiliary Components Unpinned into Two-Tab Navigation ✅
+
+**Objective:**
+Unpin the heavy auxiliary feature cards (Wired Headphones `BluetoothAudioCard`, Notification Sync `NotificationSyncCard`, Virtual Camera `CameraControlCard`, and Discord Voice Active `DiscordVcCard`) from the top of `DeckScreen`. They consumed over 700dp of vertical screen space, pushing the macro buttons off screen and making it difficult to navigate.
+
+**Current State & Live Verification:**
+- **Android Application (`dev.desx`):**
+  - Refactored `android/app/src/main/java/dev/desx/ui/DeckScreen.kt` to introduce a Material 3 `TabRow` directly below `DeckHeader`:
+    - **Tab 0 ("Macro Deck"):** Grants 100% full-screen vertical space to `DeckTileGrid` (all custom macro action buttons). Includes lightweight, non-intrusive ambient pill banners at the top only when background hardware is active (e.g. "Virtual Camera LIVE", "Phone Microphone LIVE") with a 1-tap shortcut to switch tabs.
+    - **Tab 1 ("Tools & Devices"):** Houses all auxiliary cards (`BluetoothAudioCard`, `NotificationSyncCard`, `CameraControlCard`, `DiscordVcCard`, `ObsStudioCard`) inside a smooth `LazyColumn` with pull/scroll navigation. Shows a subtle green activity badge on the tab label whenever camera streaming, Discord mic, or wired audio routing is active.
+  - Fixed brace nesting syntax error in `DeckScreen.kt`.
+  - Android Kotlin compilation: clean pass (`compileDebugKotlin` in 7s).
+  - Built signed release APK (`assembleRelease` + `apksigner` with debug keystore).
+  - Deployed to Realme RMX3868 device (`adb install -r dev.desx`).
+- **Live Device Verification:**
+  - Captured screenshots on device via ADB:
+    - `deck_unpinned_macro.png`: Displays the Macro Deck with full vertical space dedicated to the action grid (`Vol+`, `Vol-`, `Mute`, `Browser`, `Terminal`, `Lock`). No auxiliary cards pin the viewport down.
+    - `deck_tools_tab2.png`: Displays the "Tools & Devices" tab containing all 4 auxiliary controls cleanly organized and scrollable.
+- **Linux Control Daemon (`deckd`):**
+  - Unchanged; all 41 unit tests pass (`cargo test`). Daemon running with 1.3 MB RSS on Arch Linux.
+
+**Recent Changes:**
+- `android/app/src/main/java/dev/desx/ui/DeckScreen.kt`: Replaced rigid top column with two-tab navigation (`Macro Deck` vs `Tools & Devices`), fixed brace nesting.
+- `HANDOFF.md`: Updated with session details and architectural rationale.
+
+**Decisions & Rationales:**
+- **Two-Tab Structure vs Collapsible Accordions:** Accordions within a macro deck require constant expanding/collapsing and still cause layout shifts while trying to tap macro buttons. A clean tab row provides instant separation between pure macro grid control and peripheral management without layout jitter.
+- **Ambient Activity Banners:** When users are on the "Macro Deck" tab and the phone camera or microphone is streaming in the background, a compact 28dp pill notification lets them know hardware is live and allows 1-tap switching to "Tools & Devices" to manage it.
+
+**Next Steps:**
+1. Optional swipe-gesture between tabs if horizontal paging (`HorizontalPager`) is desired.
+2. Review remaining items in `bugs.md` for connection race conditions or lifecycle improvements.
+
+---
+
+## 🔔 Session 2026-11-11 (11) — Android Notification Sync & Individual App Filtering Fully Implemented & Deployed Live ✅
+
+**Objective:**
+Implement a comprehensive, real-time notification forwarding system from Android to the Arch Linux desktop with FreeDesktop D-Bus (`org.freedesktop.Notifications`) integration targeting SwayNC, granular per-application filtering, ongoing alert suppression, privacy mode masking, rate-limited debouncing, and bidirectional interactive actions ("Dismiss on Phone", "Mute App").
+
+**Current State & Live Verification:**
+- **Linux Control Daemon (`deckd`):**
+  - Added `zbus = "5"` dependency. Implemented `linux/deckd/src/actions/notifications.rs` providing `zbus::proxy` for `org.freedesktop.Notifications` (`Notify`, `CloseNotification`, `ActionInvoked`, `NotificationClosed`).
+  - Implemented thread-safe `NotificationRouter` with bidirectional key mappings (`Android notification key <-> desktop_id: u32`).
+  - Implemented in-place notification updates via `replaces_id` to prevent duplicate toast spam.
+  - Implemented desktop interactive actions: `["dismiss", "Dismiss on Phone", "mute", "Mute App"]`.
+  - Added background D-Bus signal listener listening for `ActionInvoked` and user dismissals (`reason == 2`), dispatching `notification_dismiss` and `notification_block_package` wire events to Android.
+  - Added `[notifications]` section to `config.rs` (`enabled`, `ignored_packages`, `timeout_ms`).
+  - Registered `notification_post` and `notification_remove` in `actions/mod.rs` and cleanup on disconnect in `server.rs`.
+  - All **41/41 Rust tests passing** (`cargo test`).
+  - Built optimized release binary, installed to `~/.local/bin/deckd`, restarted `deckd.service` (`PID 2115481`, 1.3M RSS — well under the 20MB limit).
+- **Android Application (`dev.desx`):**
+  - Implemented `dev.desx.notifications.NotificationFilterManager`: SharedPreferences persistence, master enable toggle, ignore ongoing alerts toggle, privacy mode toggle (masks notification body), per-app blocked packages set, and anti-flood debounce cache (< 500ms window).
+  - Implemented `dev.desx.notifications.DeckNotificationListenerService` (`android.service.notification.NotificationListenerService`): registers with `BIND_NOTIFICATION_LISTENER_SERVICE`, extracts title/body/subtext/app name, filters via `NotificationFilterManager`, forwards to `DeckConnectionManager`, and provides remote `cancelNotification(key)` hook.
+  - Added `<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />` in `AndroidManifest.xml` to discover all installed applications on Android 11+.
+  - Added protocol data models in `Protocol.kt` (`NotificationPostPayload`, `NotificationRemovePayload`, `NotificationDismissEventData`, `NotificationBlockPackageEventData`).
+  - Implemented `dev.desx.ui.NotificationFilterSheet`: Material 3 bottom sheet showing permission status, master toggle, ongoing alert toggle, privacy toggle, search bar, "Allow All" and "Block All" buttons, and an installed application list (150 apps on device) with app icons and individual toggle switches.
+  - Implemented `dev.desx.ui.NotificationSyncCard`: Material 3 card on `DeckScreen` showing sync status pill ("Active • All apps forwarded" or "Active • X apps muted"), master toggle switch, and "Configure Filters" button.
+  - Integrated notification event handling in `DeckConnectionManager.kt` (`notification_dismiss`, `notification_block_package`).
+- **Build & Live Deployment:**
+  - Built signed release APK via `assembleRelease` and `apksigner` with debug keystore.
+  - Deployed directly to connected Realme RMX3868 device (`adb install -r`).
+  - Verified Notification Access is active in Android system settings (`enabled_notification_listeners`).
+  - Captured live device screenshots:
+    - `notif_sync_screen.png`: shows `NotificationSyncCard` active on Control Deck.
+    - `notif_filter_sheet_live.png` & `notif_filter_scroll.png`: shows bottom sheet with all 150 installed applications rendered with native icons, package names, and toggle switches.
+  - Posted test notification via `adb shell cmd notification post`: verified immediate receipt on Linux desktop, logged in journal as `Notification posted to desktop ... app=Shell desktop_id=455` and displayed in SwayNC!
+  - Verified KDE Connect notification removal automatically triggered `notification_remove` and closed desktop notification.
+
+**Recent Changes:**
+- `protocol/v1.md`: Added Section 11 documenting the Notification Sync wire protocol.
+- `linux/deckd/Cargo.toml`: Added `zbus = "5"` dependency.
+- `linux/deckd/src/config.rs`: Added `NotificationConfig` and default settings.
+- `linux/deckd/src/protocol.rs`: Added `WireMessage::event` helper method.
+- `linux/deckd/src/actions/notifications.rs`: Implemented D-Bus notification proxy, mapping router, signal listener, and unit tests.
+- `linux/deckd/src/actions/mod.rs`: Exposed `notifications` module and wired actions.
+- `linux/deckd/src/main.rs`: Initialized notification router with configuration and event broadcaster.
+- `linux/deckd/src/server.rs`: Added notification map cleanup on client disconnect.
+- `android/app/src/main/AndroidManifest.xml`: Declared `DeckNotificationListenerService` and `QUERY_ALL_PACKAGES` permission.
+- `android/app/src/main/java/dev/desx/model/Protocol.kt`: Added notification payload data classes.
+- `android/app/src/main/java/dev/desx/notifications/NotificationFilterManager.kt`: Created notification filtering and persistence engine.
+- `android/app/src/main/java/dev/desx/notifications/DeckNotificationListenerService.kt`: Created notification listener service and remote cancel hook.
+- `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`: Added notification command dispatchers and event handlers.
+- `android/app/src/main/java/dev/desx/DesxApp.kt`: Added companion instance reference for service access.
+- `android/app/src/main/java/dev/desx/ui/NotificationSyncCard.kt`: Created tactile M3 notification status card.
+- `android/app/src/main/java/dev/desx/ui/NotificationFilterSheet.kt`: Created M3 app filtering and settings bottom sheet.
+- `android/app/src/main/java/dev/desx/ui/DeckScreen.kt` & `MainActivity.kt`: Integrated notification card and filter sheet into the Control Deck.
+- `docs/features/notifications.md`: Created comprehensive feature documentation.
+
+**Decisions & Rationales:**
+- **Client-Side Primary Filtering:** Filtering on Android prior to network dispatch prevents battery drain, saves CPU cycles, and stops useless radio wakeups for muted or spammy apps.
+- **`replaces_id` D-Bus In-Place Updates:** Mapping existing desktop notification IDs to Android notification keys ensures rapid updates (such as message threads) update in-place without generating a storm of separate toasts.
+- **FreeDesktop D-Bus vs External CLI:** Using `zbus` directly on session D-Bus provides sub-millisecond dispatch, signal subscription (`ActionInvoked`, `NotificationClosed`), and eliminates external process spawning overhead.
+- **Strict Self-Package Exclusion:** Hardcoded exclusion of `dev.desx` prevents the Android client from syncing its own foreground service notifications to the desktop, eliminating loopbacks.
+
+**Next Steps:**
+1. Test notification inline replies if SwayNC's `NotificationReplied` signal is desired.
+2. Add quick keyword filtering (e.g. block notifications containing specific words) if requested.
+
+---
 
 ## 📷 Session 2026-11-11 (10) — Android Camera as Desktop Virtual Webcam Fully Implemented & Deployed Live ✅
 

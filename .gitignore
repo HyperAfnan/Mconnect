@@ -8,6 +8,7 @@ build/
 **/build/
 *.apk
 *.aab
+*.idsig
 local.properties
 .idea/
 *.iml
@@ -16,5 +17,6 @@ local.properties
 .DS_Store
 *.swp
 *~
+*.png
 bugs.md
 .commandcode/

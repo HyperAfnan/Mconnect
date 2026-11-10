@@ -2,6 +2,7 @@ package dev.desx.session
 
 import android.content.Context
 import android.util.Log
+import dev.desx.clipboard.ClipboardSyncManager
 import dev.desx.connection.AutoConnectCoordinator
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
@@ -31,6 +32,7 @@ class DeckSession(context: Context) {
     val layoutManager = DeckLayoutManager(appContext)
     val connectionManager = DeckConnectionManager(appContext, pairingManager, scope)
     val discoveryService = DeckDiscoveryService(appContext, scope)
+    val clipboardSyncManager = ClipboardSyncManager(appContext, connectionManager, scope)
 
     private val networkMonitor = NetworkConnectivityMonitor(
         appContext,
@@ -51,9 +53,13 @@ class DeckSession(context: Context) {
 
     val isMicLive: StateFlow<Boolean> = connectionManager.isMicStreaming
     val isCameraLive: StateFlow<Boolean> = connectionManager.isCameraStreaming
+    val isClipboardSyncLive: StateFlow<Boolean> = clipboardSyncManager.isSyncEnabled
 
     init {
         autoConnectCoordinator.start()
+        connectionManager.onClipboardUpdateListener = { update ->
+            clipboardSyncManager.onDesktopClipboardReceived(update.text, update.timestamp)
+        }
     }
 
     fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {

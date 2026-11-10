@@ -2,9 +2,11 @@ pub mod apps;
 pub mod audio;
 pub mod audio_router;
 pub mod camera;
+pub mod clipboard;
 pub mod discord;
 pub mod jitter_buffer;
 pub mod metrics;
+pub mod notifications;
 pub mod obs;
 pub mod processes;
 
@@ -66,6 +68,10 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "camera_stop" => camera::stop_camera().await,
         "camera_set_control" => camera::set_camera_control(params).await,
         "camera_get_state" => camera::get_camera_state().await,
+        "notification_post" => notifications::post_notification(params).await,
+        "notification_remove" => notifications::remove_notification(params).await,
+        "clipboard_set" => clipboard::set_clipboard(params).await,
+        "clipboard_get" => clipboard::get_clipboard().await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

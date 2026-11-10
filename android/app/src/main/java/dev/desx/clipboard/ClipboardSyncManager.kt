@@ -1,0 +1,238 @@
+package dev.desx.clipboard
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.widget.Toast
+import dev.desx.connection.DeckConnectionManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Manages bidirectional clipboard synchronization between Android and Arch Linux.
+ *
+ * Enforces loop suppression, handles Android 10-16 clipboard security restrictions,
+ * sensitive content filtering, and exposes reactive StateFlows for UI cards and Quick Settings.
+ */
+class ClipboardSyncManager(
+    private val context: Context,
+    private val connectionManager: DeckConnectionManager,
+    private val scope: CoroutineScope
+) {
+    companion object {
+        private const val TAG = "ClipboardSyncManager"
+        private const val PREFS_NAME = "mconnect_clipboard_prefs"
+        private const val KEY_SYNC_ENABLED = "clipboard_sync_enabled"
+        private const val KEY_SKIP_SENSITIVE = "clipboard_skip_sensitive"
+        const val MAX_CLIPBOARD_TEXT_LENGTH = 1_048_576 // 1MB clamp
+    }
+
+    private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val clipboardManager: ClipboardManager =
+        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val _isSyncEnabled = MutableStateFlow(prefs.getBoolean(KEY_SYNC_ENABLED, true))
+    val isSyncEnabled: StateFlow<Boolean> = _isSyncEnabled.asStateFlow()
+
+    private val _skipSensitive = MutableStateFlow(prefs.getBoolean(KEY_SKIP_SENSITIVE, true))
+    val skipSensitive: StateFlow<Boolean> = _skipSensitive.asStateFlow()
+
+    private val _lastSyncedText = MutableStateFlow<String?>(null)
+    val lastSyncedText: StateFlow<String?> = _lastSyncedText.asStateFlow()
+
+    private val _lastSyncTimestamp = MutableStateFlow(0L)
+    val lastSyncTimestamp: StateFlow<Long> = _lastSyncTimestamp.asStateFlow()
+
+    private val _lastSyncDirection = MutableStateFlow<String>("idle") // "desktop", "phone", "idle"
+    val lastSyncDirection: StateFlow<String> = _lastSyncDirection.asStateFlow()
+
+    // Echo suppression tracking
+    @Volatile
+    private var lastReceivedHash: Long = 0L
+
+    @Volatile
+    private var lastSentHash: Long = 0L
+
+    // Foreground clipboard listener
+    private var isForegroundListenerAttached = false
+    private val primaryClipChangedListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!_isSyncEnabled.value) return@OnPrimaryClipChangedListener
+        readAndSendCurrentClipboard(isAutoTrigger = true)
+    }
+
+    fun setSyncEnabled(enabled: Boolean) {
+        _isSyncEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SYNC_ENABLED, enabled).apply()
+        Log.i(TAG, "Clipboard sync enabled set to: $enabled")
+    }
+
+    fun toggleSync(): Boolean {
+        val next = !_isSyncEnabled.value
+        setSyncEnabled(next)
+        return next
+    }
+
+    fun setSkipSensitive(skip: Boolean) {
+        _skipSensitive.value = skip
+        prefs.edit().putBoolean(KEY_SKIP_SENSITIVE, skip).apply()
+    }
+
+    /**
+     * Attaches system clipboard listener while Activity has user focus.
+     */
+    fun attachForegroundListener() {
+        if (!isForegroundListenerAttached) {
+            clipboardManager.addPrimaryClipChangedListener(primaryClipChangedListener)
+            isForegroundListenerAttached = true
+            Log.d(TAG, "Foreground clipboard listener attached")
+        }
+    }
+
+    /**
+     * Detaches clipboard listener when Activity leaves focus.
+     */
+    fun detachForegroundListener() {
+        if (isForegroundListenerAttached) {
+            clipboardManager.removePrimaryClipChangedListener(primaryClipChangedListener)
+            isForegroundListenerAttached = false
+            Log.d(TAG, "Foreground clipboard listener detached")
+        }
+    }
+
+    /**
+     * Handles incoming desktop clipboard event from the Linux daemon.
+     */
+    fun onDesktopClipboardReceived(text: String, timestamp: Long) {
+        if (!_isSyncEnabled.value) {
+            Log.d(TAG, "Ignored desktop clipboard update (sync disabled)")
+            return
+        }
+
+        if (text.isEmpty() || text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
+            Log.w(TAG, "Ignored empty or oversized desktop clipboard update (${text.length} chars)")
+            return
+        }
+
+        val textHash = computeHash(text)
+        if (textHash == lastSentHash) {
+            Log.d(TAG, "Suppressed echo of locally sent clipboard update")
+            return
+        }
+
+        lastReceivedHash = textHash
+        _lastSyncedText.value = text
+        _lastSyncTimestamp.value = if (timestamp > 0) timestamp else System.currentTimeMillis()
+        _lastSyncDirection.value = "desktop"
+
+        mainHandler.post {
+            try {
+                val clipData = ClipData.newPlainText("MConnect", text)
+                clipboardManager.setPrimaryClip(clipData)
+                Log.i(TAG, "Applied desktop clipboard to Android (${text.length} chars)")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to apply clipboard on Android: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Reads current primary clip from Android and sends to Linux desktop.
+     */
+    fun readAndSendCurrentClipboard(
+        isAutoTrigger: Boolean = false,
+        onOutcome: ((Boolean, String) -> Unit)? = null
+    ): Boolean {
+        return try {
+            val clip = clipboardManager.primaryClip
+            if (clip == null || clip.itemCount == 0) {
+                onOutcome?.invoke(false, "Clipboard is empty")
+                return false
+            }
+
+            val desc = clip.description
+            if (_skipSensitive.value && isClipSensitive(desc)) {
+                Log.d(TAG, "Skipping sensitive clip (password manager flagged)")
+                onOutcome?.invoke(false, "Skipped sensitive content")
+                return false
+            }
+
+            val text = clip.getItemAt(0).coerceToText(context)?.toString()
+            if (text.isNullOrEmpty()) {
+                onOutcome?.invoke(false, "No text in clipboard")
+                return false
+            }
+
+            val hash = computeHash(text)
+            // Suppress echo on automated triggers if this was just received from desktop
+            if (isAutoTrigger && hash == lastReceivedHash) {
+                Log.d(TAG, "Suppressed resending clip received from desktop")
+                onOutcome?.invoke(true, "Already in sync")
+                return true
+            }
+
+            sendClipboard(text, onOutcome)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Error reading clipboard: ${e.message}")
+            onOutcome?.invoke(false, "Clipboard read error: ${e.message}")
+            false
+        }
+    }
+
+    /**
+     * Sends raw text to the Linux desktop daemon over WebSocket.
+     */
+    fun sendClipboard(text: String, onOutcome: ((Boolean, String) -> Unit)? = null) {
+        val clamped = if (text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
+            text.substring(0, MAX_CLIPBOARD_TEXT_LENGTH)
+        } else {
+            text
+        }
+
+        val hash = computeHash(clamped)
+        lastSentHash = hash
+        _lastSyncedText.value = clamped
+        _lastSyncTimestamp.value = System.currentTimeMillis()
+        _lastSyncDirection.value = "phone"
+
+        connectionManager.sendClipboard(clamped) { ok, msg ->
+            if (ok) {
+                Log.i(TAG, "Pushed clipboard to desktop (${clamped.length} chars)")
+            } else {
+                Log.w(TAG, "Failed to push clipboard: $msg")
+            }
+            onOutcome?.invoke(ok, msg)
+        }
+    }
+
+    private fun isClipSensitive(desc: ClipDescription?): Boolean {
+        if (desc == null) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true) {
+                return true
+            }
+        }
+        val label = desc.label?.toString()?.lowercase() ?: ""
+        return label.contains("password") || label.contains("credential") || label.contains("secret")
+    }
+
+    private fun computeHash(s: String): Long {
+        var h = 1125899906842597L // prime
+        val len = s.length
+        for (i in 0 until len) {
+            h = 31 * h + s[i].code
+        }
+        return h
+    }
+}

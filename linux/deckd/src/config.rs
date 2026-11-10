@@ -26,6 +26,10 @@ pub struct Config {
     pub device: DeviceConfig,
     #[serde(default)]
     pub security: SecurityConfig,
+    #[serde(default)]
+    pub notifications: NotificationConfig,
+    #[serde(default)]
+    pub clipboard: ClipboardConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +119,59 @@ impl Default for SecurityConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    #[serde(default = "default_notifications_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ignored_packages: Vec<String>,
+    #[serde(default = "default_notification_timeout_ms")]
+    pub timeout_ms: i32,
+}
+
+fn default_notifications_enabled() -> bool {
+    true
+}
+
+fn default_notification_timeout_ms() -> i32 {
+    7000
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_notifications_enabled(),
+            ignored_packages: vec!["dev.desx".to_string()],
+            timeout_ms: default_notification_timeout_ms(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardConfig {
+    #[serde(default = "default_clipboard_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_clipboard_max_size_bytes")]
+    pub max_size_bytes: usize,
+}
+
+fn default_clipboard_enabled() -> bool {
+    true
+}
+
+fn default_clipboard_max_size_bytes() -> usize {
+    1_048_576 // 1MB
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_clipboard_enabled(),
+            max_size_bytes: default_clipboard_max_size_bytes(),
+        }
+    }
+}
+
 impl Config {
     pub fn default_config_dir() -> Result<PathBuf, ConfigError> {
         dirs::config_dir()
@@ -164,6 +221,8 @@ mod tests {
         assert_eq!(deserialized.logging.level, "info");
         assert!(deserialized.security.require_approval);
         assert_eq!(deserialized.security.pairing_timeout_secs, 60);
+        assert!(deserialized.clipboard.enabled);
+        assert_eq!(deserialized.clipboard.max_size_bytes, 1_048_576);
     }
 
     #[test]

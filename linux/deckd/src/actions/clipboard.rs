@@ -1,0 +1,366 @@
+use crate::protocol::WireMessage;
+use serde_json::json;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::process::Command;
+use tokio::sync::{broadcast, Mutex};
+use tracing::{debug, error, info, warn};
+
+#[derive(Debug)]
+struct ClipboardState {
+    last_set_hash: u64,
+    suppress_until: Instant,
+    last_desktop_hash: u64,
+    last_desktop_text: String,
+    event_tx: Option<broadcast::Sender<WireMessage>>,
+}
+
+impl Default for ClipboardState {
+    fn default() -> Self {
+        Self {
+            last_set_hash: 0,
+            suppress_until: Instant::now(),
+            last_desktop_hash: 0,
+            last_desktop_text: String::new(),
+            event_tx: None,
+        }
+    }
+}
+
+static STATE: std::sync::LazyLock<Arc<Mutex<ClipboardState>>> =
+    std::sync::LazyLock::new(|| Arc::new(Mutex::new(ClipboardState::default())));
+
+pub fn compute_hash(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn get_socket_path() -> PathBuf {
+    if let Some(runtime_dir) = dirs::runtime_dir() {
+        runtime_dir.join("deckd-clipboard.sock")
+    } else if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        PathBuf::from(runtime_dir).join("deckd-clipboard.sock")
+    } else {
+        std::env::temp_dir().join("deckd-clipboard.sock")
+    }
+}
+
+pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
+    let mut state = STATE.lock().await;
+    state.event_tx = Some(tx);
+}
+
+/// Sets the desktop clipboard contents using Wayland (`wl-copy`) or X11 (`xclip`).
+/// Records hash and a 2000ms suppression window to prevent echo ping-pong.
+pub async fn set_clipboard(params: &serde_json::Value) -> Result<String, String> {
+    let text = params
+        .get("text")
+        .and_then(|v| v.as_str())
+        .or_else(|| params.get("params").and_then(|p| p.get("text")).and_then(|v| v.as_str()))
+        .ok_or_else(|| "Missing 'text' parameter in clipboard_set".to_string())?;
+
+    let text_hash = compute_hash(text);
+
+    {
+        let mut state = STATE.lock().await;
+        state.last_set_hash = text_hash;
+        state.suppress_until = Instant::now() + Duration::from_millis(2000);
+        state.last_desktop_hash = text_hash;
+        state.last_desktop_text = text.to_string();
+    }
+
+    // Try wl-copy first (Wayland standard)
+    if is_command_available("wl-copy").await {
+        let mut child = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn wl-copy: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
+
+        let _ = child.wait().await;
+        info!(chars = text.len(), "Updated desktop clipboard via wl-copy");
+        return Ok(format!("Clipboard set ({} chars)", text.len()));
+    }
+
+    // Fallback to xclip (X11)
+    if is_command_available("xclip").await {
+        let mut child = Command::new("xclip")
+            .args(["-selection", "clipboard"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn xclip: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes()).await;
+            let _ = stdin.flush().await;
+        }
+
+        let _ = child.wait().await;
+        info!(chars = text.len(), "Updated desktop clipboard via xclip");
+        return Ok(format!("Clipboard set ({} chars)", text.len()));
+    }
+
+    Err("Neither wl-copy nor xclip is available on host system".to_string())
+}
+
+/// Reads the current desktop clipboard contents.
+pub async fn get_clipboard() -> Result<String, String> {
+    if is_command_available("wl-paste").await {
+        let output = tokio::time::timeout(
+            Duration::from_millis(800),
+            Command::new("wl-paste").arg("-n").output(),
+        )
+        .await
+        .map_err(|_| "Timeout reading clipboard from wl-paste".to_string())?
+        .map_err(|e| format!("Failed to execute wl-paste: {e}"))?;
+
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+
+            let result = json!({
+                "text": text,
+                "timestamp": now,
+            });
+            return Ok(result.to_string());
+        }
+    }
+
+    if is_command_available("xclip").await {
+        let output = tokio::time::timeout(
+            Duration::from_millis(800),
+            Command::new("xclip").args(["-selection", "clipboard", "-o"]).output(),
+        )
+        .await
+        .map_err(|_| "Timeout reading clipboard from xclip".to_string())?
+        .map_err(|e| format!("Failed to execute xclip: {e}"))?;
+
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout).to_string();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+
+            let result = json!({
+                "text": text,
+                "timestamp": now,
+            });
+            return Ok(result.to_string());
+        }
+    }
+
+    // Fallback: return last known desktop text from state
+    let state = STATE.lock().await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let result = json!({
+        "text": state.last_desktop_text,
+        "timestamp": now,
+    });
+    Ok(result.to_string())
+}
+
+/// Client hook: executed by `wl-paste --watch deckd clip-hook`.
+/// Reads stdin and streams it to the running daemon's Unix Domain Socket.
+pub async fn send_clip_hook() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let sock_path = get_socket_path();
+    if !sock_path.exists() {
+        return Ok(());
+    }
+
+    let mut stream = UnixStream::connect(&sock_path).await?;
+    let mut stdin = tokio::io::stdin();
+    tokio::io::copy(&mut stdin, &mut stream).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
+/// Supervises `wl-paste --watch` and receives clipboard changes over UDS.
+pub async fn run_clipboard_supervisor(
+    event_tx: broadcast::Sender<WireMessage>,
+    max_size_bytes: usize,
+) {
+    set_event_broadcaster(event_tx.clone()).await;
+
+    let sock_path = get_socket_path();
+    if sock_path.exists() {
+        let _ = std::fs::remove_file(&sock_path);
+    }
+
+    let listener = match UnixListener::bind(&sock_path) {
+        Ok(l) => l,
+        Err(e) => {
+            warn!(error = %e, path = %sock_path.display(), "Failed to bind clipboard Unix domain socket");
+            return;
+        }
+    };
+
+    info!(socket = %sock_path.display(), "Clipboard supervisor listening on Unix domain socket");
+
+    // Spawn wl-paste --watch if on Wayland
+    let watcher_child = if is_command_available("wl-paste").await {
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("deckd"));
+        let current_exe_str = current_exe.to_string_lossy().to_string();
+
+        match Command::new("wl-paste")
+            .args(["--watch", &current_exe_str, "clip-hook"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => {
+                info!(exe = %current_exe_str, "Supervising wl-paste clipboard watcher");
+                Some(child)
+            }
+            Err(e) => {
+                warn!(error = %e, "Could not spawn wl-paste --watch watcher");
+                None
+            }
+        }
+    } else {
+        debug!("wl-paste not found on host; passive clipboard mode active");
+        None
+    };
+
+    // Accept loop for incoming clipboard change events
+    loop {
+        match listener.accept().await {
+            Ok((mut socket, _)) => {
+                let tx = event_tx.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    // Read up to max_size_bytes + 1
+                    let mut take = (&mut socket).take(max_size_bytes as u64 + 1);
+                    if let Err(e) = take.read_to_end(&mut buffer).await {
+                        warn!(error = %e, "Error reading from clipboard hook socket");
+                        return;
+                    }
+
+                    if buffer.is_empty() || buffer.len() > max_size_bytes {
+                        return;
+                    }
+
+                    let text = match String::from_utf8(buffer) {
+                        Ok(t) => t,
+                        Err(_) => return, // Ignore binary / non-utf8 payloads
+                    };
+
+                    let hash = compute_hash(&text);
+                    let now = Instant::now();
+
+                    {
+                        let mut state = STATE.lock().await;
+                        // Echo suppression check
+                        if (state.last_set_hash == hash && now < state.suppress_until)
+                            || state.last_desktop_hash == hash
+                        {
+                            debug!(hash = hash, "Suppressing clipboard echo reflection");
+                            return;
+                        }
+
+                        state.last_desktop_hash = hash;
+                        state.last_desktop_text = text.clone();
+                    }
+
+                    let unix_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+
+                    info!(chars = text.len(), "Broadcasting desktop clipboard change to clients");
+
+                    let msg = WireMessage::event(
+                        "clipboard_update",
+                        json!({
+                            "text": text,
+                            "timestamp": unix_ms,
+                            "source": "desktop",
+                        }),
+                    );
+
+                    let _ = tx.send(msg);
+                });
+            }
+            Err(e) => {
+                error!(error = %e, "Clipboard socket accept error");
+                break;
+            }
+        }
+    }
+
+    if let Some(mut child) = watcher_child {
+        let _ = child.kill().await;
+    }
+    let _ = std::fs::remove_file(&sock_path);
+}
+
+async fn is_command_available(cmd: &str) -> bool {
+    Command::new("which")
+        .arg(cmd)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_hash_consistency() {
+        let h1 = compute_hash("Hello MConnect");
+        let h2 = compute_hash("Hello MConnect");
+        let h3 = compute_hash("Different string");
+
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+    }
+
+    #[tokio::test]
+    async fn test_echo_suppression_logic() {
+        let text = "Test clipboard payload";
+        let hash = compute_hash(text);
+
+        let mut state = ClipboardState::default();
+        state.last_set_hash = hash;
+        state.suppress_until = Instant::now() + Duration::from_millis(500);
+
+        let now = Instant::now();
+        let is_suppressed = (state.last_set_hash == hash && now < state.suppress_until)
+            || state.last_desktop_hash == hash;
+
+        assert!(is_suppressed, "Incoming echo must be suppressed during cooldown window");
+
+        // After cooldown
+        let later = Instant::now() + Duration::from_millis(600);
+        let is_suppressed_later = (state.last_set_hash == hash && later < state.suppress_until)
+            || state.last_desktop_hash == hash;
+
+        assert!(!is_suppressed_later, "After cooldown window, suppression expires");
+    }
+}

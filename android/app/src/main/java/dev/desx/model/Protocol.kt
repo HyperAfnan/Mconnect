@@ -219,4 +219,57 @@ data class CameraStartResult(
     val v4l2Device: String = "/dev/video10"
 )
 
+@Serializable
+data class NotificationPostPayload(
+    val key: String,
+    @SerialName("package_name")
+    val packageName: String,
+    @SerialName("app_name")
+    val appName: String,
+    val title: String,
+    val body: String,
+    val subtext: String? = null,
+    @SerialName("is_ongoing")
+    val isOngoing: Boolean = false,
+    @SerialName("is_clearable")
+    val isClearable: Boolean = true,
+    val category: String? = null,
+    val timestamp: Long = 0L
+)
+
+@Serializable
+data class NotificationRemovePayload(
+    val key: String
+)
+
+@Serializable
+data class NotificationDismissEventData(
+    val key: String
+)
+
+@Serializable
+data class NotificationBlockPackageEventData(
+    @SerialName("package_name")
+    val packageName: String
+)
+
+@Serializable
+data class ClipboardSetPayload(
+    val text: String,
+    val timestamp: Long = 0L
+)
+
+@Serializable
+data class ClipboardUpdateEventData(
+    val text: String,
+    val timestamp: Long = 0L,
+    val source: String = "desktop"
+)
+
+@Serializable
+data class ClipboardGetResult(
+    val text: String = "",
+    val timestamp: Long = 0L
+)
+
 

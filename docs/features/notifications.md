@@ -1,0 +1,72 @@
+# Feature: Notification Sync & Individual App Filtering
+
+## Overview
+
+The Notification Sync feature enables an Android smartphone running **MConnect** to forward incoming application notifications to the Arch Linux desktop in real time. It integrates with the FreeDesktop notification specification (`org.freedesktop.Notifications`) over D-Bus, targeting notification managers such as **SwayNC** (SwayNotificationCenter), Dunst, Mako, GNOME, and KDE.
+
+To prevent desktop distraction and notification spam, MConnect provides granular, per-application filtering, automatic suppression of sticky ongoing services (media playback, download meters, pedometers), rate-limited debouncing, and bidirectional interactive actions.
+
+---
+
+## Key Capabilities
+
+1. **Per-App Individual Filtering:**
+   - Visual toggle switch for every application installed on the Android device.
+   - Quick "Allow All" and "Block All" actions.
+   - Search bar to rapidly isolate and configure specific apps (e.g. WhatsApp, Slack, Discord, Telegram, Gmail).
+2. **Background & Ongoing Alert Suppression:**
+   - Filters out ongoing foreground service notifications (e.g. Spotify media controls, VPN status, weather persistent notifications, download bars) so they do not trigger desktop notification popups.
+3. **Loopback & Self-Exclusion Protection:**
+   - MConnect's own foreground notification (`dev.desx`) is strictly excluded to prevent recursive notification loops.
+4. **Desktop Replaces-ID Updates:**
+   - Uses `replaces_id` in D-Bus calls so that successive updates to an existing notification (e.g. new messages in a chat thread) update the existing desktop popup in-place without generating a barrage of duplicate toasts.
+5. **Bidirectional Remote Actions:**
+   - **Dismiss on Desktop → Dismiss on Phone:** Dismissing or swiping away a notification popup on SwayNC sends a `notification_dismiss` wire event back to Android, clearing the alert on the phone (`cancelNotification`).
+   - **Dismiss on Phone → Close on Desktop:** Clearing or swiping away a notification on the phone dispatches `notification_remove`, closing the desktop popup via `CloseNotification`.
+   - **"Mute App" Action on Desktop:** Clicking "Mute App" on a desktop notification automatically adds the application to the phone's blocklist and mutes future alerts.
+6. **Privacy Mode:**
+   - An optional toggle in MConnect settings that masks notification message content on the desktop, displaying only `[App Name]: New notification`.
+
+---
+
+## Desktop Configuration (`~/.config/deck/config.toml`)
+
+Desktop-level defaults can be configured under the `[notifications]` section:
+
+```toml
+[notifications]
+enabled = true
+ignored_packages = ["dev.desx", "com.android.systemui"]
+timeout_ms = 7000
+```
+
+- `enabled`: Global toggle on the daemon side.
+- `ignored_packages`: List of Android package names to silently ignore on the desktop.
+- `timeout_ms`: Notification display duration in milliseconds (default: 7000).
+
+---
+
+## Architecture
+
+```
+[Android Apps] ---> [DeckNotificationListenerService]
+                           |
+                     (Filter Checks: Master? Self? Ongoing? Blocked? Debounce?)
+                           |
+                     [DeckConnectionManager]
+                           |
+                      (WebSocket)
+                           |
+                     [Linux deckd] ---> [D-Bus org.freedesktop.Notifications] ---> [SwayNC Popup]
+                           |                                                            |
+                     (Event Back) <----------------- [Action: Dismiss / Mute] <---------+
+```
+
+---
+
+## Wire Protocol Reference
+
+- `command` `notification_post`: Sent by Android when a permitted notification is posted or updated.
+- `command` `notification_remove`: Sent by Android when a notification is cancelled on the phone.
+- `event` `notification_dismiss`: Broadcasted by daemon when dismissed on desktop.
+- `event` `notification_block_package`: Broadcasted by daemon when "Mute App" is invoked on desktop.

@@ -122,4 +122,15 @@ impl WireMessage {
             payload: Some(serde_json::to_value(payload).unwrap()),
         }
     }
+
+    pub fn event(event_type: &str, data: serde_json::Value) -> Self {
+        Self {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(serde_json::json!({
+                "event_type": event_type,
+                "data": data,
+            })),
+        }
+    }
 }

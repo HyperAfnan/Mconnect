@@ -11,6 +11,8 @@ import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
 import dev.desx.camera.CameraStreamClient
 import dev.desx.camera.PhoneCameraStreamer
+import dev.desx.notifications.DeckNotificationListenerService
+import dev.desx.notifications.NotificationFilterManager
 import androidx.lifecycle.LifecycleOwner
 import dev.desx.model.*
 import dev.desx.pairing.PairedDeck
@@ -24,6 +26,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -400,6 +403,28 @@ class DeckConnectionManager(
                                 Log.e(TAG, "Failed to process recording chunk asynchronously", e)
                             }
                         }
+                    } else if (event?.eventType == "notification_dismiss" && event.data != null) {
+                        try {
+                            val dismissData = json.decodeFromJsonElement<NotificationDismissEventData>(event.data)
+                            DeckNotificationListenerService.cancelNotification(dismissData.key)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse notification_dismiss event", e)
+                        }
+                    } else if (event?.eventType == "notification_block_package" && event.data != null) {
+                        try {
+                            val blockData = json.decodeFromJsonElement<NotificationBlockPackageEventData>(event.data)
+                            NotificationFilterManager.getInstance(context).blockPackage(blockData.packageName)
+                            Log.i(TAG, "Muted/blocked package via desktop action: ${blockData.packageName}")
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse notification_block_package event", e)
+                        }
+                    } else if (event?.eventType == "clipboard_update" && event.data != null) {
+                        try {
+                            val clipData = json.decodeFromJsonElement<ClipboardUpdateEventData>(event.data)
+                            onClipboardUpdateListener?.invoke(clipData)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse clipboard_update event", e)
+                        }
                     }
                 }
             }
@@ -621,6 +646,48 @@ class DeckConnectionManager(
             put("enabled", enabled)
         }
         sendCommand("obs_toggle_source", params, onResult)
+    }
+
+    fun sendNotificationPost(payload: NotificationPostPayload) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        sendCommand(
+            action = "notification_post",
+            params = json.encodeToJsonElement(payload).jsonObject
+        )
+    }
+
+    fun sendNotificationRemove(payload: NotificationRemovePayload) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        sendCommand(
+            action = "notification_remove",
+            params = json.encodeToJsonElement(payload).jsonObject
+        )
+    }
+
+    var onClipboardUpdateListener: ((ClipboardUpdateEventData) -> Unit)? = null
+
+    fun sendClipboard(text: String, onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        val params = buildJsonObject {
+            put("text", text)
+            put("timestamp", System.currentTimeMillis())
+        }
+        sendCommand("clipboard_set", params) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun queryDesktopClipboard(onOutcome: (Boolean, String) -> Unit) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("clipboard_get", null) { result ->
+            onOutcome.invoke(result.success, result.message)
+        }
     }
 
     fun sendAudioChunk(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size) {

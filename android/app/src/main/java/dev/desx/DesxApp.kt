@@ -11,7 +11,13 @@ class DesxApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         session = DeckSession(this)
         DeckService.createChannel(this)
+    }
+
+    companion object {
+        var instance: DesxApp? = null
+            private set
     }
 }

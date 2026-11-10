@@ -45,6 +45,8 @@ class DeckService : Service() {
         const val ACTION_START = "dev.desx.action.START"
         const val ACTION_MIC_ON = "dev.desx.action.MIC_ON"
         const val ACTION_MIC_OFF = "dev.desx.action.MIC_OFF"
+        const val ACTION_TOGGLE_CLIPBOARD = "dev.desx.action.TOGGLE_CLIPBOARD"
+        const val ACTION_PUSH_CLIPBOARD = "dev.desx.action.PUSH_CLIPBOARD"
         const val ACTION_DISCONNECT = "dev.desx.action.DISCONNECT"
 
         fun createChannel(context: Context) {
@@ -116,6 +118,17 @@ class DeckService : Service() {
                 promoteForeground(mic = false)
             }
 
+            ACTION_TOGGLE_CLIPBOARD -> {
+                session.clipboardSyncManager.toggleSync()
+                promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
+                return START_NOT_STICKY
+            }
+
+            ACTION_PUSH_CLIPBOARD -> {
+                session.clipboardSyncManager.readAndSendCurrentClipboard()
+                return START_NOT_STICKY
+            }
+
             ACTION_DISCONNECT -> {
                 session.disconnect()
                 stopSelf()
@@ -131,7 +144,8 @@ class DeckService : Service() {
         val status: ConnectionStatus,
         val host: String?,
         val mic: Boolean,
-        val cam: Boolean
+        val cam: Boolean,
+        val clipSync: Boolean
     )
 
     private fun observeSession() {
@@ -140,8 +154,9 @@ class DeckService : Service() {
                 session.connectionManager.status,
                 session.connectionManager.connectedHost,
                 session.isMicLive,
-                session.isCameraLive
-            ) { status, host, mic, cam -> SessionState(status, host, mic, cam) }
+                session.isCameraLive,
+                session.isClipboardSyncLive
+            ) { status, host, mic, cam, clip -> SessionState(status, host, mic, cam, clip) }
                 .distinctUntilChanged()
                 .collect { state ->
                     promoteForeground(state.mic, state.cam)
@@ -213,6 +228,14 @@ class DeckService : Service() {
             Intent(this, DeckService::class.java).setAction(ACTION_DISCONNECT),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val clipToggleIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, DeckService::class.java).setAction(ACTION_TOGGLE_CLIPBOARD),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val isClipOn = session.isClipboardSyncLive.value
+        val clipActionLabel = if (isClipOn) getString(R.string.notification_clip_toggle_on) else getString(R.string.notification_clip_toggle_off)
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_desx_notification)
@@ -225,6 +248,7 @@ class DeckService : Service() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .addAction(0, clipActionLabel, clipToggleIntent)
             .addAction(0, getString(R.string.notification_disconnect), disconnectIntent)
             .build()
     }

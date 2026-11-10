@@ -28,6 +28,9 @@ import dev.desx.session.DeckSession
 import dev.desx.ui.DeckScreen
 import dev.desx.ui.DiscoveryScreen
 import dev.desx.ui.PairingScreen
+import dev.desx.notifications.DeckNotificationListenerService
+import dev.desx.notifications.NotificationFilterManager
+import dev.desx.ui.NotificationFilterSheet
 import dev.desx.ui.theme.DeckDarkBg
 import dev.desx.ui.theme.DesxTheme
 
@@ -93,6 +96,17 @@ class MainActivity : ComponentActivity() {
                     val cameraZoomRatio by connectionManager.cameraZoomRatio.collectAsStateWithLifecycle()
                     val cameraError by connectionManager.cameraError.collectAsStateWithLifecycle()
                     val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
+                    val filterManager = remember { NotificationFilterManager.getInstance(this@MainActivity) }
+                    val isNotifMasterEnabled by filterManager.masterEnabled.collectAsStateWithLifecycle()
+                    val blockedPackages by filterManager.blockedPackages.collectAsStateWithLifecycle()
+                    val isClipboardSyncEnabled by session.clipboardSyncManager.isSyncEnabled.collectAsStateWithLifecycle()
+                    val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
+                    val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
+                    val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
+                    var isNotifAccessGranted by remember {
+                        mutableStateOf(DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity))
+                    }
+                    var showNotifFilterSheet by remember { mutableStateOf(false) }
 
                     LaunchedEffect(micError) {
                         micError?.let { message ->
@@ -351,11 +365,33 @@ class MainActivity : ComponentActivity() {
                                 onSwitchCameraLens = { connectionManager.switchCameraLens(this@MainActivity) },
                                 onSetCameraZoom = { zoom -> connectionManager.setCameraZoom(zoom) },
                                 onClearCameraError = { connectionManager.clearCameraError() },
+                                isNotificationSyncEnabled = isNotifMasterEnabled,
+                                isNotificationPermissionGranted = isNotifAccessGranted,
+                                blockedNotificationsCount = blockedPackages.size,
+                                onToggleNotificationSync = { filterManager.setMasterEnabled(it) },
+                                onOpenNotificationFilterSheet = { showNotifFilterSheet = true },
+                                isClipboardSyncEnabled = isClipboardSyncEnabled,
+                                lastSyncedClipboardText = lastSyncedClipboardText,
+                                lastSyncedClipboardTimestamp = lastSyncedClipboardTimestamp,
+                                lastSyncedClipboardDirection = lastSyncedClipboardDirection,
+                                onToggleClipboardSync = { session.clipboardSyncManager.toggleSync() },
+                                onPushClipboard = { session.clipboardSyncManager.readAndSendCurrentClipboard() },
+                                onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },
                                 onDisconnect = {
                                     session.disconnect()
                                     currentScreen = ScreenState.DISCOVERY
                                 }
                             )
+
+                            if (showNotifFilterSheet) {
+                                NotificationFilterSheet(
+                                    filterManager = filterManager,
+                                    onDismiss = {
+                                        showNotifFilterSheet = false
+                                        isNotifAccessGranted = DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -368,6 +404,20 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         discoveryService.startDiscovery()
         discoveryService.triggerDiscoveryBurst()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::session.isInitialized) {
+            session.clipboardSyncManager.attachForegroundListener()
+        }
+    }
+
+    override fun onPause() {
+        if (::session.isInitialized) {
+            session.clipboardSyncManager.detachForegroundListener()
+        }
+        super.onPause()
     }
 
     override fun onStop() {
