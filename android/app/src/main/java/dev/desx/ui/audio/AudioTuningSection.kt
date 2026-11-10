@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.audio
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*

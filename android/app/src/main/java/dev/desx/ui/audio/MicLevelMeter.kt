@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.audio
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape

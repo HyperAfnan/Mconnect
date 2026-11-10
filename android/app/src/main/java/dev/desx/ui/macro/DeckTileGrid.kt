@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.macro
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.grid.GridCells

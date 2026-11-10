@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.cards
 
 import androidx.camera.core.CameraSelector
 import androidx.compose.foundation.BorderStroke

@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.cards
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.desx.audio.MicSourceMode
 import dev.desx.model.DiscordVcStateData
+import dev.desx.ui.audio.AudioTuningSection
 import dev.desx.ui.theme.*
 
 @Composable

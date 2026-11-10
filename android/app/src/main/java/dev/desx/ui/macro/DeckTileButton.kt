@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.macro
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState

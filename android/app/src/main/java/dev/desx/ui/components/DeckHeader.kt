@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable

@@ -1,15 +1,10 @@
 package dev.desx.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -21,6 +16,10 @@ import androidx.compose.ui.unit.dp
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.model.*
+import dev.desx.ui.cards.ToolsAndDevicesTab
+import dev.desx.ui.components.DeckHeader
+import dev.desx.ui.macro.MacroDeckTab
+import dev.desx.ui.sheets.SystemMetricsSheet
 import dev.desx.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -172,203 +171,74 @@ fun DeckScreen(
             containerColor = DeckDarkBg
         ) { padding ->
             when (selectedTab) {
-                1 -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        // Ambient quick-status banners if active background hardware is engaged
-                        if (isCameraStreaming) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = DeckSuccess.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 12.dp)
-                                    .clickable { selectedTab = 0 }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(DeckSuccess)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Virtual Camera LIVE (${cameraState.resolution})",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeckSuccess
-                                            )
-                                        )
-                                    }
-                                    Text(
-                                        text = "Manage in Tools ▾",
-                                        style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary)
-                                    )
-                                }
-                            }
+                0 -> ToolsAndDevicesTab(
+                    audioRoutingState = audioRoutingState,
+                    onToggleAutoAudioRoute = onToggleAutoAudioRoute,
+                    onRouteAudioNow = onRouteAudioNow,
+                    isNotificationSyncEnabled = isNotificationSyncEnabled,
+                    isNotificationPermissionGranted = isNotificationPermissionGranted,
+                    blockedCount = blockedNotificationsCount,
+                    onToggleNotificationSync = onToggleNotificationSync,
+                    onOpenNotificationFilterSheet = onOpenNotificationFilterSheet,
+                    isClipboardSyncEnabled = isClipboardSyncEnabled,
+                    lastSyncedClipboardText = lastSyncedClipboardText,
+                    lastSyncedClipboardTimestamp = lastSyncedClipboardTimestamp,
+                    lastSyncedClipboardDirection = lastSyncedClipboardDirection,
+                    connectionStatus = connectionStatus,
+                    onToggleClipboardSync = onToggleClipboardSync,
+                    onPushClipboard = onPushClipboard,
+                    onPullClipboard = onPullClipboard,
+                    cameraState = cameraState,
+                    isStreaming = isCameraStreaming,
+                    isTorchEnabled = isCameraTorchEnabled,
+                    lensFacing = cameraLensFacing,
+                    zoomRatio = cameraZoomRatio,
+                    cameraError = cameraError,
+                    onToggleCamera = onToggleCamera,
+                    onToggleTorch = onToggleCameraTorch,
+                    onSwitchLens = onSwitchCameraLens,
+                    onSetZoom = onSetCameraZoom,
+                    onEnterBlackoutMode = { isBlackoutMode = true },
+                    onClearCameraError = onClearCameraError,
+                    discordState = discordState,
+                    syncedChunksCount = syncedChunksCount,
+                    lastSavedRecording = lastSavedRecording,
+                    micLevel = micLevel,
+                    micGain = micGain,
+                    onSetMicGain = onSetMicGain,
+                    micSourceMode = micSourceMode,
+                    onSetMicSourceMode = onSetMicSourceMode,
+                    isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+                    onSetNoiseSuppression = onSetNoiseSuppression,
+                    isEchoCancellationEnabled = isEchoCancellationEnabled,
+                    onSetEchoCancellation = onSetEchoCancellation,
+                    isNoiseGateEnabled = isNoiseGateEnabled,
+                    onSetNoiseGate = onSetNoiseGate,
+                    onToggleDiscordRecord = onToggleDiscordRecord,
+                    onToggleDiscordMic = onToggleDiscordMic,
+                    obsState = obsState,
+                    onSetObsScene = onSetObsScene,
+                    onToggleObsRecord = onToggleObsRecord,
+                    onToggleObsVirtualCam = onToggleObsVirtualCam,
+                    onToggleObsWindow = onToggleObsWindow,
+                    onToggleObsSource = onToggleObsSource,
+                    onShowSnackbar = { msg ->
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar(msg)
                         }
+                    },
+                    modifier = Modifier.padding(padding)
+                )
 
-                        if (discordState?.isMicActive == true) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = DeckAccent.copy(alpha = 0.15f),
-                                border = BorderStroke(1.dp, DeckAccent.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 12.dp)
-                                    .clickable { selectedTab = 0 }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            Icons.Default.Mic,
-                                            contentDescription = null,
-                                            tint = DeckAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "Phone Microphone LIVE",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                color = DeckAccent
-                                            )
-                                        )
-                                    }
-                                    Text(
-                                        text = "Manage in Tools ▾",
-                                        style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary)
-                                    )
-                                }
-                            }
-                        }
-
-                        DeckTileGrid(
-                            tiles = tiles,
-                            onTriggerAction = onTriggerAction,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-                0 -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(padding)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        item {
-                            BluetoothAudioCard(
-                                audioRoutingState = audioRoutingState,
-                                onToggleAutoRoute = onToggleAutoAudioRoute,
-                                onRouteNow = onRouteAudioNow
-                            )
-                        }
-
-                        item {
-                            NotificationSyncCard(
-                                isMasterEnabled = isNotificationSyncEnabled,
-                                isPermissionGranted = isNotificationPermissionGranted,
-                                blockedCount = blockedNotificationsCount,
-                                onToggleMaster = onToggleNotificationSync,
-                                onOpenFilterSheet = onOpenNotificationFilterSheet
-                            )
-                        }
-
-                        item {
-                            ClipboardControlCard(
-                                isSyncEnabled = isClipboardSyncEnabled,
-                                lastSyncedText = lastSyncedClipboardText,
-                                lastSyncTimestamp = lastSyncedClipboardTimestamp,
-                                lastSyncDirection = lastSyncedClipboardDirection,
-                                isConnected = connectionStatus == ConnectionStatus.CONNECTED,
-                                onToggleSync = onToggleClipboardSync,
-                                onPushClipboard = onPushClipboard,
-                                onPullClipboard = onPullClipboard
-                            )
-                        }
-
-                        item {
-                            CameraControlCard(
-                                cameraState = cameraState,
-                                isStreaming = isCameraStreaming,
-                                isTorchEnabled = isCameraTorchEnabled,
-                                lensFacing = cameraLensFacing,
-                                zoomRatio = cameraZoomRatio,
-                                cameraError = cameraError,
-                                onToggleCamera = onToggleCamera,
-                                onToggleTorch = onToggleCameraTorch,
-                                onSwitchLens = onSwitchCameraLens,
-                                onSetZoom = onSetCameraZoom,
-                                onEnterBlackoutMode = { isBlackoutMode = true },
-                                onClearError = onClearCameraError
-                            )
-                        }
-
-                        if (discordState != null &&
-                            (discordState.inVc || discordState.isRecording || discordState.isMicActive)
-                        ) {
-                            item {
-                                DiscordVcCard(
-                                    discordState = discordState,
-                                    syncedChunksCount = syncedChunksCount,
-                                    lastSavedRecording = lastSavedRecording,
-                                    micLevelProvider = { micLevel },
-                                    micGain = micGain,
-                                    onSetMicGain = onSetMicGain,
-                                    micSourceMode = micSourceMode,
-                                    onSetMicSourceMode = onSetMicSourceMode,
-                                    isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
-                                    onSetNoiseSuppression = onSetNoiseSuppression,
-                                    isEchoCancellationEnabled = isEchoCancellationEnabled,
-                                    onSetEchoCancellation = onSetEchoCancellation,
-                                    isNoiseGateEnabled = isNoiseGateEnabled,
-                                    onSetNoiseGate = onSetNoiseGate,
-                                    onToggleDiscordRecord = onToggleDiscordRecord,
-                                    onToggleDiscordMic = onToggleDiscordMic
-                                )
-                            }
-                        }
-
-                        if (obsState?.isRunning == true) {
-                            item {
-                                ObsStudioCard(
-                                    obsState = obsState,
-                                    onSetObsScene = onSetObsScene,
-                                    onToggleObsRecord = onToggleObsRecord,
-                                    onToggleObsVirtualCam = onToggleObsVirtualCam,
-                                    onToggleObsWindow = onToggleObsWindow,
-                                    onToggleObsSource = onToggleObsSource,
-                                    onShowSnackbar = { msg ->
-                                        coroutineScope.launch {
-                                            snackbarHostState.showSnackbar(msg)
-                                        }
-                                    }
-                                )
-                            }
-                        }
-
-                        item {
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
-                    }
-                }
+                1 -> MacroDeckTab(
+                    tiles = tiles,
+                    isCameraStreaming = isCameraStreaming,
+                    cameraResolution = cameraState.resolution,
+                    isDiscordMicActive = discordState?.isMicActive == true,
+                    onNavigateToTools = { selectedTab = 0 },
+                    onTriggerAction = onTriggerAction,
+                    modifier = Modifier.padding(padding)
+                )
             }
         }
     }

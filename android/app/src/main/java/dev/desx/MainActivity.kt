@@ -30,7 +30,7 @@ import dev.desx.ui.DiscoveryScreen
 import dev.desx.ui.PairingScreen
 import dev.desx.notifications.DeckNotificationListenerService
 import dev.desx.notifications.NotificationFilterManager
-import dev.desx.ui.NotificationFilterSheet
+import dev.desx.ui.sheets.NotificationFilterSheet
 import dev.desx.ui.theme.DeckDarkBg
 import dev.desx.ui.theme.DesxTheme
 

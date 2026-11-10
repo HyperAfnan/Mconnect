@@ -1,4 +1,4 @@
-package dev.desx.ui
+package dev.desx.ui.cards
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
