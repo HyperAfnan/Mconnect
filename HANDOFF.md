@@ -1,11 +1,227 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 (Permanent PipeWire Virtual Microphone Node + Discord Stream Migration Fix Deployed and Verified Live)
+2026-11-11 (Android Camera as Desktop Virtual Webcam Implementation Plan Created)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 📷 Session 2026-11-11 (10) — Android Camera as Desktop Virtual Webcam Architecture & Implementation Plan
+
+**Objective:**
+Formulate a comprehensive architectural and implementation plan enabling an Android smartphone's camera to be used as a high-definition, low-latency virtual webcam on Arch Linux (via `v4l2loopback` `/dev/video10`), supporting both Wi-Fi and zero-jitter USB ADB reverse streaming, and integrating with MConnect's existing PipeWire virtual microphone (`desx_mic`) for a unified webcam + mic suite.
+
+**Key Discoveries & System Audit:**
+1. **Existing Host V4L2 Device:** The Arch Linux host system already has `v4l2loopback` active, `/dev/video10` created with label `"Virtual Camera"`, formatted to 1920x1080 YUYV @ 30fps, with read/write ACLs granted to user `afnan`.
+2. **FFmpeg Ingestion Verified:** Verified live writing to `/dev/video10` via FFmpeg (`ffmpeg -f lavfi -i testsrc=... -pix_fmt yuyv422 -f v4l2 /dev/video10`), executing cleanly in 0.23s.
+3. **Android CameraX Dependencies Already Present:** `android/app/build.gradle.kts` already bundles `camera-core`, `camera-camera2`, `camera-lifecycle`, and `camera-view`.
+4. **Daemon Minimalism Preserved:** By supervising an external/isolated FFmpeg ingestion worker rather than linking bulky C video libraries into `deckd`, the daemon's < 20MB idle RSS constraint is preserved.
+
+**Deliverables Generated:**
+- **Comprehensive Implementation Plan Artifact:** `camera_implementation_plan.md` in conversation artifact directory covering:
+  - System Architecture & Mermaid Data Flow: Control plane over WebSocket 8765, media plane over dedicated TCP port 8766.
+  - Android Engine: CameraX + zero-copy `MediaCodec` H.264 hardware encoder Surface + OLED Blackout power-save mode.
+  - Linux Ingestion Engine: Supervised FFmpeg V4L2 pipeline writing to `/dev/video10`.
+  - Dual Transport: High-throughput Wi-Fi and zero-jitter USB cable streaming (`adb reverse tcp:8766 tcp:8766`).
+  - Protocol Specification: Commands (`camera_start`, `camera_stop`, `camera_set_control`) and events (`camera_state`).
+  - Unified A/V Integration: Simultaneous video (`/dev/video10`) and audio (`desx_mic`) feeding Discord, Google Meet, Zoom, and OBS.
+  - 8-Scenario Verification & Acceptance Matrix.
+
+**Next Steps:**
+1. User reviews the implementation plan artifact (`camera_implementation_plan.md`) and provides feedback or approval.
+2. Implement Phase 1 on Linux daemon (`linux/deckd/src/actions/camera.rs` and `actions/mod.rs`).
+3. Implement Phase 2 & 3 on Android (`PhoneCameraStreamer.kt`, `CameraStreamClient.kt`, `DeckConnectionManager.kt`).
+4. Implement Phase 4 UI card & blackout overlay in Jetpack Compose (`DeckScreen.kt`).
+5. Verify live streaming in browser/Discord/OBS with connected device.
+
+---
+
+## 📡 Session 2026-11-11 (9) — Automatic LAN Connection (KDE Connect Paradigm) Fully Implemented & Verified Live ✅
+
+**Objective:**
+Implement end-to-end zero-touch automatic reconnection between the Linux daemon (`deckd`) and Android app whenever both devices are on the same local network, mimicking the seamless discovery, dynamic endpoint resolution, and auto-reconnection behavior of KDE Connect.
+
+**Changes Implemented:**
+1. **Linux Daemon (`linux/deckd`):**
+   - **UDP Discovery Responder & Announcer (`linux/deckd/src/discovery.rs`):**
+     - Implemented `run_udp_discovery_responder` binding to `0.0.0.0:8765 UDP` with `SO_BROADCAST`.
+     - Handles incoming `discover` UDP probes (`{"type":"discover","protocol_version":"1"}`) and responds immediately with an `announce` packet (`{"type":"announce","protocol_version":"1","daemon_id":"...","device_name":"...","port":8765}`).
+     - Broadcasts initial and periodic presence heartbeats (every 30s) to `255.255.255.255:8765`.
+   - **Task Lifecycle in `main.rs`:**
+     - Spawned `udp_responder_task` alongside WebSocket server, metrics broadcaster, and audio router tasks. Clean abort on SIGINT/SIGTERM.
+   - **Unit Tests:**
+     - Added `test_udp_discovery_packet_serialization` and `test_udp_responder_loopback_probe`. All 34/34 tests pass.
+   - **Live Daemon Deployment:**
+     - Built optimized release binary, installed to `~/.local/bin/deckd`, restarted `deckd.service` (`PID 2093790`). Verified UDP socket listening on `0.0.0.0:8765` and verified probe responses live in Python test.
+2. **Protocol Specification (`protocol/v1.md`):**
+   - Documented Section 1.1: Discovery & Presence Beacons (LAN Auto-Connection), specifying UDP probe and announce schemas on port 8765 UDP alongside mDNS `_deck._tcp.local.`.
+3. **Android Client (`android/app`):**
+   - **Protocol Models (`Protocol.kt`):**
+     - Added `DiscoveryProbePayload` and `DiscoveryAnnouncePayload` serialization models with `DEFAULT_UDP_DISCOVERY_PORT = 8765`.
+   - **Dual-Vector Discovery Engine (`DeckDiscoveryService.kt`):**
+     - Upgraded to dual-vector discovery: concurrent DNS-SD mDNS (`NsdManager`) and UDP broadcast probe/listener (`DatagramSocket`).
+     - Added directed broadcast computation from `DhcpInfo` and network interfaces in addition to `255.255.255.255`.
+     - Added `triggerDiscoveryBurst()` for instant wake-up discovery bursts (< 15ms resolution).
+   - **Network State Monitor (`NetworkConnectivityMonitor.kt`):**
+     - Implemented `ConnectivityManager.NetworkCallback` watching `NetworkCapabilities.TRANSPORT_WIFI`.
+     - On Wi-Fi connection (`onAvailable` / `onCapabilitiesChanged`), fires immediate discovery burst.
+   - **Auto-Connect Coordinator (`AutoConnectCoordinator.kt`):**
+     - Application-scoped coordinator in `DeckSession` observing discovered decks and paired devices.
+     - Automatically updates stored `lastKnownEndpoint` if the desktop IP changed via DHCP.
+     - Automatically calls `session.connect()` if disconnected (and not user-initiated disconnect).
+     - Automatically redirects pending reconnect attempts to the fresh endpoint if IP changed while offline.
+   - **Deck Connection Manager (`DeckConnectionManager.kt`):**
+     - Exposed `currentDeck`, `isUserDisconnected`, and `onConnectionDroppedListener`.
+     - Disconnect triggers instant discovery burst to find the desktop's new state.
+   - **Session & UI Lifecycle (`DeckSession.kt`, `MainActivity.kt`):**
+     - Hoisted `discoveryService` and `autoConnectCoordinator` into `DeckSession` (lives across Activity recreation and backgrounding).
+     - Initial landing screen defaults directly to `ScreenState.CONTROL_DECK` when paired devices exist, showing ambient connecting state rather than dropping to raw `DiscoveryScreen`.
+4. **Build & Release Artifacts:**
+   - Linux release binary: deployed to `~/.local/bin/deckd` (5.0MB).
+   - Android release APK: compiled via `assembleRelease` (1m02s), signed with `apksigner` using v2/v3 scheme to `packaging/app-release-signed.apk` (13MB).
+
+**Verification:**
+- `cargo test --manifest-path linux/deckd/Cargo.toml`: All 34/34 tests passing.
+- Python UDP probe test: verified daemon responded in < 2ms with complete announcement JSON.
+- `deckd.service`: running actively under systemd with UDP port 8765 open.
+- Gradle build: `assembleRelease` completed with `BUILD SUCCESSFUL`. APK verified with `apksigner verify`.
+- **Live Device Install & Verification:**
+  - Phone authorized via ADB (`LBN75TE6ZXMFDAYD` Realme RMX3868).
+  - Executed streamed install of `packaging/app-release-signed.apk` (`Success`).
+  - Launched app (`dev.desx/.MainActivity`).
+  - Verified Android logcat: `NetConnectivityMon` registered Wi-Fi callback; `DeckDiscovery` dispatched UDP broadcast probe to `255.255.255.255:8765` and `192.168.29.255:8765`; `DeckConnection` dialed `ws://192.168.29.224:8765`; authenticated within 800ms.
+  - Verified daemon journal: `Client authenticated successfully client=realme RMX3868 device_id=33253c55-8489-4a3e-89af-0fc07fa5fa28`.
+  - Captured live device screenshot `mconnect_autoconnect_verify.png`: verified Control Deck rendered immediately with `🟢 archlinux`, `Deck Active • WebSocket Ready`, RAM metrics, wired headphones card, and macro tiles.
+
+**Next Steps:**
+- Test Wi-Fi reconnection by toggling phone Wi-Fi off and on.
+- Review camera virtual webcam implementation plan in `camera_implementation_plan.md`.
+
+---
+
+## 🎛️ Session 2026-11-11 (8) — Pinterest & Vibrant.design UI Explorations
+
+**Objective:**
+Gather design trends from `vibrant.design` and Pinterest (Bento grids, cyber-decks, ambient spatial glassmorphism, and retro synthesizer hardware) to create 4 fresh, high-energy UI designs for MConnect.
+
+**Archetypes Designed & Rendered:**
+1. **Design 05: Vibrant Bento 2.0 (`VIBRANT.DESIGN`)**
+   - *Concept:* Asymmetric bento architecture. Dynamic glowing equalizer waveform (cyan-to-violet gradient) responsive to voice RMS, glowing violet pill button for `PHONE MIC ACTIVE`, split middle row (58% audio routing + slider / 42% RAM load metric), and 4 vibrant squircle pads with colored inner glows.
+2. **Design 06: Cyber-Deck Terminal (`PINTEREST CYBER`)**
+   - *Concept:* Pure pitch-black obsidian with high-voltage Acid Lime (`#A3E635`) accents. Technical HUD header with blinking cursor block, armed push-to-talk button with diagonal hazard warning stripes, 13-segment LED meter, routing bar, and 6-cell cyberpad grid with coordinate tags (`SYS.01`…`SEC.01`).
+3. **Design 07: Luminescent Dark Glass (`AMBIENT SPATIAL`)**
+   - *Concept:* Spatial glassmorphism 2.0 with ethereal ambient radial backlights (magenta/indigo). Floating glass nav pill, concentric glowing pulse rings with central emerald mic circle button, and frosted glass macro cards with soft ambient rim lighting.
+4. **Design 08: Retro Hi-Fi Synth (`TEENAGE ENG`)**
+   - *Concept:* Industrial physical hardware synthesizer. Dark slate chassis with silkscreen typography `MC // DECK-08`, dual analog rotary dials (`MASTER VOL 75%`, `MIC GAIN +3.5`), heavy-duty backlit physical rocker switches (`PHONE MIC LIVE` vs `VC RECORD`), and 6 mechanical keycaps with colored jewel lenses.
+
+**Deliverables Generated:**
+- Comparison Render: `mconnect_vibrant_comparison.png` (1800x1080).
+- High-Res Device Mockups: `mconnect_design_5.png`, `mconnect_design_6.png`, `mconnect_design_7.png`, `mconnect_design_8.png`.
+- Interactive HTML Templates: `design_5.html`, `design_6.html`, `design_7.html`, `design_8.html`, `vibrant_designs_showcase.html`.
+
+**Next Steps:**
+1. User reviews the 4 new designs and selects preferred archetype.
+2. Implement chosen design in Kotlin Jetpack Compose (`DeckScreen.kt`, `BluetoothAudioCard.kt`, `DeckTileGrid.kt`).
+3. Build release APK (`assembleRelease`), sign, deploy to phone via ADB, and verify live.
+
+---
+
+## 🎛️ Session 2026-11-11 (7) — 4 Unslopped UI Archetypes & Feature Placement Exploration
+
+**Objective:**
+Eliminate all redundant tech-jargon/debug text (e.g. `1.2ms`, `deckd v0.1.0`, `PipeWire 1.6`) per user feedback and create 4 distinctly different ergonomic UI design archetypes exploring different feature placements and hierarchies for MConnect.
+
+**Archetypes Designed & Rendered:**
+1. **Design 01: Audio Rack Hero (`STUDIO FIRST`)**
+   - *Concept:* Studio audio console first. Prominent rack-mount audio module with an 18-segment hardware LED VU ladder (-36 to 0 dB), dual action buttons (`Phone Mic` active and `Record VC`), with tactile PBT macro keycaps below in a 3x2 grid.
+   - *Ergonomics:* Ideal if using the phone primarily as a Discord broadcast console / VU monitoring station while keeping macros easily accessible.
+2. **Design 02: Stream Deck First (`MAX TAP TARGETS`)**
+   - *Concept:* Desk-stand zero-miss thumb targets. Audio controls minimized to a glanceable top drawer (`Phone Mic` and `Call Rec` idle) taking only ~15% of screen height.
+   - *Ergonomics:* 6 massive, tactile macro pads occupying ~75% of screen height with generous tap clearance and corner LED pips for blind-tapping during gaming or coding.
+3. **Design 03: Modular Synth Strip (`TEENAGE ENGINEERING VIBE`)**
+   - *Concept:* Minimalist industrial channel strips with tactile horizontal faders (Master Output fader, Mic Gain fader) with live dB readouts, physical orange rocker switches (`MIC ACTIVE`, `REC VC`), and a compact 2-column macro pill matrix.
+   - *Ergonomics:* Maximum precision level control directly on screen without opening nested settings.
+4. **Design 04: Tactical Cockpit (`COMMAND CARDS`)**
+   - *Concept:* Asymmetric mission-control cockpit. Split telemetry cards (RAM Load + Output Audio), prominent full-width Discord Call hero card with illuminated push-to-talk button, and 2x2 square tactile launchpad tiles.
+   - *Ergonomics:* Best balanced dashboard for users wanting glanceable system metrics, dedicated Discord presence, and structured launch tiles.
+
+**Deliverables Generated:**
+- Multi-Design Comparison Render: `mconnect_4_designs_comparison.png` (1800x1080).
+- High-Res Device Mockups: `mconnect_design_1.png`, `mconnect_design_2.png`, `mconnect_design_3.png`, `mconnect_design_4.png`.
+- Interactive HTML Templates: `design_1.html`, `design_2.html`, `design_3.html`, `design_4.html`, `designs_showcase.html`.
+
+**Next Steps:**
+1. User selects preferred archetype (or mix of features).
+2. Implement chosen architecture in Kotlin Jetpack Compose (`DeckScreen.kt`, `BluetoothAudioCard.kt`, `DeckTileGrid.kt`).
+3. Build release APK (`assembleRelease`), sign, and deploy to connected Realme device over ADB for live testing.
+
+---
+
+## 🎛️ Session 2026-11-11 (6) — Unslopped Industrial Hardware Design & Visual Concept
+
+**Objective:**
+Apply the `unslop` design methodology to transition MConnect from a generic mobile app template to an authentic, tactile physical hardware deck interface.
+
+**Audit of Previous Slop:**
+- Heavy uniform card borders competing on every element.
+- Saturated generic status pills without physical affordance.
+- Macro buttons styled as flat mobile cards rather than tactile mechanical hardware keycaps.
+- Missing physical hierarchy between audio routing, broadcast meters, and macro triggers.
+
+**Five-Line Direction:**
+- **Product:** MConnect — a physical-feel tactile control deck and audio monitoring panel for Arch Linux power users.
+- **Character:** `exact, industrial, tactile` (calm dark matte surfaces, purposeful physical feedback).
+- **World:** Studio audio mixing consoles, synthesizer modules (Teenage Engineering / Braun), and dark Linux battlestations.
+- **Moments:** Precision analog-style segmented LED VU meter (-36 to 0 dB) and PBT macro keycaps with concave thumb dishes and edge-lit micro LEDs.
+- **Signature:** Recessed micro-LED status pips (`• ACTIVE 48kHz`, `• VC CONNECTED`) seated in beveled faceplate wells.
+
+**Deliverables Generated:**
+- Full 1:1 Pixel-Accurate UI Design Render: `mconnect_unslop_ui_mockup.png` (built with graphite neutral ramp, tactile keycap styling, segmented VU meter ladder, and quiet chrome).
+- Industrial Studio Setup Render: `mconnect_desk_setup_png_1794345816383.jpg` (3/4 perspective on desk stand beside studio headphones).
+- Direction & Audit presented for user review before Compose implementation.
+
+---
+
+## 🎨 Session 2026-11-11 (5) — Material 3 (M3) UI Theme Overhaul
+
+**Objective:**
+Eliminate the legacy bluish/cyan cyberpunk theme in the Android app in favor of modern Google Material Design 3 (M3 / Material You) tokens and tonal elevation.
+
+**Changes Implemented:**
+- **`Color.kt`:**
+  - Replaced deep navy blue backgrounds (`#0A0E17`), navy surfaces (`#131B2E`, `#1B253D`), and electric cyan accents (`#00E5FF`) with official Google Material 3 Dark Theme tokens:
+    - `M3DarkBg` (`#141218` Neutral10 velvety charcoal)
+    - `M3Surface` (`#1D1B20` NeutralVariant12 surface)
+    - `M3SurfaceVariant` (`#2B2930` SurfaceContainerHigh)
+    - `M3Primary` (`#D0BCFF` M3 Purple80 signature primary)
+    - `M3Secondary` (`#CCC2DC` M3 PurpleGrey80)
+    - `M3Tertiary` (`#EFB8C8` M3 Pink80)
+    - `M3Success` (`#81C784` soft M3 pastel mint green)
+    - `M3Warning` (`#FFB74D` soft M3 amber)
+    - `M3Error` (`#F2B8B5` soft M3 coral rose)
+    - `M3OnDarkBg` (`#E6E0E9` soft readable high-contrast text)
+    - `M3OnSurfaceVariant` (`#CAC4D0` neutral readable subtitle gray)
+    - `M3Outline` (`#49454F` subtle neutral outline)
+- **`Theme.kt`:**
+  - Expanded `darkColorScheme` to a comprehensive Material 3 palette including `primaryContainer`, `onPrimaryContainer`, `secondaryContainer`, `onSecondaryContainer`, `errorContainer`, `onErrorContainer`, `outlineVariant`, and `scrim`.
+  - Added optional `dynamicColor: Boolean = false` parameter with Android 12+ `dynamicDarkColorScheme` integration.
+- **`themes.xml`:**
+  - Updated `android:statusBarColor` and `android:navigationBarColor` from `#0D1117` to `#141218`.
+- **`DeckTile.kt`:**
+  - Updated default tile accent colors from `#00E5FF` (cyan) and harsh neons to M3 pastel accents (`#D0BCFF` Vol+/-, `#FFB74D` Mute, `#81C784` Browser, `#CCC2DC` Terminal, `#F2B8B5` Lock).
+- **Screens & Components (`DeckScreen.kt`, `DiscoveryScreen.kt`, `PairingScreen.kt`, `BluetoothAudioCard.kt`):**
+  - Updated button content colors from `DeckDarkBg` / `Color.White` to proper M3 high-contrast on-colors (`M3OnPrimary`, `M3OnError`, `M3OnSuccess`).
+  - Switched toggle thumb/track colors to standard M3 specs (`checkedThumbColor = M3OnPrimary`, `checkedTrackColor = DeckAccent`).
+
+**Verification:**
+- Built release APK (`assembleRelease`) with clean success in 1m16s.
+- Signed via `apksigner` with debug keystore.
+- Installed directly onto connected Realme RMX3868 device (`adb install -r`).
+- Captured live device screenshot: verified gorgeous velvety neutral charcoal background, M3 purple outline and switch, pastel status pills, and zero bluish tint.
+- Re-authenticated with desktop daemon within 1s.
+
+---
 
 ## 🎙️ Session 2026-11-11 (4) — Permanent PipeWire Virtual Mic & Stream Migration Fix
 

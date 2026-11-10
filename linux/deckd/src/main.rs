@@ -320,7 +320,7 @@ async fn main() -> ExitCode {
         None => (None, None, None, None),
     };
 
-    // Phase 2: Start mDNS discovery advertisement
+    // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
     let mdns_advertiser = match DiscoveryAdvertiser::start(
         &friendly_name,
         config_arc.server.port,
@@ -336,6 +336,12 @@ async fn main() -> ExitCode {
         }
     };
 
+    let udp_responder_task = tokio::spawn(discovery::run_udp_discovery_responder(
+        config_arc.server.port,
+        identity_arc.daemon_id,
+        friendly_name.clone(),
+    ));
+
     // Wait for termination signals (SIGINT / SIGTERM)
     tokio::select! {
         sig = tokio::signal::ctrl_c() => {
@@ -350,6 +356,7 @@ async fn main() -> ExitCode {
     }
 
     // Abort background tasks on shutdown
+    udp_responder_task.abort();
     if let Some(task) = server_task {
         task.abort();
     }

@@ -30,7 +30,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Vol +",
                 action = "audio_volume_up",
                 iconName = "volume_up",
-                colorHex = "#00E5FF",
+                colorHex = "#D0BCFF",
                 position = 0
             ),
             DeckTile(
@@ -38,7 +38,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Vol -",
                 action = "audio_volume_down",
                 iconName = "volume_down",
-                colorHex = "#00E5FF",
+                colorHex = "#D0BCFF",
                 position = 1
             ),
             DeckTile(
@@ -46,7 +46,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Mute",
                 action = "audio_mute_toggle",
                 iconName = "volume_off",
-                colorHex = "#FFB300",
+                colorHex = "#FFB74D",
                 position = 2
             ),
             DeckTile(
@@ -54,7 +54,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Browser",
                 action = "app_launch_browser",
                 iconName = "language",
-                colorHex = "#00E676",
+                colorHex = "#81C784",
                 position = 3
             ),
             DeckTile(
@@ -62,7 +62,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Terminal",
                 action = "app_launch_terminal",
                 iconName = "terminal",
-                colorHex = "#E040FB",
+                colorHex = "#CCC2DC",
                 position = 4
             ),
             DeckTile(
@@ -70,7 +70,7 @@ class DeckLayoutManager(context: Context) {
                 title = "Lock",
                 action = "system_lock",
                 iconName = "lock",
-                colorHex = "#FF1744",
+                colorHex = "#F2B8B5",
                 position = 5
             )
         )

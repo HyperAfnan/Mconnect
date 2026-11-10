@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         session = (application as DesxApp).session
-        discoveryService = DeckDiscoveryService(this)
+        discoveryService = session.discoveryService
         pairingManager = session.pairingManager
         connectionManager = session.connectionManager
         layoutManager = session.layoutManager
@@ -66,7 +66,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = DeckDarkBg
                     ) {
-                    var currentScreen by remember { mutableStateOf(ScreenState.DISCOVERY) }
+                    val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) ScreenState.CONTROL_DECK else ScreenState.DISCOVERY
+                    var currentScreen by remember { mutableStateOf(initialScreen) }
                     val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
                     val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsStateWithLifecycle()
                     val isSearching by discoveryService.isSearching.collectAsStateWithLifecycle()
@@ -152,7 +153,7 @@ class MainActivity : ComponentActivity() {
                                 currentScreen = ScreenState.DISCOVERY
                             }
                             ConnectionStatus.DISCONNECTED -> {
-                                if (currentScreen == ScreenState.CONTROL_DECK) {
+                                if (connectionManager.isUserDisconnected || pairingManager.getPairedDecks().isEmpty()) {
                                     currentScreen = ScreenState.DISCOVERY
                                 }
                             }
@@ -180,6 +181,7 @@ class MainActivity : ComponentActivity() {
                                         pairingManager.updatePairedDeck(updated)
                                         requestNotificationPermissionIfNeeded()
                                         session.connect(updated)
+                                        currentScreen = ScreenState.CONTROL_DECK
                                     } else {
                                         currentScreen = ScreenState.PAIRING
                                     }
@@ -326,11 +328,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         discoveryService.startDiscovery()
+        discoveryService.triggerDiscoveryBurst()
     }
 
     override fun onStop() {
         super.onStop()
-        discoveryService.stopDiscovery()
+        // Discovery is application-scoped under DeckSession so background reconnections continue
     }
 
     override fun onDestroy() {

@@ -144,7 +144,7 @@ fun PairingScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = DeckDarkBg)
+                            colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = M3OnPrimary)
                         ) {
                             Text("Grant Permission")
                         }
@@ -213,7 +213,7 @@ fun PairingScreen(
                             scanError = "Failed to parse JSON"
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = DeckDarkBg),
+                    colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = M3OnPrimary),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Submit Pairing")

@@ -128,7 +128,15 @@ class DeckConnectionManager(
 
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
-    private var isUserInitiatedDisconnect = false
+    @Volatile private var isUserInitiatedDisconnect = false
+
+    val currentDeck: PairedDeck? get() = activeDeck
+    val isUserDisconnected: Boolean get() = isUserInitiatedDisconnect
+    var onConnectionDroppedListener: (() -> Unit)? = null
+
+    fun resetUserDisconnect() {
+        isUserInitiatedDisconnect = false
+    }
 
     @Volatile private var vcAbsentSinceMs = -1L
     @Volatile private var vcReconcileSent = false
@@ -488,6 +496,7 @@ class DeckConnectionManager(
         }
 
         _status.value = ConnectionStatus.RECONNECTING
+        onConnectionDroppedListener?.invoke()
         scheduleReconnect()
     }
 

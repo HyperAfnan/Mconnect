@@ -166,3 +166,25 @@ data class AudioRoutingStateData(
     val checkIntervalSecs: Long = DEFAULT_ROUTING_CHECK_INTERVAL_SECS
 )
 
+const val DEFAULT_UDP_DISCOVERY_PORT: Int = 8765
+
+@Serializable
+data class DiscoveryProbePayload(
+    val type: String = "discover",
+    @SerialName("protocol_version")
+    val protocolVersion: String = "1"
+)
+
+@Serializable
+data class DiscoveryAnnouncePayload(
+    val type: String = "announce",
+    @SerialName("protocol_version")
+    val protocolVersion: String = "1",
+    @SerialName("daemon_id")
+    val daemonId: String,
+    @SerialName("device_name")
+    val deviceName: String,
+    val port: Int = DEFAULT_UDP_DISCOVERY_PORT
+)
+
+

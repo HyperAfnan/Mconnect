@@ -72,7 +72,7 @@ fun DiscoveryScreen(
             ExtendedFloatingActionButton(
                 onClick = onOpenQrScanner,
                 containerColor = DeckAccent,
-                contentColor = DeckDarkBg,
+                contentColor = M3OnPrimary,
                 icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                 text = { Text("Scan QR Code", fontWeight = FontWeight.Bold) }
             )

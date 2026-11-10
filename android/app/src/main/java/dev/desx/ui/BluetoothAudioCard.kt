@@ -192,7 +192,7 @@ fun BluetoothAudioCard(
                     checked = audioRoutingState.enabled,
                     onCheckedChange = { onToggleAutoRoute() },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = DeckTextPrimary,
+                        checkedThumbColor = M3OnPrimary,
                         checkedTrackColor = DeckAccent,
                         uncheckedThumbColor = DeckTextSecondary,
                         uncheckedTrackColor = DeckSurfaceVariant

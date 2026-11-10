@@ -727,7 +727,7 @@ fun AudioTuningSection(
                             Text(
                                 text = "Noise Suppression",
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    color = Color.White,
+                                    color = DeckTextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -758,7 +758,7 @@ fun AudioTuningSection(
                             Text(
                                 text = "Echo Cancellation (AEC)",
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    color = Color.White,
+                                    color = DeckTextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -789,7 +789,7 @@ fun AudioTuningSection(
                             Text(
                                 text = "Spectral Noise Gate",
                                 style = MaterialTheme.typography.bodySmall.copy(
-                                    color = Color.White,
+                                    color = DeckTextPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -916,7 +916,7 @@ fun DiscordVcCard(
                     onClick = { onToggleDiscordRecord { _, _ -> } },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (discordState.isRecording) DeckDanger else DeckSurfaceVariant,
-                        contentColor = if (discordState.isRecording) Color.White else DeckDanger
+                        contentColor = if (discordState.isRecording) M3OnError else DeckDanger
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
@@ -939,7 +939,7 @@ fun DiscordVcCard(
                     onClick = { onToggleDiscordMic { _, _ -> } },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (discordState.isMicActive) DeckSuccess else DeckSurfaceVariant,
-                        contentColor = if (discordState.isMicActive) DeckDarkBg else DeckSuccess
+                        contentColor = if (discordState.isMicActive) M3OnSuccess else DeckSuccess
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
@@ -1122,7 +1122,7 @@ fun ObsStudioCard(
                     onClick = { onToggleObsRecord { _, _ -> } },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (obsState.isRecording) DeckDanger else DeckSurfaceVariant,
-                        contentColor = if (obsState.isRecording) Color.White else DeckDanger
+                        contentColor = if (obsState.isRecording) M3OnError else DeckDanger
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
@@ -1144,7 +1144,7 @@ fun ObsStudioCard(
                     onClick = { onToggleObsVirtualCam { _, _ -> } },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (obsState.isVirtualCam) DeckAccent else DeckSurfaceVariant,
-                        contentColor = if (obsState.isVirtualCam) DeckDarkBg else DeckAccent
+                        contentColor = if (obsState.isVirtualCam) M3OnPrimary else DeckAccent
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.weight(1f)
@@ -1193,7 +1193,7 @@ fun ObsStudioCard(
                             Text(
                                 text = scene,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    color = if (isSelected) DeckDarkBg else DeckTextPrimary,
+                                    color = if (isSelected) M3OnPrimary else DeckTextPrimary,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                                 ),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
