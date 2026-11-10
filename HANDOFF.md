@@ -1,14 +1,155 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-09 (Rebranding & Alignment: `bhang-bhosda` -> `MConnect`)
+2026-11-11 (Permanent PipeWire Virtual Microphone Node + Discord Stream Migration Fix Deployed and Verified Live)
 
-> ⚠️ **Read `bugs.md` before starting work.** Fixed so far: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-07,
-> AUD-14, RST-01**. Next up: **AUD-06/AUD-08/AUD-09/AUD-10** (capture correctness) and **SEC-01…04**
-> (TLS, pairing approval, token storage, working revocation).
->
-> Documentation now lives under [`docs/`](docs/README.md). Keep `docs/limitations.md` and
-> `docs/security.md` honest when behaviour changes.
+> ⚠️ **Read `bugs.md` before starting work.**
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🎙️ Session 2026-11-11 (4) — Permanent PipeWire Virtual Mic & Stream Migration Fix
+
+**Current State:**
+- **PipeWire Drop-in Configuration:** Installed `~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf` and tracked in `packaging/50-mconnect-mic.conf`.
+- **Permanent Low-Index Nodes:** Configures `libpipewire-module-loopback` directly in PipeWire core:
+  - Sink: `desx_mic_sink` (Sink #42, 1ch 48000Hz mono).
+  - Source: `desx_mic` (Source #41, 2ch 48000Hz centered stereo).
+  - Both nodes are static, permanent, and instantiated at PipeWire startup with persistent low object IDs (< 100), eliminating 16-bit integer sign-extension overflow in Discord/WebRTC.
+- **Daemon (`linux/deckd`):**
+  - Updated `linux/deckd/src/actions/discord.rs`:
+    - `has_virtual_mic_nodes()` & `ensure_virtual_mic()`: Prefers static PipeWire nodes, only loading dynamic modules as a fallback if the config is absent.
+    - `start_phone_mic()`: Eliminates module deletion and reload churn; un-mutes and maxes volume on `desx_mic_sink`/`desx_mic`; calls `redirect_discord_capture("desx_mic")` to smoothly move Discord's stream via `pactl move-source-output`.
+    - `stop_phone_mic()`: Preserves static PipeWire nodes (never unloads static module 30); restores physical mic (`get_physical_microphone()`); moves Discord's capture back to the physical mic.
+- **Verification:**
+  - `cargo test --manifest-path linux/deckd/Cargo.toml`: All 32/32 tests pass including `test_phone_mic_lifecycle`.
+  - Built optimized release binary (fat LTO in 2m05s), installed to `~/.local/bin/deckd`, restarted `deckd.service` (`PID 2063681`).
+  - Tested moving live Discord capture stream (`pactl move-source-output 118 ...`) back and forth between hardware microphone and `desx_mic`: verified **Discord PID 2041619 remained 100% active, stable, and did not crash**.
+  - Realme phone reconnected and authenticated within 1.1s of daemon restart.
+
+---
+
+## 💥 Session 2026-11-11 (3) — Discord Crash Root-Cause Diagnosis
+
+**Issue Reported:**
+Tapping "Phone Mic" on the MConnect Android app instantly crashes the desktop Discord client with no UI error message.
+
+**Core Dump & GDB Analysis:**
+1. Process: `Discord` (PID 2041767), Thread: `AdmHelper` (TID 2041826).
+2. Signal: `SIGABRT` (Abort signal from system `libc.so.6`).
+3. Stack Trace:
+   ```text
+   #0 0x00007f3c5c49a11c in raise () from /usr/lib/libc.so.6
+   #1 0x00007f3c5c43e5d0 in abort () from /usr/lib/libc.so.6
+   #2 0x00007f3c57ab0564 in pa_cvolume_set () from /usr/lib/libpulse.so.0
+   #3 0x00007f3bca27e14f in webrtc::AudioMixerManagerLinuxPulse::SetMicrophoneVolume(unsigned int) () from discord_voice.node
+   #4 0x00007f3bc9b7f6ec in discord::media::WebrtcAdmHelper::SetMicrophoneVolume(float) () from discord_voice.node
+   ```
+4. Register states at abort:
+   - `%r12 = 0xffffe643` (Target device ID queried from PulseAudio).
+   - `%r13 = 0x0` (`channels = 0`).
+   - `%r15 = 0xe708` (`volume = 59144 = 90%`).
+
+**Root Cause Mechanism:**
+1. **WebRTC 16-Bit Integer Overflow:** WebRTC's Linux Pulse mixer (`AudioMixerManagerLinuxPulse`) stores source IDs in a signed 16-bit integer `int16_t _paInputDeviceIndex`.
+2. **PipeWire 32-Bit Monotonic IDs:** On Arch Linux with PipeWire (`pipewire-pulse`), source object serials are 32-bit integers that increment over system uptime. On this machine, the default source ID reached `124483` (`0x0001E643`).
+3. **Sign Extension:** Storing `124483` into `int16_t` truncates to `0xE643` (signed `-6589`). When cast back to `uint32_t` in `SetMicrophoneVolume`, it sign-extends to `0xFFFFE643` (`4,294,960,707`).
+4. **The Trigger in `start_phone_mic()`:**
+   - When "Phone Mic" is pressed, `linux/deckd/src/actions/discord.rs` creates `desx_mic` and executes `pactl set-default-source desx_mic`.
+   - Changing the system-wide default source causes PipeWire to disconnect Discord's capture stream to migrate it.
+   - During migration (`PA_STREAM_UNCONNECTED`), WebRTC's volume controller cannot get the source index from the stream, so it falls back to `_paInputDeviceIndex` (`0xFFFFE643`).
+   - WebRTC requests source info for ID `4,294,960,707`. PipeWire returns `PA_ERR_NOENTITY`.
+   - The info callback never populates channel count, leaving `_paChannels = 0`.
+   - Discord calls `pa_cvolume_set(&cVolumes, channels = 0, volume)`.
+   - `libpulse` executes `pa_assert(pa_channels_valid(channels))` which requires `1 <= channels <= 32`.
+   - Assertion fails -> `abort()` -> `SIGABRT` -> Discord terminates immediately.
+
+**Recommended Solution Paths:**
+1. **Targeted Stream Redirection (Avoid Global Default Source Change):** Instead of `pactl set-default-source desx_mic`, find Discord's specific recording stream in `pactl list short source-outputs` and migrate only that stream (`pactl move-source-output <id> desx_mic`).
+2. **Permanent Low-Index Virtual Mic Node:** Define `desx_mic` statically in PipeWire config so it is created at daemon start or PipeWire boot with a low ID (< 32767).
+3. **PipeWire-Pulse Reset:** `systemctl --user restart pipewire-pulse` resets serial counter to < 100 as an immediate workaround.
+
+---
+
+## 🔌 Session 2026-11-11 (2) — Connection Diagnosis, CON-03 Fix & Live Verification
+
+**Current State:**
+- **Linux Control Daemon (`deckd`):** Started and actively running under systemd (`PID 2044690`, 1.5MB RSS). Listening on `0.0.0.0:8765`, mDNS service advertisement active on `_deck._tcp.local.`, multi-device auto audio routing monitor ticking every 5 seconds.
+- **Android Client (`dev.desx`):** Successfully connected to `archlinux` over local Wi-Fi (`192.168.29.224:8765`), authenticated via permanent token, and rendering live Control Deck with real-time RAM metrics (`52.8%`), audio routing status (`Wired Headphones`), and macro tiles.
+- **Physical Device:** Realme RMX3868 running signed release build. Verified live over ADB.
+
+**Root Causes Diagnosed:**
+1. **Daemon Inactivity:** `deckd.service` had been stopped on Nov 10 (`systemctl --user stop deckd`) and was completely inactive. Nothing was listening on port 8765, causing incoming connections to hang in `CONNECTING` indefinitely.
+2. **Pairing Token Expiration:** Generating a QR code while the daemon is down creates a session that times out after 60s. When the daemon finally starts, connecting with that expired token results in `TOKEN_EXPIRED`.
+3. **CON-03 Bug in Android Reconnect:** In `DeckConnectionManager.kt`, alternating odd reconnect attempts queried `127.0.0.1:8765` (phone loopback) instead of the actual desktop endpoint.
+4. **Unresponsive Pairing Screen State:** `PairingScreen.kt` had no awareness of `connectionStatus` or failure states. When a connection failed or was rejected, `scannedPayload` remained locked, showing "Connecting to archlinux..." indefinitely with no error message and no cancel/retry affordance.
+
+**Changes Implemented:**
+- **Daemon Service:** Started `deckd.service` via `systemctl --user start deckd.service`.
+- **`DeckConnectionManager.kt` (CON-03 Fix):**
+  - Removed bogus loopback fallback `127.0.0.1:8765` on odd reconnect attempts. Now consistently connects to `deck.lastKnownEndpoint`.
+- **`PairingScreen.kt` (State Feedback & Error Recovery):**
+  - Added `connectionStatus` and `onCancelPairing` parameters.
+  - Implemented `LaunchedEffect(connectionStatus)` to capture `ConnectionStatus.AUTH_FAILED`, reset `scannedPayload = null`, and display `"Authentication failed: Pairing code expired or invalid."`.
+  - Added interactive "Cancel" button to the connecting indicator row allowing users to abort hung connections and rescan.
+- **`MainActivity.kt`:**
+  - Forwarded `connectionStatus` and `onCancelPairing` to `PairingScreen`.
+  - Removed premature `pairingManager.savePairing(payload)` before daemon approval, preventing unapproved temporary tokens from corrupting stored pairings.
+- **Build & Live Deployment:**
+  - Rebuilt and signed release APK: `assembleRelease` succeeded in 35s.
+  - Installed updated APK onto connected Realme phone (`adb install -r`).
+  - Generated fresh 300-second pairing QR via `deckd pair`.
+  - Live tested pairing: phone scanned QR code, daemon approved device (`33253c55-8489-4a3e-89af-0fc07fa5fa28`), and phone transitioned immediately to `CONTROL_DECK`.
+  - Confirmed strict daemon discipline by stopping Gradle daemons.
+
+**Verification:**
+- Daemon logs: `INFO Pairing successful and approved device=realme RMX3868`.
+- Phone UI dump: Active Control Deck with `archlinux`, `Deck Active • WebSocket Ready`, RAM metrics, and tile grid.
+
+---
+
+## 🚀 Session 2026-11-11 — Release Builds Generated
+
+**What changed**
+- **Linux Control Daemon (`linux/deckd`):**
+  - Executed `cargo build --release --manifest-path linux/deckd/Cargo.toml`.
+  - Built optimized release binary with `opt-level = 3`, `lto = true`, `codegen-units = 1`, `strip = true`, `panic = "abort"`.
+  - Artifact: `linux/deckd/target/release/deckd` (5.0MB, verified identical to deployed binary in `~/.local/bin/deckd`).
+- **Android Application (`android/`):**
+  - Configured `JAVA_HOME` with OpenJDK 21 (`/usr/lib/jvm/java-21-openjdk`).
+  - Executed `./android/gradlew -p android assembleRelease`.
+  - Generated unsigned release artifact: `android/app/build/outputs/apk/release/app-release-unsigned.apk` (13MB).
+  - Signed release artifact via `apksigner` with debug keystore for sideloading/device testing: `android/app/build/outputs/apk/release/app-release-signed.apk` (13MB, verified with APK Signature Scheme v2 & v3).
+  - Confirmed strict daemon discipline by stopping Gradle daemons (`--stop`).
+
+**Verification:**
+- `linux/deckd/target/release/deckd --help`: Clean exit 0.
+- `apksigner verify --verbose .../app-release-signed.apk`: Verified valid signature scheme v2/v3.
+- `gradlew --status`: Clean daemon management.
+
+---
+
+## 🔍 Session 2026-11-09 (2) — Comprehensive Audit & Verification of `bugs.md`
+
+**Audit Objective:**
+Perform a line-by-line verification across `android/` and `linux/deckd/` to evaluate every reported bug in [`bugs.md`](bugs.md) against the active codebase.
+
+**Key Findings:**
+1. **Newly Confirmed Fixed (in addition to previously marked fixes):**
+   - **AUD-06:** `DeckConnectionManager.startPhoneMic` now sends `discord_mic_start` first, awaiting daemon confirmation before activating local capture, with automatic error rollback.
+   - **AUD-08:** `PhoneMicStreamer` now detects zero-byte reads with `ZERO_READ_BACKOFF_MS` (10ms) and terminates stall sequences after 100 iterations.
+   - **AUD-10:** Undecodable Opus frames are dropped and replaced with concealment silence (`SILENCE_FRAME`), completely eliminating raw PCM noise bursts.
+   - **CON-06:** Long-lived managers are application-scoped under `DeckSession` (`DesxApp.kt`).
+   - **LIF-06:** Permission-granted mic toggle propagates errors through `session.reportMicError()`.
+2. **Major Categories Still Fully or Partially Open:**
+   - **Security (SEC-01 through SEC-08):** Transport is still unencrypted `ws://`, `require_approval` is ignored, `trusted_devices.toml` is written with default umask permissions, and bind address defaults to `0.0.0.0`.
+   - **Daemon Async Correctness (RST-02, RST-03, RST-04, RST-06):** Blocking `.wait()` and `/proc` scans run directly inside async routines holding locks; OBS connects every 3s; 64-slot broadcast channel drops recording chunks on lag.
+   - **Android Reconnect & UI Edge Cases (CON-01, CON-03, LIF-01, LIF-08, LNT-01):** Cross-thread non-volatile state; odd reconnects query `127.0.0.1:8765`; rotation resets screen to Discovery; cards push tile grid to zero height; `Environment.DIRECTORY_RECORDINGS` crashes on API < 31.
+
+**Verification:**
+- `cargo test --manifest-path linux/deckd/Cargo.toml`: **32/32 tests passing** (0.22s).
+- `assembleDebug`: **BUILD SUCCESSFUL** (Java 21).
+
+---
 
 ## 🏷️ Session 2026-11-09 — Project & App Alignment to MConnect
 

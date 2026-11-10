@@ -189,9 +189,15 @@ class MainActivity : ComponentActivity() {
 
                         ScreenState.PAIRING -> {
                             PairingScreen(
-                                onBack = { currentScreen = ScreenState.DISCOVERY },
+                                connectionStatus = connectionStatus,
+                                onBack = {
+                                    connectionManager.disconnect()
+                                    currentScreen = ScreenState.DISCOVERY
+                                },
+                                onCancelPairing = {
+                                    connectionManager.disconnect()
+                                },
                                 onPairSuccess = { payload ->
-                                    pairingManager.savePairing(payload)
                                     val pairedDeck = PairedDeck(
                                         daemonId = payload.daemonId,
                                         deviceName = payload.deviceName,

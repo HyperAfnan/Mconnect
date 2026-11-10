@@ -174,11 +174,7 @@ class DeckConnectionManager(
     private fun initiateConnection(deck: PairedDeck) {
         _status.value = if (reconnectAttempt == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING
 
-        val effectiveEndpoint = if (reconnectAttempt > 0 && reconnectAttempt % 2 == 1 && !deck.lastKnownEndpoint.startsWith("127.0.0.1")) {
-            "127.0.0.1:8765"
-        } else {
-            deck.lastKnownEndpoint
-        }
+        val effectiveEndpoint = deck.lastKnownEndpoint
 
         val wsUrl = if (effectiveEndpoint.startsWith("ws://") || effectiveEndpoint.startsWith("wss://")) {
             effectiveEndpoint

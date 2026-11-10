@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct DiscordState {
@@ -583,29 +583,89 @@ pub async fn toggle_vc_record() -> Result<String, String> {
     }
 }
 
-/// Sets up PipeWire virtual microphone sink, remaps to true source, and launches pacat feeder
-pub async fn start_phone_mic() -> Result<String, String> {
-    let mut stdin_lock = MIC_STDIN.lock().await;
-    if stdin_lock.is_some() {
-        return Ok("Phone microphone is already active".to_string());
-    }
-
-    note_activity_started();
-
-    // 0. Clean up any stale modules or pacat processes first
-    let _ = Command::new("pkill").arg("-9").arg("-f").arg("pacat.*desx_mic").status();
-    if let Ok(output) = Command::new("pactl").arg("list").arg("short").arg("modules").output() {
+/// Finds the best physical microphone source name (e.g. built-in laptop mic)
+pub fn get_physical_microphone() -> Option<String> {
+    if let Ok(output) = Command::new("pactl").args(["list", "short", "sources"]).output() {
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines() {
-            if line.contains("desx_mic") {
-                if let Some(mod_id) = line.split_whitespace().next() {
-                    let _ = Command::new("pactl").arg("unload-module").arg(mod_id).status();
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 {
+                let name = parts[1];
+                if !name.ends_with(".monitor")
+                    && !name.contains("desx")
+                    && !name.contains("audiorelay")
+                    && !name.contains("null")
+                    && name.starts_with("alsa_input")
+                {
+                    return Some(name.to_string());
                 }
             }
         }
     }
+    None
+}
 
-    // 1. Create PipeWire null sink with explicit mono format and rate
+/// Redirects any active Discord / WebRTC voice capture stream to a specific source
+pub fn redirect_discord_capture(target_source: &str) {
+    if let Ok(output) = Command::new("pactl").args(["list", "source-outputs"]).output() {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut current_id: Option<String> = None;
+        let mut is_discord = false;
+
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("Source Output #") {
+                if is_discord {
+                    if let Some(id) = current_id.take() {
+                        let _ = Command::new("pactl")
+                            .args(["move-source-output", &id, target_source])
+                            .status();
+                    }
+                }
+                current_id = trimmed.strip_prefix("Source Output #").map(|s| s.trim().to_string());
+                is_discord = false;
+            } else if trimmed.contains("application.process.binary = \"Discord\"")
+                || trimmed.contains("application.name = \"WEBRTC VoiceEngine\"")
+            {
+                is_discord = true;
+            }
+        }
+        if is_discord {
+            if let Some(id) = current_id {
+                let _ = Command::new("pactl")
+                    .args(["move-source-output", &id, target_source])
+                    .status();
+            }
+        }
+    }
+}
+
+/// Checks whether the permanent virtual mic nodes already exist in PipeWire
+fn has_virtual_mic_nodes() -> bool {
+    let sources = Command::new("pactl")
+        .args(["list", "short", "sources"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    let sinks = Command::new("pactl")
+        .args(["list", "short", "sinks"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+
+    let has_source = sources.lines().any(|l| l.split_whitespace().nth(1) == Some("desx_mic"));
+    let has_sink = sinks.lines().any(|l| l.split_whitespace().nth(1) == Some("desx_mic_sink"));
+    has_source && has_sink
+}
+
+/// Ensures the virtual mic nodes exist, creating them dynamically only if permanent config is absent
+async fn ensure_virtual_mic() -> Result<(), String> {
+    if has_virtual_mic_nodes() {
+        debug!("Static MConnect virtual microphone nodes already present");
+        return Ok(());
+    }
+
+    // Dynamic fallback when ~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf is absent
     let sink_out = Command::new("pactl")
         .arg("load-module")
         .arg("module-null-sink")
@@ -623,15 +683,14 @@ pub async fn start_phone_mic() -> Result<String, String> {
         return Err(format!("Failed to load null sink: {}", sink_mod_id));
     }
 
-    // 2. Create PipeWire remap source to register as a genuine Audio/Source (microphone)
     let remap_out = Command::new("pactl")
         .arg("load-module")
         .arg("module-remap-source")
         .arg("master=desx_mic_sink.monitor")
         .arg("source_name=desx_mic")
         .arg("source_properties=device.description=\"desx_Phone_Microphone\"")
-        .arg("channels=1")
-        .arg("channel_map=mono")
+        .arg("channels=2")
+        .arg("channel_map=front-left,front-right")
         .output()
         .map_err(|e| format!("Failed to load remap source module: {}", e))?;
 
@@ -642,24 +701,43 @@ pub async fn start_phone_mic() -> Result<String, String> {
         return Err(format!("Failed to load remap source: {}", remap_mod_id));
     }
 
-    {
-        let mut mod_lock = MIC_MODULE_IDS.lock().await;
-        mod_lock.clear();
-        mod_lock.push(remap_mod_id);
-        mod_lock.push(sink_mod_id);
+    let mut mod_lock = MIC_MODULE_IDS.lock().await;
+    mod_lock.clear();
+    mod_lock.push(remap_mod_id);
+    mod_lock.push(sink_mod_id);
+
+    Ok(())
+}
+
+/// Sets up PipeWire virtual microphone sink, remaps to true source, and launches pacat feeder
+pub async fn start_phone_mic() -> Result<String, String> {
+    let mut stdin_lock = MIC_STDIN.lock().await;
+    if stdin_lock.is_some() {
+        return Ok("Phone microphone is already active".to_string());
     }
 
-    // 3. Set default source to the remapped true microphone source 'desx_mic'
+    note_activity_started();
+
+    // 0. Clean up any stale pacat feeder processes first
+    let _ = Command::new("pkill").arg("-9").arg("-f").arg("pacat.*desx_mic").status();
+
+    // 1. Ensure virtual microphone exists (prefers static PipeWire node)
+    ensure_virtual_mic().await?;
+
+    // 2. Set default source to 'desx_mic'
     let _ = Command::new("pactl")
         .arg("set-default-source")
         .arg("desx_mic")
         .status();
 
-    // 4. Normalize volume to 100% and ensure unmuted on both sink and source
-    let _ = Command::new("pactl").arg("set-sink-volume").arg("desx_mic_sink").arg("100%").status();
-    let _ = Command::new("pactl").arg("set-source-volume").arg("desx_mic").arg("100%").status();
-    let _ = Command::new("pactl").arg("set-sink-mute").arg("desx_mic_sink").arg("0").status();
-    let _ = Command::new("pactl").arg("set-source-mute").arg("desx_mic").arg("0").status();
+    // 3. Normalize volume to 100% and ensure unmuted on both sink and source
+    let _ = Command::new("pactl").args(["set-sink-volume", "desx_mic_sink", "100%"]).status();
+    let _ = Command::new("pactl").args(["set-source-volume", "desx_mic", "100%"]).status();
+    let _ = Command::new("pactl").args(["set-sink-mute", "desx_mic_sink", "0"]).status();
+    let _ = Command::new("pactl").args(["set-source-mute", "desx_mic", "0"]).status();
+
+    // 4. Actively redirect Discord voice capture stream to desx_mic
+    redirect_discord_capture("desx_mic");
 
     // 5. Spawn pacat feeder reading from stdin into desx_mic_sink with 100ms latency headroom
     let mut child = Command::new("pacat")
@@ -852,6 +930,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         }
     }
 
+    // Only unload dynamic fallback modules if they were loaded dynamically by deckd
     {
         let mut mod_lock = MIC_MODULE_IDS.lock().await;
         for mod_id in mod_lock.drain(..) {
@@ -862,16 +941,10 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         }
     }
 
-    // Safety sweep for any lingering desx_mic modules
-    if let Ok(output) = Command::new("pactl").arg("list").arg("short").arg("modules").output() {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for line in text.lines() {
-            if line.contains("desx_mic") {
-                if let Some(mod_id) = line.split_whitespace().next() {
-                    let _ = Command::new("pactl").arg("unload-module").arg(mod_id).status();
-                }
-            }
-        }
+    // Restore physical microphone as default source and move Discord stream back to it
+    if let Some(phys_mic) = get_physical_microphone() {
+        let _ = Command::new("pactl").args(["set-default-source", &phys_mic]).status();
+        redirect_discord_capture(&phys_mic);
     }
 
     let _ = Command::new("notify-send")
@@ -880,7 +953,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         .arg("Phone microphone stopped")
         .spawn();
 
-    info!("Phone microphone stopped and all virtual audio modules unloaded");
+    info!("Phone microphone stopped (virtual audio node preserved)");
     Ok("Phone microphone stopped".to_string())
 }
 

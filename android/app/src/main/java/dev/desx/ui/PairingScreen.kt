@@ -32,6 +32,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
+import dev.desx.connection.ConnectionStatus
 import dev.desx.pairing.QrPayload
 import dev.desx.ui.theme.*
 import java.nio.ByteBuffer
@@ -40,8 +41,10 @@ import java.util.concurrent.Executors
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairingScreen(
+    connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     onBack: () -> Unit,
-    onPairSuccess: (QrPayload) -> Unit
+    onPairSuccess: (QrPayload) -> Unit,
+    onCancelPairing: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var hasCameraPermission by remember {
@@ -60,6 +63,13 @@ fun PairingScreen(
     var scanError by remember { mutableStateOf<String?>(null) }
     var manualTokenText by remember { mutableStateOf("") }
     var showManualEntry by remember { mutableStateOf(false) }
+
+    LaunchedEffect(connectionStatus) {
+        if (connectionStatus == ConnectionStatus.AUTH_FAILED) {
+            scanError = "Authentication failed: Pairing code expired or invalid."
+            scannedPayload = null
+        }
+    }
 
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
@@ -153,7 +163,10 @@ fun PairingScreen(
 
             scannedPayload?.let { payload ->
                 Spacer(modifier = Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         color = DeckAccent,
@@ -161,6 +174,13 @@ fun PairingScreen(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text("Connecting to ${payload.deviceName}...", color = DeckAccent, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    TextButton(onClick = {
+                        scannedPayload = null
+                        onCancelPairing()
+                    }) {
+                        Text("Cancel", color = DeckDanger)
+                    }
                 }
             }
 
