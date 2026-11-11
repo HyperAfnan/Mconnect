@@ -76,7 +76,12 @@ object OggOpusStitcher {
 
             // Fallback to direct public filesystem or app storage if MediaStore wasn't available
             if (outputStream == null) {
-                val publicRecordings = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_RECORDINGS), "MConnect")
+                val recordingsDir = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    Environment.DIRECTORY_RECORDINGS
+                } else {
+                    "Recordings"
+                }
+                val publicRecordings = File(Environment.getExternalStoragePublicDirectory(recordingsDir), "MConnect")
                 if (!publicRecordings.exists()) publicRecordings.mkdirs()
                 val targetFile = File(publicRecordings, fileName)
                 outputStream = FileOutputStream(targetFile)

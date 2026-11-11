@@ -1,11 +1,35 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 12:50:00 IST (Phase 3 Transport Encryption & Mutual Auth Implemented & Fully Verified ✅)
+2026-11-11 15:05:00 IST (LNT-01 Fixed, bugs.md Audit Matrix Synchronized & Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-01, SEC-02, SEC-03, SEC-04, SEC-05, SEC-06, SEC-07, SEC-08, SEC-09, SEC-10, SEC-11, SEC-12**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🐛 Session 2026-11-11 (25) [15:05 IST] — LNT-01 Fixed & bugs.md Audit Matrix Synchronized ✅
+
+**Objective:**
+Resolve Android lint / runtime compatibility bug **LNT-01** in `OggOpusStitcher.kt` and synchronize `bugs.md` status with verified fixes from Phase 1-3 audits.
+
+**Changes Implemented & Verifications:**
+1. **LNT-01: Guard `Environment.DIRECTORY_RECORDINGS` with SDK Check (`android/app`)**
+   - In [`android/app/src/main/java/dev/desx/audio/OggOpusStitcher.kt`](android/app/src/main/java/dev/desx/audio/OggOpusStitcher.kt):
+     - Added SDK check `Build.VERSION.SDK_INT >= Build.VERSION_CODES.S` (API 31).
+     - For API < 31 devices, fall back safely to `"Recordings"` string constant, preventing `NoSuchFieldError` on older Android versions where `DIRECTORY_RECORDINGS` does not exist.
+2. **Audit Matrix Synchronization (`bugs.md`)**:
+   - Marked resolved items **[DONE]** / **[FIXED]** in both Summary Matrix and Detailed Findings:
+     - `LIF-05`: Verified pairing tokens are only persisted upon explicit approved `pair_response`.
+     - `SEC-01` through `SEC-12`: All 12 security vulnerabilities marked fixed with full remediation details.
+     - `PRT-01`: Protocol v1 spec synchronized for TLS/WSS, SHA-256 cert fingerprint in QR, and desktop approval flow.
+     - `LNT-01`: Marked fixed with SDK guard.
+     - `DOC-01`: Documentation and handoff history accuracy verified.
+
+**Verification Summary:**
+- Rust Test Suite: **55 / 55 tests passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Android Test Suite: **BUILD SUCCESSFUL in 25s** (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest`).
+
+---
 
 ## 🛡️ Session 2026-11-11 (24) [12:50 IST] — Phase 3 Transport Encryption & Mutual Auth Implemented & Fully Verified ✅
 
