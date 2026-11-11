@@ -176,11 +176,41 @@ pub async fn get_clipboard() -> Result<String, String> {
     Ok(result.to_string())
 }
 
+/// Helper to determine if a set of MIME types contains password manager hints.
+pub fn is_sensitive_mime_types(types: &str) -> bool {
+    for line in types.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("passwordManagerHint")
+            || trimmed == "text/x-moz-password"
+            || trimmed == "application/x-secret"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Helper to check if the current Wayland selection has sensitive password MIME hints.
+pub async fn is_current_clipboard_sensitive() -> bool {
+    if let Ok(output) = Command::new("wl-paste").arg("--list-types").output().await {
+        if output.status.success() {
+            let types = String::from_utf8_lossy(&output.stdout);
+            return is_sensitive_mime_types(&types);
+        }
+    }
+    false
+}
+
 /// Client hook: executed by `wl-paste --watch deckd clip-hook`.
 /// Reads stdin and streams it to the running daemon's Unix Domain Socket.
 pub async fn send_clip_hook() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sock_path = get_socket_path();
     if !sock_path.exists() {
+        return Ok(());
+    }
+
+    if is_current_clipboard_sensitive().await {
+        tracing::debug!("Skipping clipboard sync: sensitive password manager MIME type detected");
         return Ok(());
     }
 
@@ -374,5 +404,20 @@ mod tests {
             || state.last_desktop_hash == hash;
 
         assert!(!is_suppressed_later, "After cooldown window, suppression expires");
+    }
+
+    #[test]
+    fn test_sensitive_mime_types_detection() {
+        let normal_mime = "text/plain\ntext/plain;charset=utf-8\n";
+        assert!(!is_sensitive_mime_types(normal_mime));
+
+        let kde_password_mime = "text/plain\nx-kde-passwordManagerHint\n";
+        assert!(is_sensitive_mime_types(kde_password_mime));
+
+        let moz_password_mime = "text/plain\ntext/x-moz-password\n";
+        assert!(is_sensitive_mime_types(moz_password_mime));
+
+        let generic_secret_mime = "application/x-secret\n";
+        assert!(is_sensitive_mime_types(generic_secret_mime));
     }
 }

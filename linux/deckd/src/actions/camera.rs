@@ -262,6 +262,11 @@ async fn handle_video_ingest_connection(
     info!("Waiting for incoming camera video stream connection...");
     match listener.accept().await {
         Ok((socket, peer_addr)) => {
+            if !crate::server::is_trusted_peer_ip(&peer_addr.ip()) {
+                warn!(peer = %peer_addr, "Camera stream connection rejected: untrusted peer IP");
+                return;
+            }
+
             info!(peer = %peer_addr, "Camera stream connection received, authenticating...");
             let (reader, mut writer) = socket.into_split();
             let mut buf_reader = BufReader::new(reader);
@@ -271,13 +276,13 @@ async fn handle_video_ingest_connection(
                 Ok(n) if n > 0 => {
                     let trimmed = auth_line.trim();
                     let token_matches = if trimmed.starts_with('{') {
-                        // Attempt JSON parse
+                        // Attempt JSON parse with constant-time token comparison
                         serde_json::from_str::<serde_json::Value>(trimmed)
                             .ok()
-                            .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(|s| s == expected_token))
+                            .and_then(|v| v.get("token").and_then(|t| t.as_str()).map(|s| crate::pairing::constant_time_eq(s, &expected_token)))
                             .unwrap_or(false)
                     } else {
-                        trimmed == expected_token
+                        crate::pairing::constant_time_eq(trimmed, &expected_token)
                     };
 
                     if !token_matches {

@@ -3,8 +3,8 @@ use crate::identity::DeviceIdentity;
 use crate::pairing::{PairedDevice, PairingSession, TrustedDevices};
 use crate::protocol::{HelloPayload, PairRequestPayload, WireMessage, CURRENT_PROTOCOL_VERSION};
 use futures_util::{SinkExt, StreamExt};
-use std::collections::HashSet;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,6 +21,22 @@ pub enum ServerError {
     Io(#[from] std::io::Error),
 }
 
+/// Validates whether a peer IP belongs to a private LAN, link-local, or loopback network.
+pub fn is_trusted_peer_ip(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ipv4) => {
+            ipv4.is_loopback() || ipv4.is_private() || ipv4.is_link_local()
+        }
+        IpAddr::V6(ipv6) => {
+            if let Some(v4) = ipv6.to_ipv4_mapped() {
+                v4.is_loopback() || v4.is_private() || v4.is_link_local()
+            } else {
+                ipv6.is_loopback() || ipv6.is_unicast_link_local() || ipv6.is_unique_local()
+            }
+        }
+    }
+}
+
 pub struct ServerState {
     pub identity: Arc<DeviceIdentity>,
     pub config: Arc<Config>,
@@ -30,9 +46,50 @@ pub struct ServerState {
     pub event_tx: broadcast::Sender<WireMessage>,
     pub disconnect_tx: broadcast::Sender<String>,
     pub last_trusted_mtime: Mutex<Option<SystemTime>>,
+    pub auth_failures: Mutex<HashMap<IpAddr, (u32, Option<tokio::time::Instant>)>>,
 }
 
 impl ServerState {
+    /// Checks if authentication is allowed for this IP. Returns Err if currently locked out.
+    pub async fn check_auth_allowed(&self, ip: &IpAddr) -> Result<(), &'static str> {
+        let mut failures = self.auth_failures.lock().await;
+        if let Some(&(count, Some(lockout_until))) = failures.get(ip) {
+            if tokio::time::Instant::now() < lockout_until {
+                return Err("TOO_MANY_REQUESTS");
+            } else {
+                // Lockout period expired; reset lockout timestamp
+                failures.insert(*ip, (count, None));
+            }
+        }
+        Ok(())
+    }
+
+    /// Records an authentication failure for this IP.
+    /// Imposes backoff delay and temporary lockout if failure count reaches threshold.
+    pub async fn record_auth_failure(&self, ip: IpAddr) -> u64 {
+        let mut failures = self.auth_failures.lock().await;
+        let entry = failures.entry(ip).or_insert((0, None));
+        entry.0 += 1;
+        let count = entry.0;
+
+        if count >= 10 {
+            // 60-second lockout
+            entry.1 = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(60));
+            60_000
+        } else if count >= 5 {
+            // Progressive backoff: (count - 4) * 1000ms
+            ((count - 4) as u64) * 1000
+        } else {
+            0
+        }
+    }
+
+    /// Clears any failure records for this IP on successful authentication.
+    pub async fn record_auth_success(&self, ip: &IpAddr) {
+        let mut failures = self.auth_failures.lock().await;
+        failures.remove(ip);
+    }
+
     /// Checks trusted_devices.toml on disk. If modified since last check,
     /// reloads the devices list, detects removed (revoked) device IDs,
     /// updates in-memory state and runtime state, and broadcasts revoked IDs on disconnect_tx.
@@ -109,6 +166,7 @@ impl DeckServer {
             event_tx,
             disconnect_tx,
             last_trusted_mtime: Mutex::new(mtime),
+            auth_failures: Mutex::new(HashMap::new()),
         });
 
         info!(address = %bind_addr, "WebSocket server listening");
@@ -139,6 +197,11 @@ impl DeckServer {
         loop {
             match self.listener.accept().await {
                 Ok((stream, peer_addr)) => {
+                    if self.state.config.server.allow_only_private_network && !is_trusted_peer_ip(&peer_addr.ip()) {
+                        warn!(peer = %peer_addr, "Dropping connection from non-private/non-loopback network interface");
+                        continue;
+                    }
+
                     let state = Arc::clone(&self.state);
                     tokio::spawn(async move {
                         if let Err(e) = handle_connection(stream, peer_addr, state).await {
@@ -160,7 +223,10 @@ async fn handle_connection(
     peer_addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let mut ws = tokio_tungstenite::accept_async(stream).await?;
+    let mut ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+    ws_config.max_message_size = Some(64 * 1024); // 64 KB cap for JSON control messages
+    ws_config.max_frame_size = Some(16 * 1024);   // 16 KB max frame
+    let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)).await?;
     info!(peer = %peer_addr, "WebSocket handshake completed");
 
     let mut authenticated_device_id: Option<String> = None;
@@ -211,6 +277,13 @@ async fn handle_connection(
                                 ws.send(Message::Text(json.into())).await?;
                             }
                             "pair_request" => {
+                                if let Err(_) = state.check_auth_allowed(&peer_addr.ip()).await {
+                                    warn!(peer = %peer_addr, "Pair request rejected: IP locked out due to repeated failures");
+                                    let err = WireMessage::auth_error("TOO_MANY_REQUESTS", "Too many failed attempts. Temporary lockout in effect.");
+                                    ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    break;
+                                }
+
                                 let payload: PairRequestPayload = match wire.payload {
                                     Some(p) => serde_json::from_value(p)?,
                                     None => {
@@ -224,7 +297,7 @@ async fn handle_connection(
                                     let mut pairing_lock = state.active_pairing.lock().await;
                                     let mut valid = false;
                                     if let Some(session) = &*pairing_lock {
-                                        valid = !session.is_expired() && session.payload.pairing_token == payload.pairing_token;
+                                        valid = !session.is_expired() && crate::pairing::constant_time_eq(&session.payload.pairing_token, &payload.pairing_token);
                                         if valid {
                                             *pairing_lock = None;
                                         }
@@ -235,7 +308,7 @@ async fn handle_connection(
                                             .ok()
                                             .and_then(|c| serde_json::from_str::<PairingSession>(&c).ok());
                                         if let Some(file_session) = parsed {
-                                            valid = !file_session.is_expired() && file_session.payload.pairing_token == payload.pairing_token;
+                                            valid = !file_session.is_expired() && crate::pairing::constant_time_eq(&file_session.payload.pairing_token, &payload.pairing_token);
                                             if valid {
                                                 let _ = std::fs::remove_file(&pairing_file);
                                             }
@@ -245,6 +318,7 @@ async fn handle_connection(
                                 };
 
                                 if is_token_valid {
+                                    state.record_auth_success(&peer_addr.ip()).await;
                                     let permanent_token = format!("{}-{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
                                     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
@@ -290,12 +364,24 @@ async fn handle_connection(
                                     );
                                     ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
                                 } else {
+                                    let delay_ms = state.record_auth_failure(peer_addr.ip()).await;
+                                    if delay_ms > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(5000))).await;
+                                    }
                                     warn!(peer = %peer_addr, "Pairing token rejected or expired");
                                     let err = WireMessage::auth_error("TOKEN_EXPIRED", "Pairing token is invalid or has expired");
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    break;
                                 }
                             }
                             "hello" => {
+                                if let Err(_) = state.check_auth_allowed(&peer_addr.ip()).await {
+                                    warn!(peer = %peer_addr, "Hello authentication rejected: IP locked out due to repeated failures");
+                                    let err = WireMessage::auth_error("TOO_MANY_REQUESTS", "Too many failed attempts. Temporary lockout in effect.");
+                                    ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    break;
+                                }
+
                                 let payload: HelloPayload = match wire.payload {
                                     Some(p) => serde_json::from_value(p)?,
                                     None => {
@@ -320,6 +406,7 @@ async fn handle_connection(
                                 };
 
                                 if is_trusted {
+                                    state.record_auth_success(&peer_addr.ip()).await;
                                     authenticated_device_id = Some(payload.device_id.clone());
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
@@ -341,6 +428,10 @@ async fn handle_connection(
                                     );
                                     ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
                                 } else {
+                                    let delay_ms = state.record_auth_failure(peer_addr.ip()).await;
+                                    if delay_ms > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(5000))).await;
+                                    }
                                     warn!(device_id = %payload.device_id, "Untrusted client authentication rejected");
                                     let err = WireMessage::auth_error("UNAUTHORIZED", "Device not paired or token revoked");
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
@@ -380,7 +471,11 @@ async fn handle_connection(
                     }
                     Message::Binary(bytes) => {
                         if authenticated_device_id.is_some() {
-                            crate::actions::discord::write_phone_mic_chunk(&bytes).await;
+                            if bytes.len() <= 4096 {
+                                crate::actions::discord::write_phone_mic_chunk(&bytes).await;
+                            } else {
+                                warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized binary audio chunk rejected (> 4KB)");
+                            }
                         }
                     }
                     Message::Ping(data) => {
@@ -445,6 +540,7 @@ mod tests {
             event_tx,
             disconnect_tx,
             last_trusted_mtime: Mutex::new(Some(mtime)),
+            auth_failures: Mutex::new(HashMap::new()),
         };
 
         // Initially no changes
@@ -471,5 +567,76 @@ mod tests {
 
         let _ = std::fs::remove_file(&trusted_path);
         let _ = std::fs::remove_dir(&temp_dir);
+    }
+
+    #[test]
+    fn test_is_trusted_peer_ip() {
+        use std::str::FromStr;
+
+        // Loopback
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("127.0.0.1").unwrap()));
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("::1").unwrap()));
+
+        // Private IPv4 (RFC1918)
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("10.0.0.1").unwrap()));
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("172.16.5.10").unwrap()));
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("192.168.1.100").unwrap()));
+
+        // Link-local
+        assert!(is_trusted_peer_ip(&IpAddr::from_str("169.254.1.1").unwrap()));
+
+        // Public WAN IPv4 - must be rejected
+        assert!(!is_trusted_peer_ip(&IpAddr::from_str("8.8.8.8").unwrap()));
+        assert!(!is_trusted_peer_ip(&IpAddr::from_str("1.1.1.1").unwrap()));
+        assert!(!is_trusted_peer_ip(&IpAddr::from_str("142.250.190.46").unwrap()));
+    }
+
+    #[tokio::test]
+    async fn test_auth_rate_limiting_lockout() {
+        use std::str::FromStr;
+
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, _) = broadcast::channel(16);
+        let ip = IpAddr::from_str("192.168.1.55").unwrap();
+
+        let state = ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(Config::default()),
+            config_dir: PathBuf::from("/tmp"),
+            trusted: Mutex::new(TrustedDevices::default()),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+        };
+
+        // Allowed initially
+        assert!(state.check_auth_allowed(&ip).await.is_ok());
+
+        // Fail 4 times (no backoff delay)
+        for _ in 0..4 {
+            let delay = state.record_auth_failure(ip).await;
+            assert_eq!(delay, 0);
+        }
+        assert!(state.check_auth_allowed(&ip).await.is_ok());
+
+        // 5th failure causes 1000ms delay
+        let delay5 = state.record_auth_failure(ip).await;
+        assert_eq!(delay5, 1000);
+
+        // Fail until 10th failure -> 60s lockout
+        for _ in 5..9 {
+            state.record_auth_failure(ip).await;
+        }
+        let delay10 = state.record_auth_failure(ip).await;
+        assert_eq!(delay10, 60_000);
+
+        // Now check_auth_allowed returns Err
+        assert!(state.check_auth_allowed(&ip).await.is_err());
+
+        // Successful auth resets failure state
+        state.record_auth_success(&ip).await;
+        assert!(state.check_auth_allowed(&ip).await.is_ok());
     }
 }

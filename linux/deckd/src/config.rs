@@ -38,6 +38,8 @@ pub struct ServerConfig {
     pub bind_address: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default = "default_allow_only_private_network")]
+    pub allow_only_private_network: bool,
 }
 
 fn default_bind_address() -> String {
@@ -48,11 +50,16 @@ fn default_port() -> u16 {
     8765
 }
 
+fn default_allow_only_private_network() -> bool {
+    true
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind_address: default_bind_address(),
             port: default_port(),
+            allow_only_private_network: default_allow_only_private_network(),
         }
     }
 }
@@ -151,11 +158,17 @@ impl Default for NotificationConfig {
 pub struct ClipboardConfig {
     #[serde(default = "default_clipboard_enabled")]
     pub enabled: bool,
+    #[serde(default = "default_clipboard_filter_sensitive")]
+    pub filter_sensitive: bool,
     #[serde(default = "default_clipboard_max_size_bytes")]
     pub max_size_bytes: usize,
 }
 
 fn default_clipboard_enabled() -> bool {
+    true
+}
+
+fn default_clipboard_filter_sensitive() -> bool {
     true
 }
 
@@ -167,6 +180,7 @@ impl Default for ClipboardConfig {
     fn default() -> Self {
         Self {
             enabled: default_clipboard_enabled(),
+            filter_sensitive: default_clipboard_filter_sensitive(),
             max_size_bytes: default_clipboard_max_size_bytes(),
         }
     }

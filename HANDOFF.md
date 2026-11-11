@@ -1,11 +1,58 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 10:55:00 IST (Phase 1 Security Hardening Implemented & Verified ✅)
+2026-11-11 12:35:00 IST (Phase 2 Network Hardening & DoS Protection Implemented & Fully Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-03, SEC-04, SEC-06, SEC-09, SEC-10**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01, SEC-02, SEC-05, SEC-07, SEC-08, SEC-11, SEC-12**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-03, SEC-04, SEC-05, SEC-06, SEC-07, SEC-08, SEC-09, SEC-10, SEC-11, SEC-12**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01, SEC-02**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🛡️ Session 2026-11-11 (23) [12:35 IST] — Phase 2 Network Hardening & DoS Protection Implemented & Fully Verified ✅
+
+**Objective:**
+Implement and verify **Phase 2: Network Hardening & DoS Protection** covering **SEC-05, SEC-07, SEC-08, SEC-11, and SEC-12** across `linux/deckd` and `dux-plugin`.
+
+**Changes Implemented & Verifications:**
+1. **SEC-05: Private Network Restrictions & Peer IP Validation (`linux/deckd/src/server.rs`, `config.rs`, `camera.rs`)**
+   - Implemented `is_trusted_peer_ip()` checking loopback (`127.0.0.1`, `::1`), RFC1918 private IPv4 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), IPv4-mapped IPv6 (`::ffff:x.x.x.x`), and IPv6 link-local/unique-local ranges.
+   - Added `allow_only_private_network: bool` (default `true`) in `ServerConfig`.
+   - On incoming WebSocket connections (port 8765) and raw TCP camera streams (port 8766), immediately drop connections from untrusted WAN IPs prior to handshaking.
+   - Added unit test `test_is_trusted_peer_ip`.
+2. **SEC-07: WebSocket Frame and Message Size Caps (`linux/deckd/src/server.rs`)**
+   - Configured `tokio_tungstenite::accept_async_with_config` with `WebSocketConfig`: `max_message_size = Some(64 * 1024)` (64 KB) and `max_frame_size = Some(16 * 1024)` (16 KB) to prevent OOM memory exhaustion.
+   - Enforced strict 4096-byte (4 KB) cap on incoming binary Opus microphone chunks.
+3. **SEC-08: Constant-Time Token Equality & IP Auth Rate Limiting (`linux/deckd/src/pairing.rs`, `server.rs`)**
+   - Implemented `constant_time_eq()` with byte XOR accumulation and `std::hint::black_box` for comparing `auth_token` and `pairing_token` to mitigate timing side-channels.
+   - Added `auth_failures: Mutex<HashMap<IpAddr, (u32, Option<Instant>)>>` in `ServerState`.
+   - Implemented `check_auth_allowed()`, `record_auth_failure()`, and `record_auth_success()`.
+   - Enforces progressive artificial delays (1s..5s) starting at 5 failures and a 60-second lockout after 10 consecutive failures.
+   - Added unit tests `test_constant_time_eq_correctness` and `test_auth_rate_limiting_lockout`.
+4. **SEC-11: Sensitive Password Clipboard Filtering (`linux/deckd/src/actions/clipboard.rs`, `config.rs`)**
+   - Added `filter_sensitive: bool` (default `true`) in `ClipboardConfig`.
+   - Implemented `is_sensitive_mime_types()` and `is_current_clipboard_sensitive()` inspecting `wl-paste --list-types` for `x-kde-passwordManagerHint`, `text/x-moz-password`, or `application/x-secret`.
+   - When sensitive clipboard data is detected, syncing is skipped and snippets are not persisted to disk.
+   - Added unit test `test_sensitive_mime_types_detection`.
+5. **SEC-12: Zero Subprocess QR Code PNG Generation (`linux/deckd/src/pairing.rs`, `main.rs`, `dux-plugin`)**
+   - Implemented `PairingSession::render_png_file(&self, path)` using in-process `qrcode` and `image` crates, creating files with mode `0600`.
+   - Added `--qr-file <PATH>` flag to `deckd pair`.
+   - Updated `dux-plugin/services/MConnectService.qml` to pass `--qr-file` and eliminated `qrGenProc` / `dms qr "<payload>"` subprocess calls, preventing tokens from leaking in `/proc/<pid>/cmdline`.
+   - Added unit test `test_render_png_qr_file` and validated with live CLI test.
+
+**Verification Summary:**
+- Rust Test Suite: 52 / 52 tests passing (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Android Test Suite: Build and tests passing (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest`).
+- Status in [`bugs.md`](bugs.md): SEC-05, SEC-07, SEC-08, SEC-11, SEC-12 marked **[FIXED]**.
+
+**Next Steps (Phase 3: Transport Encryption & Interactive Approval):**
+- **SEC-01 (TLS Transport)**:
+  - Generate/load daemon TLS certificates via `rcgen` / `rustls`.
+  - Wrap Tokio TCP listeners with `tokio-rustls` (`wss://` on :8765, TLS on :8766).
+  - Include SHA-256 certificate fingerprint in pairing QR code payload.
+  - Implement certificate pinning `X509TrustManager` on Android (`DeckConnectionManager.kt`) and set `usesCleartextTraffic="false"`.
+- **SEC-02 (Interactive Desktop Approval)**:
+  - Wire `security.require_approval = true` with interactive desktop approval (Dux plugin IPC / system notification) before adding to `trusted_devices.toml`.
+
+---
 
 ## 🛡️ Session 2026-11-11 (22) [10:55 IST] — Phase 1 Security Hardening Implemented & Fully Verified ✅
 

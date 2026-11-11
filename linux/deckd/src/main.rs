@@ -57,6 +57,9 @@ enum Commands {
         /// Show raw JSON output with pairing token and QR data string
         #[arg(long)]
         json: bool,
+        /// Optional path to render the QR code directly as a PNG image with 0600 permissions
+        #[arg(long)]
+        qr_file: Option<PathBuf>,
     },
     /// List or manage trusted paired devices
     Devices {
@@ -173,7 +176,7 @@ async fn main() -> ExitCode {
                 println!("Device identity check passed: {}", ident.daemon_id);
                 return ExitCode::SUCCESS;
             }
-            Commands::Pair { endpoint, timeout, json } => {
+            Commands::Pair { endpoint, timeout, json, qr_file } => {
                 let resolved_endpoint = endpoint.unwrap_or_else(|| {
                     let host = if cfg.server.bind_address == "0.0.0.0" {
                         get_local_ip()
@@ -198,6 +201,13 @@ async fn main() -> ExitCode {
                     let _ = crate::pairing::write_secure_file(&pairing_file, &data);
                 }
 
+                // If a QR PNG file output was requested, render it directly with 0600 permissions
+                if let Some(ref path) = qr_file {
+                    if let Err(e) = session.render_png_file(path) {
+                        eprintln!("Failed to write QR PNG to {}: {e}", path.display());
+                    }
+                }
+
                 if json {
                     let out = serde_json::json!({
                         "endpoint": resolved_endpoint,
@@ -206,6 +216,7 @@ async fn main() -> ExitCode {
                         "pairing_token": session.payload.pairing_token,
                         "qr_payload": serde_json::to_string(&session.payload).unwrap_or_default(),
                         "expires_at": session.payload.expires_at,
+                        "qr_file": qr_file.as_ref().map(|p| p.display().to_string()),
                     });
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
                     return ExitCode::SUCCESS;

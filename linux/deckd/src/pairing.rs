@@ -29,6 +29,21 @@ pub fn write_secure_file(path: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Compares two strings in constant time to prevent timing side-channel attacks.
+#[inline(never)]
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a_bytes = a.as_bytes();
+    let b_bytes = b.as_bytes();
+    if a_bytes.len() != b_bytes.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a_bytes.iter().zip(b_bytes.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 #[derive(Debug, Error)]
 pub enum PairingError {
     #[error("I/O error with trusted devices storage: {0}")]
@@ -95,7 +110,7 @@ impl TrustedDevices {
     pub fn is_trusted(&self, device_id: &str, auth_token: &str) -> bool {
         self.devices
             .iter()
-            .any(|d| d.device_id == device_id && d.auth_token == auth_token)
+            .any(|d| d.device_id == device_id && constant_time_eq(&d.auth_token, auth_token))
     }
 
     #[allow(dead_code)]
@@ -163,6 +178,46 @@ impl PairingSession {
 
         Ok(image)
     }
+
+    /// Renders the QR code directly to a PNG file with 0600 permissions.
+    pub fn render_png_file(&self, path: &Path) -> Result<(), PairingError> {
+        let json_data = serde_json::to_string(&self.payload)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let code = QrCode::new(json_data.as_bytes())?;
+        let img = code.render::<image::Luma<u8>>()
+            .min_dimensions(256, 256)
+            .build();
+
+        let mut bytes = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+        use image::ImageEncoder;
+        encoder.write_image(
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ExtendedColorType::L8,
+        ).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(path)?;
+        use std::io::Write;
+        file.write_all(&bytes)?;
+        file.flush()?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -222,5 +277,38 @@ mod tests {
 
         let _ = fs::remove_file(&path);
         let _ = fs::remove_dir(&temp_dir);
+    }
+
+    #[test]
+    fn test_constant_time_eq_correctness() {
+        assert!(constant_time_eq("secret123", "secret123"));
+        assert!(!constant_time_eq("secret123", "secret124"));
+        assert!(!constant_time_eq("secret123", "secret12"));
+        assert!(!constant_time_eq("short", "muchlongertokenstring"));
+        assert!(constant_time_eq("", ""));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_render_png_qr_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_png = std::env::temp_dir().join(format!("test_qr_{}.png", Uuid::new_v4()));
+        let session = PairingSession::new(
+            "192.168.1.50:8765".to_string(),
+            Uuid::new_v4(),
+            "Afnan-Arch".to_string(),
+            60,
+        );
+
+        let res = session.render_png_file(&temp_png);
+        assert!(res.is_ok(), "render_png_file should succeed: {:?}", res.err());
+        assert!(temp_png.exists(), "PNG file must exist");
+
+        let meta = fs::metadata(&temp_png).unwrap();
+        assert!(meta.len() > 100, "PNG file must not be empty");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "PNG file must have 0600 permissions");
+
+        let _ = fs::remove_file(&temp_png);
     }
 }

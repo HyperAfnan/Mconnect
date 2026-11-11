@@ -67,16 +67,6 @@ Singleton {
         return runtime + "/mconnect-qr.png";
     }
 
-    Process {
-        id: qrGenProc
-        running: false
-        onExited: exitCode => {
-            if (exitCode === 0) {
-                root.qrImageReady = true;
-            }
-        }
-    }
-
     // CLI Processes
     Process {
         id: listDevicesProc
@@ -125,11 +115,7 @@ Singleton {
                         root.pairingToken = parsed.pairing_token || "";
                         root.pairingExpiresAt = parsed.expires_at || 0;
                         root.isPairing = true;
-                        root.qrImageReady = false;
-                        if (root.pairingQrPayload.length > 0) {
-                            qrGenProc.command = ["dms", "qr", root.pairingQrPayload, "-o", root.qrImagePath, "--module-size", "6", "--bg", "#ffffff", "--fg", "#000000"];
-                            qrGenProc.running = true;
-                        }
+                        root.qrImageReady = true;
                     }
                 } catch (e) {
                     console.warn("[MConnect] Error parsing pair JSON:", e);
@@ -177,8 +163,9 @@ Singleton {
 
     function startPairing(timeoutSeconds) {
         const timeout = timeoutSeconds || 60;
+        root.qrImageReady = false;
         pairProc.stdout.accumulator = "";
-        pairProc.command = ["deckd", "pair", "--timeout", timeout.toString(), "--json"];
+        pairProc.command = ["deckd", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"];
         pairProc.running = true;
     }
 
