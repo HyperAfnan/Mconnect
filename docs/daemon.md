@@ -33,9 +33,6 @@ linux/deckd/
     │   ├── discord.rs    VC detection, call recording, phone mic
     │   ├── jitter_buffer.rs  Adaptive PCM buffer
     │   └── audio_router.rs   Bluetooth/USB/wired output routing
-    └── tray/
-        ├── mod.rs        ksni StatusNotifierItem menu
-        └── qr_modal.rs   QR PNG + viewer process
 ```
 
 ## Startup sequence
@@ -49,10 +46,9 @@ linux/deckd/
 5. Initialize `tracing` with `RUST_LOG` or `logging.level`.
 6. Bind the WebSocket listener (`server.bind_address:server.port`).
 7. Spawn the metrics broadcaster (3 s) and audio-router worker (5 s).
-8. Start the tray applet if a graphical session is present.
-9. Spawn the accept loop.
-10. Start mDNS advertisement.
-11. Wait for `SIGINT`/`SIGTERM`, abort tasks, shut down the tray and mDNS, exit 0.
+8. Spawn the accept loop.
+9. Start mDNS advertisement and UDP discovery responder.
+10. Wait for `SIGINT`/`SIGTERM`, abort tasks, shut down mDNS and runtime state, exit 0.
 
 ## CLI reference
 
@@ -113,18 +109,14 @@ pairing_timeout_secs = 60  # stored; `deckd pair --timeout` is what actually app
 The audio router hands the system over every 5 seconds to the preferred device (Bluetooth > USB > 3.5 mm) whenever
 the feature is enabled. This overrides a manual sink choice; see [`features/audio-routing.md`](./features/audio-routing.md).
 
-## Tray applet
+## Desktop UI & Shell Integration
 
-`ksni` registers a StatusNotifierItem with:
+Desktop integration is provided via the native Dux Modular Shell plugin located in `dux-plugin/`:
 
-- Connection status and last device name.
-- **Pair new device** — writes a pairing session and opens the QR in a viewer window.
-- **Paired devices** — per-device revoke (writes the file; the running daemon keeps its in-memory trust list until
-  restart).
-- **Copy WebSocket URL** — `wl-copy`.
-- **Restart/stop service** — shells out to `systemctl --user`.
-
-If neither `WAYLAND_DISPLAY` nor `DISPLAY` is set, the tray is skipped and the daemon still runs.
+- Real-time connection status and device telemetry via `$XDG_RUNTIME_DIR/deckd-state.json`.
+- **Pair new device** — interactive QR modal powered by `deckd pair --json`.
+- **Paired devices sheet** — per-device revoke powered by `deckd devices --json` and `deckd devices --revoke`.
+- **Quick controls** — restart/stop service and copy WebSocket URL.
 
 ## systemd unit
 

@@ -63,7 +63,7 @@ desx does not use a cloud service, an account, or a relay. Both sides must be re
 | `PairingManager` | Encrypted paired-deck storage, client device id | `pairing/PairingManager.kt` |
 | `deckd` | Listener, auth, command dispatch, telemetry, integrations | `linux/deckd/src/main.rs` |
 | `actions/*` | Allowlisted desktop operations | `linux/deckd/src/actions/` |
-| Tray applet | Status, pair, revoke, restart/stop | `linux/deckd/src/tray/` |
+| Dux Shell Plugin | Native status, pair, revoke, stats widget | `dux-plugin/` |
 
 ## Deployment topology
 
@@ -80,7 +80,7 @@ desx does not use a cloud service, an account, or a relay. Both sides must be re
 - One `deckd` process under `systemd --user`, `Restart=always`, `StartLimitIntervalSec=0`, with user linger so it
   starts at boot. See [`operations.md`](./operations.md).
 - One Tokio runtime; the WebSocket accept loop spawns a task per connection.
-- The tray applet registers a StatusNotifierItem when a graphical session is present.
+- Desktop UI and status is provided by the native Dux Modular Shell plugin (`dux-plugin`) via `$XDG_RUNTIME_DIR/deckd-state.json`.
 
 ## Runtime model
 

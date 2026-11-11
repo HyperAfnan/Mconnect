@@ -6,7 +6,6 @@ mod pairing;
 mod protocol;
 pub mod runtime_state;
 mod server;
-mod tray;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -351,7 +350,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, audio_router_task, clipboard_task, tray_handle) = match server {
+    let (server_task, metrics_task, audio_router_task, clipboard_task) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
             if config_arc.notifications.enabled {
@@ -375,23 +374,10 @@ async fn main() -> ExitCode {
                 None
             };
 
-            // Start Wayland / X11 StatusNotifierItem Tray Applet
-            let t_handle = tray::start_tray_service(
-                Arc::clone(&config_arc),
-                Arc::clone(&identity_arc),
-                config_dir.clone(),
-                s.connected_count(),
-                s.last_device_name(),
-            ).await;
-
-            if let Some(ref h) = t_handle {
-                s.set_tray_handle(h.clone());
-            }
-
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), Some(ar_task), clip_task, t_handle)
+            (Some(s_task), Some(m_task), Some(ar_task), clip_task)
         }
-        None => (None, None, None, None, None),
+        None => (None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -442,9 +428,6 @@ async fn main() -> ExitCode {
     }
     if let Some(task) = clipboard_task {
         task.abort();
-    }
-    if let Some(h) = tray_handle {
-        let _ = h.shutdown().await;
     }
 
     // Explicitly stop mDNS advertisement

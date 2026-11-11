@@ -19,7 +19,6 @@ hostname = "0.4"
 mdns-sd = "0.13"
 qrcode = { version = "0.14", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-ksni = "0.3.6"
 tokio-tungstenite = "0.26"
 futures-util = "0.3"
 opus = "0.4.0"

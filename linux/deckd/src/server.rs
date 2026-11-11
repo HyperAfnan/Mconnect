@@ -27,9 +27,6 @@ pub struct ServerState {
     pub trusted: Mutex<TrustedDevices>,
     pub active_pairing: Mutex<Option<PairingSession>>,
     pub event_tx: broadcast::Sender<WireMessage>,
-    pub connected_count: Arc<std::sync::Mutex<usize>>,
-    pub last_device_name: Arc<std::sync::Mutex<Option<String>>>,
-    pub tray_handle: std::sync::Mutex<Option<ksni::Handle<crate::tray::DeckTray>>>,
 }
 
 pub struct DeckServer {
@@ -56,9 +53,6 @@ impl DeckServer {
             trusted: Mutex::new(trusted),
             active_pairing: Mutex::new(None),
             event_tx,
-            connected_count: Arc::new(std::sync::Mutex::new(0)),
-            last_device_name: Arc::new(std::sync::Mutex::new(None)),
-            tray_handle: std::sync::Mutex::new(None),
         });
 
         info!(address = %bind_addr, "WebSocket server listening");
@@ -68,18 +62,6 @@ impl DeckServer {
 
     pub fn event_sender(&self) -> broadcast::Sender<WireMessage> {
         self.state.event_tx.clone()
-    }
-
-    pub fn connected_count(&self) -> Arc<std::sync::Mutex<usize>> {
-        Arc::clone(&self.state.connected_count)
-    }
-
-    pub fn last_device_name(&self) -> Arc<std::sync::Mutex<Option<String>>> {
-        Arc::clone(&self.state.last_device_name)
-    }
-
-    pub fn set_tray_handle(&self, handle: ksni::Handle<crate::tray::DeckTray>) {
-        *self.state.tray_handle.lock().unwrap() = Some(handle);
     }
 
     #[allow(dead_code)]
@@ -211,19 +193,11 @@ async fn handle_connection(
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                                     authenticated_device_id = Some(payload.device_id.clone());
 
-                                    {
-                                        *state.connected_count.lock().unwrap() += 1;
-                                        *state.last_device_name.lock().unwrap() = Some(payload.device_name.clone());
-                                    }
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
                                         payload.device_name.clone(),
                                         peer_addr.ip().to_string(),
                                     );
-                                    let maybe_tray = state.tray_handle.lock().unwrap().clone();
-                                    if let Some(h) = maybe_tray {
-                                        let _ = h.update(|_| {}).await;
-                                    }
 
                                     let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics"];
                                     let welcome = WireMessage::welcome(
@@ -261,19 +235,11 @@ async fn handle_connection(
 
                                 if is_trusted {
                                     authenticated_device_id = Some(payload.device_id.clone());
-                                    {
-                                        *state.connected_count.lock().unwrap() += 1;
-                                        *state.last_device_name.lock().unwrap() = Some(payload.client_name.clone());
-                                    }
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
                                         payload.client_name.clone(),
                                         peer_addr.ip().to_string(),
                                     );
-                                    let maybe_tray = state.tray_handle.lock().unwrap().clone();
-                                    if let Some(h) = maybe_tray {
-                                        let _ = h.update(|_| {}).await;
-                                    }
 
                                     info!(
                                         client = %payload.client_name,
@@ -348,18 +314,7 @@ async fn handle_connection(
         crate::actions::discord::reconcile_client_disconnect().await;
         crate::actions::camera::reconcile_client_disconnect().await;
         crate::actions::notifications::reconcile_client_disconnect().await;
-        {
-            let mut count = state.connected_count.lock().unwrap();
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                *state.last_device_name.lock().unwrap() = None;
-            }
-        }
         crate::runtime_state::set_client_disconnected();
-        let maybe_tray = state.tray_handle.lock().unwrap().clone();
-        if let Some(h) = maybe_tray {
-            let _ = h.update(|_| {}).await;
-        }
     }
 
     info!(peer = %peer_addr, device_id = ?authenticated_device_id, "Client disconnected");

@@ -1,11 +1,45 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 09:53:15 IST (MConnect Dux Modular Shell Plugin Live & Verified ✅)
+2026-11-11 10:05:00 IST (Legacy System Tray Removed & Daemon Streamlined ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🧹 Session 2026-11-11 (17) [10:05 IST] — Legacy System Tray Removed (`ksni` eliminated) ✅
+
+**Objective:**
+Remove the obsolete Wayland/X11 system tray applet (`ksni` integration in `linux/deckd`) now that the native Dux Modular Shell desktop widget (`dux-plugin`) provides full desktop UI, real-time status, device pairing, and revocation directly on the Dux bar and Control Center. Eliminate unnecessary dependencies and reduce the daemon's idle memory footprint.
+
+**Current State & Live Verification:**
+- **Linux Control Daemon (`linux/deckd`):**
+  - **Clean Codebase:** Completely removed `ksni` dependency from `linux/deckd/Cargo.toml` and deleted the `linux/deckd/src/tray/` module (`mod.rs`, `qr_modal.rs`).
+  - **Streamlined Server & Main Loop:** Removed `tray_handle` and tray update hooks on client connect/disconnect from `linux/deckd/src/server.rs` and `linux/deckd/src/main.rs`. Removed redundant `connected_count` and `last_device_name` methods from `DeckServer` in favor of atomic state published by `runtime_state`.
+  - **Build & Tests:** All **44/44 unit tests passing** (`cargo test`).
+  - **Daemon Deployment:** Built release binary with ThinLTO and stripped symbols; deployed to `~/.local/bin/deckd`; restarted `deckd.service`.
+  - **Memory Footprint:** Idle daemon memory dropped to **~1.2MB RSS**, well below the <20MB target.
+  - **Desktop Shell Integration:** Native Dux Modular Shell plugin (`mconnect`) running seamlessly via `/run/user/1000/deckd-state.json`.
+- **Documentation:**
+  - Updated [`docs/architecture.md`](docs/architecture.md) and [`docs/daemon.md`](docs/daemon.md) to reflect the removal of the tray applet in favor of the Dux Modular Shell plugin.
+
+**Recent Changes:**
+- `linux/deckd/Cargo.toml`: Removed `ksni = "0.3.6"`.
+- `linux/deckd/Cargo.lock`: Updated lockfile without `ksni` and its unused sub-dependencies.
+- `linux/deckd/src/tray/mod.rs` & `qr_modal.rs`: Deleted.
+- `linux/deckd/src/server.rs`: Removed tray handle from `ServerState`, removed dead tray update calls, and cleaned up unused `connected_count` and `last_device_name` accessors.
+- `linux/deckd/src/main.rs`: Removed `mod tray;`, removed tray service initialization, and removed tray shutdown hook.
+- `docs/architecture.md` & `docs/daemon.md`: Updated architecture diagrams and startup sequence descriptions.
+
+**Decisions & Rationales:**
+- **Single Desktop UI Source of Truth:** With the native Dux plugin implemented and verified, having an ad-hoc StatusNotifierItem tray applet created duplicate UI, duplicate pairing modals (`feh`/`zenity` vs native QML `dms qr`), and unnecessary IPC overhead.
+- **Dependency Reduction:** Removing `ksni` speeds up compilation, simplifies the daemon binary, and avoids X11/Wayland tray protocol edge cases.
+
+**Next Steps:**
+- Submit `dux-plugin/afnan-mconnect.json` to the upstream [`duxlabs-dev/dux-plugin-registry`](https://github.com/duxlabs-dev/dux-plugin-registry) repository.
+- Verify camera and microphone badges in the Dux bar widget when streaming virtual webcam or phone mic.
+
+---
 
 ## 🧩 Session 2026-11-11 (16) [09:53 IST] — Dux Modular Shell (DMS) Plugin Implemented, Live, and Verified ✅
 
