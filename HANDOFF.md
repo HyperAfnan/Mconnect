@@ -1,11 +1,31 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 15:05:00 IST (LNT-01 Fixed, bugs.md Audit Matrix Synchronized & Verified ✅)
+2026-11-11 15:15:00 IST (Latest Release Built & Deployed to Desktop & Android Device ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🚀 Session 2026-11-11 (26) [15:15 IST] — Latest Release Built & Deployed to Desktop & Android Device ✅
+
+**Objective:**
+Compile, package, and deploy the latest release builds with all security hardening (Phases 1-3) and bug fixes (including `LNT-01`) to both the Arch Linux host machine and the connected ADB Android phone (`LBN75TE6ZXMFDAYD`).
+
+**Deployments & Verifications:**
+1. **Linux Daemon (`linux/deckd`):**
+   - Built optimized release binary: `cargo build --release --manifest-path linux/deckd/Cargo.toml` with ThinLTO.
+   - Deployed binary to `~/.local/bin/deckd`.
+   - Restarted systemd user service: `systemctl --user restart deckd.service`.
+   - Verified active state: `deckd.service` running cleanly (PID 20743), TLS encryption active (SHA-256 fingerprint verified), WebSocket listener on `:8765`, camera listener on `:8766`, control socket on `/run/user/1000/deckd-control.sock`, and UDP discovery responder active.
+2. **Android Client (`android/app`):**
+   - Built release APK with Gradle: `assembleRelease` (`BUILD SUCCESSFUL in 2m 11s`).
+   - Verified that `lintVitalRelease` passed cleanly without `LNT-01` errors.
+   - Signed APK with `apksigner` (v2 and v3 signature schemes verified) to `packaging/app-release-signed.apk`.
+   - Deployed to ADB device (`adb install -r packaging/app-release-signed.apk` -> `Success in 2289 ms`).
+   - Verified running on device (`dev.desx` PID 25364).
+
+---
 
 ## 🐛 Session 2026-11-11 (25) [15:05 IST] — LNT-01 Fixed & bugs.md Audit Matrix Synchronized ✅
 
