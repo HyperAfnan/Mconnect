@@ -3,118 +3,67 @@
 | | |
 |---|---|
 | **Audience** | Everyone |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | This page, `README.md`, `protocol/v1.md` |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Source of truth** | This directory, `README.md`, `protocol/v1.md`, `dux-plugin/` |
 
-MConnect turns an Android phone into a control deck for an Arch Linux desktop. The phone runs a Kotlin/Compose app; the
-desktop runs `deckd`, a small Rust/Tokio daemon. They discover each other over mDNS, pair once with a QR code, then
-talk over a persistent WebSocket carrying commands, telemetry, and live microphone audio.
+MConnect turns an Android phone into an interactive control deck, low-latency microphone, virtual webcam, and notification mirror for an Arch Linux desktop. It is comprised of three unified tiers:
+1. **Android Application (`android/`):** Kotlin / Jetpack Compose with Material 3 design system, foreground service anchor, and low-latency audio/video pipelines.
+2. **Linux Daemon (`linux/deckd`):** Rust / Tokio daemon interfacing with PipeWire, V4L2loopback, D-Bus, and atomic runtime state.
+3. **Dux Shell Plugin (`dux-plugin/`):** Native QML / Quickshell extension for Dux Modular Shell (DMS 2.1.0+), providing DankBar widgets and Control Center quick settings.
 
-This page is the map. It also defines the conventions every other page follows.
+This page serves as the master index for all project documentation.
 
 ---
 
-## Documentation map
+## Documentation Map
 
-| Page | Audience | Answers |
+| Document | Audience | Scope & Purpose |
 |---|---|---|
-| [`architecture.md`](./architecture.md) | Contributors | How the pieces fit together; runtime and state model |
-| [`daemon.md`](./daemon.md) | Contributors, operators | `deckd` internals, CLI, config, storage, tray, workers |
-| [`android-app.md`](./android-app.md) | Contributors | App modules, navigation, session/FGS ownership, permissions |
-| [`protocol.md`](./protocol.md) | Integrators | Command and event catalogues, error codes, versioning |
-| [`connectivity.md`](./connectivity.md) | Contributors, operators | Discovery, pairing, authentication, reconnection |
-| [`audio.md`](./audio.md) | Contributors, operators | Phone microphone pipeline, jitter buffer, PipeWire, call recording |
-| [`features/`](./features/README.md) | Users, contributors | One page per user-facing capability |
-| [`operations.md`](./operations.md) | Operators | Install, upgrade, remove, health checks, recovery |
-| [`security.md`](./security.md) | Operators, auditors | Threat model, implemented controls, current gaps |
-| [`troubleshooting.md`](./troubleshooting.md) | Operators | Symptom → diagnosis → fix playbook |
-| [`development.md`](./development.md) | Contributors | Toolchain, build, test, conventions, release |
-| [`testing.md`](./testing.md) | Contributors | Test strategy and manual QA matrix |
-| [`limitations.md`](./limitations.md) | Everyone | What is not implemented or is known to be weak |
-| [`decisions/`](./decisions/README.md) | Contributors | Architecture decision records |
-| [`plan.md`](./plan.md) | — | Historical v1 roadmap |
+| [`architecture.md`](./architecture.md) | Contributors, architects | Three-tier architecture, system context, runtime concurrency, end-to-end data flows |
+| [`daemon.md`](./daemon.md) | Contributors, operators | `deckd` internals, CLI subcommands (`--json`), config, workers, atomic state publishing |
+| [`android-app.md`](./android-app.md) | Android developers | Compose M3 architecture, dynamic theming, `DeckService` FGS, audio pipeline, permissions |
+| [`dux-plugin.md`](./dux-plugin.md) | Desktop users, shell developers | Dux Modular Shell plugin, zero-polling inotify integration, DankBar pills, Control Center |
+| [`protocol.md`](./protocol.md) | Integrators | Command & event catalogue, JSON RPC envelopes, binary audio frames, error codes |
+| [`connectivity.md`](./connectivity.md) | Contributors, operators | mDNS discovery, UDP beacons, cryptographic pairing session, authentication |
+| [`audio.md`](./audio.md) | Contributors, operators | 48kHz Opus capture, adaptive jitter buffer, PipeWire sink/source remap, call recording |
+| [`features/`](./features/README.md) | Users, contributors | Detailed guides for Camera, Clipboard, Audio Routing, Discord, Macro Tiles, Telemetry, etc. |
+| [`operations.md`](./operations.md) | Operators | Installation, systemd service management, lingering, backup, health checks |
+| [`security.md`](./security.md) | Operators, auditors | Threat model, cryptographic bearer tokens, allowlisting, sandbox boundaries |
+| [`troubleshooting.md`](./troubleshooting.md) | Operators | Comprehensive symptom → diagnostic → resolution playbook |
+| [`development.md`](./development.md) | Contributors | Toolchains (Rust, Android Studio, Qt6/QML), build steps, tests, code formatting |
+| [`testing.md`](./testing.md) | Contributors | Unit test suites (Rust + Gradle), manual verification matrix, hardware QA |
+| [`limitations.md`](./limitations.md) | Everyone | Known constraints, unsupported desktop environments, hardware requirements |
+| [`decisions/`](./decisions/README.md) | Contributors | Architecture Decision Records (ADRs) |
+| [`plan.md`](./plan.md) | — | Historical roadmap and engineering milestones |
 
-`protocol/v1.md` at the repository root is **normative** for the wire format. `docs/protocol.md` is a catalogue and
-index; if the two disagree, `protocol/v1.md` wins and `docs/protocol.md` is the bug.
-
----
-
-## Reading paths
-
-**Operator** — you want it running and healthy:
-[`operations.md`](./operations.md) → [`troubleshooting.md`](./troubleshooting.md) → [`security.md`](./security.md).
-
-**Contributor** — you are changing code:
-[`architecture.md`](./architecture.md) → [`daemon.md`](./daemon.md) / [`android-app.md`](./android-app.md) →
-[`development.md`](./development.md) → [`testing.md`](./testing.md). Read [`AGENTS.md`](../AGENTS.md) first.
-
-**Integrator** — you are writing another client:
-[`protocol.md`](./protocol.md) → [`protocol/v1.md`](../protocol/v1.md) → [`connectivity.md`](./connectivity.md) →
-[`audio.md`](./audio.md).
+> **Normative Note:** `protocol/v1.md` at the repository root is the normative authority for wire message formats. `docs/protocol.md` provides explanatory catalogues; in any conflict, `protocol/v1.md` governs.
 
 ---
 
-## Page template
+## Recommended Reading Paths
 
-Every page in this directory starts with:
+- **Desktop Operators & Users:**
+  [`operations.md`](./operations.md) → [`dux-plugin.md`](./dux-plugin.md) → [`troubleshooting.md`](./troubleshooting.md) → [`security.md`](./security.md)
 
-```markdown
-# Title
+- **Linux & Daemon Contributors:**
+  [`architecture.md`](./architecture.md) → [`daemon.md`](./daemon.md) → [`development.md`](./development.md) → [`testing.md`](./testing.md) *(Read [`AGENTS.md`](../AGENTS.md) first)*
 
-| | |
-|---|---|
-| **Audience** | ... |
-| **Status** | Implemented \| Partial \| Planned \| Historical |
-| **Verified against** | commit or working tree + date |
-| **Source of truth** | file paths |
+- **Android App Contributors:**
+  [`android-app.md`](./android-app.md) → [`architecture.md`](./architecture.md) → [`audio.md`](./audio.md) → [`features/README.md`](./features/README.md)
 
-Summary paragraph: what this covers and what it deliberately does not.
+- **Shell & Plugin Contributors:**
+  [`dux-plugin.md`](./dux-plugin.md) → [`daemon.md`](./daemon.md) → [`../dux-plugin/README.md`](../dux-plugin/README.md)
 
-## ...
-## Failure modes
-## Verification
-## Related
-```
+- **External Integrators & Third-Party Clients:**
+  [`protocol.md`](./protocol.md) → [`../protocol/v1.md`](../protocol/v1.md) → [`connectivity.md`](./connectivity.md)
 
-Conventions:
+---
 
-- No decorative emoji in headings.
-- Commands are fenced, and the working directory is stated when it is not the repository root.
-- Wire payloads are JSON; diagrams are Mermaid (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`).
-- Every behavioural claim about the code names the file that implements it.
-- Untested or unverified behaviour is either labelled as such or moved to [`limitations.md`](./limitations.md).
+## Documentation Standards & Maintenance
 
-## Status legend
-
-| Status | Meaning |
-|---|---|
-| **Implemented** | Works today and is exercised on real hardware at least once |
-| **Partial** | Works, but with a documented gap or a workaround requirement |
-| **Planned** | Designed but not built |
-| **Historical** | Kept for context; not a description of current behaviour |
-
-## Maintenance contract
-
-1. A behaviour change and its documentation change ship together.
-2. When you touch a page, update its **Verified against** row (commit + date).
-3. Command and event catalogues are generated by hand from `actions/mod.rs`; re-check them whenever an action is
-   added or renamed.
-4. Do not link to `bugs.md` — it is gitignored and local-only. User-visible gaps belong in
-   [`limitations.md`](./limitations.md).
-
-## Repository at a glance
-
-```
-android/          Kotlin + Jetpack Compose client
-linux/deckd/      Rust + Tokio daemon
-protocol/v1.md    Normative wire protocol
-docs/             This documentation
-packaging/        systemd unit + install script
-```
-
-## Related
-
-- Root [`README.md`](../README.md) — project overview and quick start
-- [`AGENTS.md`](../AGENTS.md) — contribution rules, including the mandatory `HANDOFF.md` update
-- [`HANDOFF.md`](../HANDOFF.md) — current work state (not a specification)
+Every document in this directory adheres to the following production standards:
+1. **Frontmatter Table:** Header specifies Audience, Status, Verified Against commit/date, and Source of Truth paths.
+2. **Visual Data Flows:** Uses Mermaid diagrams (`flowchart TD`, `sequenceDiagram`, `stateDiagram-v2`) for complex interactions.
+3. **Traceability:** Every claimed behavior references the implementing file in `linux/deckd/`, `android/app/`, or `dux-plugin/`.
+4. **Maintenance Contract:** When any code behavior changes, its corresponding documentation and the **Verified against** row must be updated in the same commit.

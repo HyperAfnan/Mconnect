@@ -1,188 +1,209 @@
-# Operations
+# Operations Guide
 
 | | |
 |---|---|
-| **Audience** | Operators |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `packaging/install.sh`, `packaging/deckd.service`, `linux/deckd/src/main.rs`, `AndroidManifest.xml` |
+| **Audience** | Desktop operators, system administrators |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + Arch Linux (Linux 6.17-arch), 2026-11-11 |
+| **Source of truth** | `packaging/deckd.service`, `packaging/install.sh`, `linux/deckd/src/main.rs`, `dux-plugin/` |
 
-Install, run, upgrade, verify, and remove desx. Commands assume a normal Arch Linux user session.
+This guide covers deployment, lifecycle management, health checks, backup/restore, and recovery playbooks for MConnect across the Arch Linux desktop daemon, the Android mobile app, and the native Dux Modular Shell plugin.
 
-## Prerequisites
+---
 
-- Arch Linux with `systemd --user` and `pipewire`/`pipewire-pulse`.
-- A Rust toolchain (edition 2024) to build the daemon.
-- JDK 17 and the Android SDK for the client.
-- Optional: OBS Studio with the WebSocket server on port 4455; Niri for OBS window focus; `feh`/`zenity` for the tray
-  QR viewer; `wl-copy` for the tray's copy action.
+## 1. Prerequisites
 
-## Install the daemon
+- **Desktop:** Arch Linux running Wayland (Niri, Hyprland, Sway, or GNOME/KDE) with `systemd --user` and `pipewire` / `pipewire-pulse`.
+- **Shell (Optional but Recommended):** Dux Modular Shell (DMS 2.1.0+).
+- **Kernel Drivers & Tools:** `v4l2loopback-dkms` (for virtual camera), `wl-clipboard` (for clipboard sync), `wireplumber`, `pactl`.
+- **Phone:** Android 8.0+ (API 26+) connected to the same local Wi-Fi / LAN subnet.
+
+---
+
+## 2. Installing the Daemon (`deckd`)
+
+### Automatic Install via Script
 
 ```bash
-cd /path/to/desx
+cd /path/to/MConnect
 ./packaging/install.sh
 ```
 
-This builds the release binary, installs it to `~/.local/bin/deckd`, installs `~/.config/systemd/user/deckd.service`,
-and runs `systemctl --user daemon-reload`.
+This compiles the release binary with ThinLTO, installs it to `~/.local/bin/deckd`, installs `~/.config/systemd/user/deckd.service`, and reloads systemd.
 
-Manual equivalent:
+### Manual Installation
 
 ```bash
-cd linux/deckd && cargo build --release
+cd linux/deckd
+cargo build --release
 install -m 755 target/release/deckd ~/.local/bin/deckd
 install -m 644 ../../packaging/deckd.service ~/.config/systemd/user/deckd.service
 systemctl --user daemon-reload
 ```
 
-## Start and keep running
+### Start & Enable Lingering
 
 ```bash
-systemctl --user enable --now deckd
-loginctl enable-linger "$USER"     # start at boot and survive logout
-systemctl --user status deckd
+# Enable and start daemon user service
+systemctl --user enable --now deckd.service
+
+# Enable lingering so daemon starts at boot and survives terminal exits
+loginctl enable-linger "$USER"
+
+# Verify active status
+systemctl --user status deckd.service
 ```
 
-The unit uses `Restart=always`, `RestartSec=2`, and `StartLimitIntervalSec=0`, so systemd keeps retrying.
+---
 
-## Pair the phone
+## 3. Installing the Dux Shell Plugin (`dux-plugin`)
 
-1. On the desktop: `deckd pair` (terminal QR) or use the tray's **Pair New Device**.
-2. On the phone: install the APK, open the app, **Scan Terminal QR** (camera) or paste the JSON manually.
-3. The phone stores the token and connects automatically.
-
-Pairing tokens expire after 60 seconds.
-
-## Install the Android app
+### Link Plugin into DMS
 
 ```bash
-cd android
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+mkdir -p ~/.config/dms/plugins
+ln -sfn ~/Projects/bhang-bhosda/dux-plugin ~/.config/dms/plugins/mconnect
 ```
 
-First launch requests camera access (when opening the pairing screen) and, on first connect, notification permission.
-The phone mic requests `RECORD_AUDIO` on first use.
+### Add to DMS Settings (`~/.config/dms/settings.json`)
 
-## Verification checklist
+To enable MConnect in the **Control Center**, ensure `plugin_mconnect` is added to `controlCenterWidgets`:
+
+```json
+{
+  "id": "plugin_mconnect",
+  "enabled": true,
+  "w": 4,
+  "h": 1
+}
+```
+
+To display MConnect on the **Top Bar (DankBar)**, add `"mconnect"` to `barConfigs[0].rightWidgets`:
+
+```json
+{
+  "id": "mconnect",
+  "enabled": true
+}
+```
+
+### Reload Plugin
 
 ```bash
-systemctl --user status deckd
-journalctl --user -u deckd -n 50 --no-pager
-ss -lntp | grep 8765
+dms ipc call plugins reload mconnect
+```
+
+---
+
+## 4. Device Pairing Workflow
+
+1. **Initiate Pairing from Desktop:**
+   - **Via Control Center:** Open Control Center (`dms ipc call control-center open`), tap MConnect, and click **Pair Phone**.
+   - **Via DankBar:** Click the MConnect pill on the top bar and click **Pair Phone**.
+   - **Via Terminal:** Run `deckd pair` to render an ASCII QR code directly in the terminal.
+2. **Scan on Android Phone:**
+   - Open MConnect on the phone.
+   - Tap **Scan QR Code** (or paste the JSON payload manually if camera permission is denied).
+3. **Automatic Connection:**
+   - The phone validates the daemon ID, stores the permanent bearer token in encrypted storage, and connects immediately.
+   - The desktop pairing dialog automatically closes upon successful authentication.
+
+---
+
+## 5. Health Checks & Verification
+
+```bash
+# 1. Daemon service health
+systemctl --user status deckd.service
+journalctl --user -u deckd -n 30 --no-pager
+
+# 2. Network listener verification
+ss -lntp '( sport = :8765 or sport = :8766 )'
+
+# 3. mDNS service announcement
 avahi-browse -rt _deck._tcp
-~/.local/bin/deckd status
+
+# 4. Atomic runtime state verification
+cat /run/user/$(id -u)/deckd-state.json | jq .
+
+# 5. Dux plugin IPC verification
+dms ipc call plugins status mconnect
+dms ipc call control-center openWith plugin_mconnect
 ```
 
-Expected: service active, port listening, mDNS service visible, phone listed as paired, deck showing **Deck Active**.
+---
 
-## Upgrade
+## 6. Backup & State Restoration
+
+To preserve device pairings across machine reinstalls, back up the configuration directory:
 
 ```bash
-git pull
-./packaging/install.sh
-systemctl --user restart deckd
+tar -czvf mconnect-backup.tar.gz ~/.config/deck/
 ```
 
-Rebuild and reinstall the APK for client changes. The pairing survives daemon upgrades because identity and trusted
-devices are files under `~/.config/deck`.
+Key state files in `~/.config/deck/`:
+- `identity.json` (`0600`): Contains the daemon UUID and public hostname.
+- `trusted_devices.toml` (`0600`): Stores authorized client device IDs and bearer authentication tokens.
+- `config.toml`: Server port, bind address, and logging settings.
 
-## Logs and health
+To restore, extract the archive to `~/.config/deck/` and restart `deckd.service`.
 
-```bash
-journalctl --user -u deckd -f
-journalctl --user -u deckd -b --no-pager | tail -200
-journalctl --user -u deckd | grep -E "ERROR|WARN"
+---
 
-# Audio health
-pactl list short sources
-pactl list short sinks
-pw-top
-```
+## 7. Recovery Playbooks
 
-## Backup and restore
+### Orphaned Virtual Microphone / PipeWire Source
 
-State that matters:
-
-```
-~/.config/deck/identity.json
-~/.config/deck/trusted_devices.toml
-~/.config/deck/config.toml
-```
-
-Back these up to keep pairings across reinstalls. Restoring `identity.json` under a different hostname is fine; the
-`daemon_id` is what the phone stores.
-
-## Recovery playbooks
-
-**Orphaned virtual microphone**
+If an abnormal crash leaves the virtual microphone source dangling:
 
 ```bash
 pkill -9 -f 'pacat.*desx_mic'
 pactl list short modules | grep desx_mic
-pactl unload-module <id>
+pactl unload-module <module-id>
 ```
 
-**Orphaned recording process**
-
-```bash
-pgrep -af 'ffmpeg.*desx_recordings'
-pkill -f 'ffmpeg.*desx_recordings'
-```
-
-**Port conflict**
+### Port 8765 Conflict
 
 ```bash
 ss -lntp | grep 8765
-systemctl --user status deckd
+# If occupied by another process, change port in ~/.config/deck/config.toml
+nano ~/.config/deck/config.toml
+systemctl --user restart deckd.service
 ```
 
-Change `server.port` in `~/.config/deck/config.toml` and restart, or stop the conflicting process.
+### Corrupted State File
 
-**Tray missing**
+If `deckd-state.json` contains malformed data:
 
 ```bash
-echo "$WAYLAND_DISPLAY $DISPLAY"
-journalctl --user -u deckd | grep -i tray
+rm -f /run/user/$(id -u)/deckd-state.json*
+systemctl --user restart deckd.service
 ```
 
-The tray is skipped when no graphical session is detected.
-
-**Daemon won't start**
+### Reset All Pairings
 
 ```bash
-~/.local/bin/deckd check
-journalctl --user -u deckd -n 100 --no-pager
+deckd devices --revoke all
+# Or delete trusted devices file:
+rm -f ~/.config/deck/trusted_devices.toml
+systemctl --user restart deckd.service
 ```
 
-A corrupt `config.toml` surfaces as a TOML parse error; a malformed `identity.json` surfaces as a JSON parse error.
-Both files can be moved aside to regenerate defaults (losing pairings for the identity file).
+---
 
-## Android recovery
-
-- **Re-pair after uninstall:** uninstalling clears the encrypted pairing. Run `deckd pair` again.
-- **Stuck on Discovery:** confirm the same Wi-Fi/VLAN, mDNS is not blocked, and the daemon is running.
-- **Mic silent in background:** confirm the persistent notification is present; without the foreground service Android
-  mutes background capture.
-
-## Uninstall
+## 8. Uninstallation
 
 ```bash
-systemctl --user disable --now deckd
+# Stop and disable daemon service
+systemctl --user disable --now deckd.service
 rm -f ~/.config/systemd/user/deckd.service
 rm -f ~/.local/bin/deckd
 systemctl --user daemon-reload
 
-# Optional: remove all daemon state (pairings, identity, config)
+# Remove Dux plugin
+rm -rf ~/.config/dms/plugins/mconnect
+dms ipc call plugins reload mconnect
+
+# Optional: remove all configuration and pairing keys
 rm -rf ~/.config/deck /tmp/desx_recordings
 ```
-
-Uninstalling the Android app removes its encrypted pairing and preferences.
-
-## Related
-
-- [`daemon.md`](./daemon.md)
-- [`troubleshooting.md`](./troubleshooting.md)
-- [`security.md`](./security.md)
-- [`../packaging/install.sh`](../packaging/install.sh)

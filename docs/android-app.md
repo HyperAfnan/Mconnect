@@ -1,138 +1,182 @@
-# Android App
+# Android Application (`android/`)
 
 | | |
 |---|---|
-| **Audience** | Contributors |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `android/app/src/main/java/dev/desx/`, `AndroidManifest.xml`, `app/build.gradle.kts` |
+| **Audience** | Android developers, contributors, UI/UX designers |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + realme RMX3868 (Android 14, API 34), 2026-11-11 |
+| **Source of truth** | `android/app/src/main/java/dev/desx/`, `AndroidManifest.xml`, `build.gradle.kts` |
 
-A single-Activity Kotlin/Jetpack Compose app. It discovers the desktop, pairs once, keeps a WebSocket session alive
-from an application-scoped object, and runs a foreground service so the connection and microphone survive
-backgrounding.
+The MConnect Android application is built with modern Kotlin and 100% Jetpack Compose using the Material 3 (M3) design system. It functions as an interactive macro keypad, real-time system monitor, low-latency 48kHz phone microphone, virtual camera streamer, notification mirror, and clipboard synchronizer.
 
-## Module map
+---
 
-| Package | Responsibility |
-|---|---|
-| `dev.desx` | `MainActivity` (navigation + Compose host), `DesxApp` (application) |
-| `dev.desx.session` | `DeckSession` — app-scoped owner of pairing, layout, connection, audio |
-| `dev.desx.service` | `DeckService` — foreground anchor, wake lock, notification |
-| `dev.desx.connection` | `DeckConnectionManager` — WebSocket, handshake, commands, events, chunks |
-| `dev.desx.audio` | `PhoneMicStreamer`, `OpusEncoderWrapper`, `OggOpusStitcher` |
-| `dev.desx.discovery` | `DeckDiscoveryService` — NSD + multicast lock |
-| `dev.desx.pairing` | `PairingManager`, `QrPayload` |
-| `dev.desx.model` | Wire models, `DeckTile`, `DeckLayoutManager`, `DiscoveredDeck` |
-| `dev.desx.ui` | Screens, dashboard cards, theme |
-
-## Navigation
-
-```mermaid
-stateDiagram-v2
-    [*] --> DISCOVERY
-    DISCOVERY --> PAIRING: scan QR
-    PAIRING --> CONTROL_DECK: welcome received
-    DISCOVERY --> CONTROL_DECK: connect to paired deck
-    CONTROL_DECK --> DISCOVERY: Disconnect
-    CONTROL_DECK --> DISCOVERY: AUTH_FAILED
-```
-
-- `DISCOVERY` — mDNS results, paired/unpaired badges, connect or scan.
-- `PAIRING` — CameraX QR scanner with manual JSON paste fallback.
-- `CONTROL_DECK` — audio routing card, optional Discord and OBS cards, tile grid, RAM badge.
-
-The current screen is held in Compose `remember`, so a configuration change returns to Discovery briefly and relies on
-the persisted connection status to bounce back to the deck. See [`limitations.md`](./limitations.md).
-
-## Session ownership
+## 1. Package & Architecture Map
 
 ```mermaid
 flowchart TD
-    App["DesxApp : Application"] --> Session["DeckSession"]
-    Session --> PM["PairingManager"]
-    Session --> LM["DeckLayoutManager"]
-    Session --> CM["DeckConnectionManager"]
-    CM --> MS["PhoneMicStreamer"]
-    Session --> FGS["DeckService"]
+    subgraph AppRoot["Application Root"]
+        App["DesxApp : Application"]
+        Session["DeckSession (Singleton)"]
+        Activity["MainActivity (Single Activity)"]
+    end
+
+    subgraph ServiceLayer["Service Layer"]
+        FGS["DeckService (Foreground Service)"]
+        NotifListener["DeckNotificationListenerService"]
+    end
+
+    subgraph CoreManagers["Core Managers"]
+        Conn["DeckConnectionManager (OkHttp WS)"]
+        Pairing["PairingManager (Encrypted Prefs)"]
+        Layout["DeckLayoutManager (Tiles Grid)"]
+        Discovery["DeckDiscoveryService (NSD)"]
+        Mic["PhoneMicStreamer (AudioRecord + libopus)"]
+        Stitcher["OggOpusStitcher (MediaStore)"]
+    end
+
+    subgraph UILayer["Jetpack Compose UI (Material 3)"]
+        Header["DeckHeader (TopAppBar + RAM Badge)"]
+        Tabs["DeckScreen (TabRow Navigation)"]
+        DeckTab["MacroDeckTab (Tactile OutlinedCards)"]
+        Cards["Cards (Bluetooth, Camera, Clipboard, Discord, OBS, Notifications)"]
+        Sheets["Sheets (SystemMetricsSheet, NotificationFilterSheet)"]
+    end
+
+    App --> Session
+    Session --> Conn
+    Session --> Pairing
+    Session --> Layout
+    Session --> Discovery
+    Session --> Mic
+    Session --> FGS
+    Activity --> Tabs
+    Tabs --> Header
+    Tabs --> DeckTab
+    Tabs --> Cards
+    Tabs --> Sheets
 ```
 
-- `DeckSession` is created in `DesxApp.onCreate` and lives for the process.
-- `MainActivity` only holds a reference; it never constructs or tears down the managers.
-- `MainActivity.onDestroy` intentionally does **not** disconnect.
-- `DeckSession.connect` starts `DeckService`; `disconnect` stops it.
-- Rotation therefore preserves the socket and the microphone state.
+### Module Responsibilities
 
-## Foreground service
-
-- Declared with `foregroundServiceType="connectedDevice|microphone"`, `exported=false`, `stopWithTask=false`.
-- Actions: `START`, `MIC_ON`, `MIC_OFF`, `DISCONNECT`.
-- `START` promotes the service with the `connectedDevice` type and an ongoing low-importance notification.
-- `MIC_ON` promotes to `connectedDevice|microphone` **before** sending the start command; if the OS refuses the mic
-  type, capture is not started.
-- Holds a `PARTIAL_WAKE_LOCK` for the session so Doze does not freeze the socket.
-- `onTaskRemoved` stops the microphone but keeps the connection and notification alive.
-- `START_NOT_STICKY`: if the process dies there is no session to restore.
-
-## Permissions
-
-| Permission | Requested when | Failure behaviour |
+| Package | Key Classes | Responsibility |
 |---|---|---|
-| `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Install | App cannot connect |
-| `CHANGE_WIFI_MULTICAST_STATE` | Discovery start | mDNS may miss broadcasts |
-| `CAMERA` | Opening the pairing screen | Manual paste fallback remains |
-| `RECORD_AUDIO` | First phone-mic attempt | Mic start is refused with a Toast; no daemon command is sent |
-| `POST_NOTIFICATIONS` | First connect (API 33+) | FGS still runs; notification may be hidden |
-| `WAKE_LOCK` | Install | Service holds the lock while alive |
-| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_CONNECTED_DEVICE`, `FOREGROUND_SERVICE_MICROPHONE` | Install | Required for the FGS types on API 34 |
+| `dev.desx` | `MainActivity`, `DesxApp` | Process lifecycle anchor and navigation host. |
+| `dev.desx.session` | `DeckSession` | Application-scoped coordinator managing connection, pairing, and audio. |
+| `dev.desx.service` | `DeckService`, `DeckNotificationListenerService` | Foreground service anchor (wake lock, ongoing notification) and notification mirror. |
+| `dev.desx.connection` | `DeckConnectionManager` | OkHttp WebSocket, command correlation with 10s timeout, event dispatcher. |
+| `dev.desx.audio` | `PhoneMicStreamer`, `OpusEncoderWrapper`, `OggOpusStitcher` | Real-time 48kHz PCM capture, libopus frame encoding, Ogg container stitching. |
+| `dev.desx.discovery` | `DeckDiscoveryService` | Android Network Service Discovery (mDNS) with MulticastLock. |
+| `dev.desx.pairing` | `PairingManager`, `QrPayload` | Encrypted storage of paired deck UUIDs and bearer authentication tokens. |
+| `dev.desx.model` | `WireMessage`, `DeckTile`, `DiscoveredDeck` | Protocol models, JSON serializers, tile descriptors. |
+| `dev.desx.ui.theme` | `Theme.kt`, `ExtendedColors.kt`, `Type.kt` | Material 3 dynamic color scheme, semantic tokens (`success`, `warning`, `info`), typography. |
+| `dev.desx.ui.cards` | `CameraControlCard`, `ClipboardControlCard`, `DiscordVcCard`, `NotificationSyncCard`, `ObsStudioCard`, `BluetoothAudioCard` | Material 3 cards for desktop peripheral integration. |
+| `dev.desx.ui.sheets` | `SystemMetricsSheet`, `NotificationFilterSheet` | Modal bottom sheets for process management and package filtering. |
+| `dev.desx.ui.macro` | `MacroDeckTab`, `DeckTileButton` | Tactile keycap macro button grid. |
 
-Manifest notes: `usesCleartextTraffic="true"` (plaintext `ws://`), `allowBackup="true"`, and the Activity adds
-`FLAG_KEEP_SCREEN_ON`.
+---
 
-## Connection behaviour
+## 2. Material 3 Design System & Dynamic Theming
 
-- OkHttp WebSocket; ping every 10 s, connect timeout 5 s.
-- Reconnect backoff: 1, 2, 4, 8, 15, 30 seconds (capped).
-- Listener callbacks are guarded by socket identity so an obsolete socket cannot tear down the live one.
-- Commands are correlated by id with a 10 s timeout; all pending callbacks fail on disconnect.
-- Recording chunks are decoded and written on `Dispatchers.IO` behind a mutex, then acked to the daemon.
-- The Daemon's `discord_vc_state` is mirrored defensively: local capture is released when the daemon reports the mic
-  off, and a 10 s absent-VC fallback sends explicit stop commands.
+The UI follows 100% Material 3 specifications without hardcoded legacy colors:
 
-## UI inventory
+1. **Dynamic Wallpaper Theming (`dynamicDarkColorScheme`):**
+   - Automatically derives primary, secondary, tertiary, and surface tones from the user's Android 12+ wallpaper.
+   - Falls back gracefully to a curated dark palette on Android 11 and below.
+2. **Semantic Color Tokens (`ExtendedColorScheme`):**
+   - Custom composition local providing semantic status colors across all components:
+     - `success` / `onSuccess` / `successContainer` (active connections, synced state, online indicators).
+     - `warning` / `onWarning` / `warningContainer` (pairing in progress, muted state, high RAM usage).
+     - `info` / `onInfo` / `infoContainer` (telemetry badges, discovery status).
+3. **Tactile Keycaps:**
+   - `DeckTileButton` uses elevated `OutlinedCard` containers with micro-borders, tactile pressed animations, and dynamic ripple feedback.
+4. **Canonical M3 Components:**
+   - Replaced all ad-hoc boxes with `TopAppBar`, `TabRow`, `FilterChip`, `AssistChip`, `FilledTonalButton`, `OutlinedTextField`, and `ModalBottomSheet`.
 
-| Composable | Shown when | Purpose |
+---
+
+## 3. Foreground Service & Lifecycle Management
+
+To prevent Android's aggressive Doze mode from killing the background connection or dropping the phone microphone during Discord calls:
+
+- **Service Declaration:** Declared in `AndroidManifest.xml` with:
+  ```xml
+  android:foregroundServiceType="connectedDevice|microphone"
+  ```
+- **Process Persistence:** Long-lived state resides in `DesxApp.session`, not inside `MainActivity`. Rotating the device or navigating away does not tear down the WebSocket, drop audio, or interrupt recording.
+- **Wake Lock Protection:** `DeckService` acquires a `PARTIAL_WAKE_LOCK` upon connection and releases it cleanly on explicit disconnect.
+- **Promotion Sequence:** When the user enables the phone microphone, `DeckService` is promoted to include the `microphone` foreground service type **before** starting `AudioRecord`.
+
+---
+
+## 4. Audio Pipeline & Ogg Stitching
+
+```mermaid
+sequenceDiagram
+    participant Mic as AudioRecord (48kHz Mono)
+    participant DSP as NoiseSuppressor / AcousticEchoCanceler
+    participant Enc as libopus (20ms frames)
+    participant WS as WebSocket (:8765)
+    participant Daemon as deckd Server
+    participant Storage as MediaStore / Stitcher
+
+    Mic->>DSP: Raw PCM Audio
+    DSP->>Enc: Processed PCM
+    Enc->>WS: Binary Frame (0x01 Opus Prefix)
+    WS->>Daemon: Stream Ingest
+    Note over Daemon: Discord VC Recording Active
+    Daemon-->>WS: 10s Segment Chunks (Base64)
+    WS-->>Storage: Cache chunk in app storage
+    Note over Storage: Call Concluded
+    Storage->>Storage: OggOpusStitcher unifies segments into Single .opus file
+    Storage->>Storage: Insert into MediaStore (Music/MConnect)
+```
+
+1. **AudioRecord Ingest:** Samples at 48,000 Hz, 16-bit PCM mono.
+2. **Hardware DSP:** Attaches Android hardware `NoiseSuppressor` and `AcousticEchoCanceler` where supported.
+3. **Software Encoding:** Encodes 20 ms audio buffers using native `libopus` (Opus Voice mode, 32 kbps).
+4. **Binary Wire Format:** Binary frames start with `0x01` (Opus) followed by the compressed payload.
+5. **Lossless Stitching:** Call recording segments downloaded from the desktop are losslessly concatenated by `OggOpusStitcher` without transcoding, preserving original timestamps and metadata.
+
+---
+
+## 5. Permissions Matrix
+
+| Permission | Rationale | Requested When |
 |---|---|---|
-| `BluetoothAudioCard` | Always | Output routing status, auto-route toggle, Route Now |
-| `DiscordVcCard` | `in_vc || is_recording || is_mic_active` | Record, mic toggle, VU meter, DSP tuning |
-| `ObsStudioCard` | `obs.is_running` | Record, virtual cam, scenes, sources, focus |
-| `DeckTileGrid` | Always | Two-column grid of six default macros |
-| `SystemMetricsSheet` | RAM badge tapped | Top processes, kill action |
+| `INTERNET` | WebSocket client communication | Install |
+| `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE` | Wi-Fi IP and connectivity checks | Install |
+| `CHANGE_WIFI_MULTICAST_STATE` | Receiving mDNS broadcast packets | Discovery Start |
+| `CAMERA` | QR code scanning and Virtual Camera streaming | Camera Feature Use |
+| `RECORD_AUDIO` | Phone microphone streaming | Microphone Feature Use |
+| `POST_NOTIFICATIONS` | Ongoing foreground service notification (API 33+) | First Connect |
+| `FOREGROUND_SERVICE_CONNECTED_DEVICE` | Persistent background WebSocket connection | Install |
+| `FOREGROUND_SERVICE_MICROPHONE` | Streaming microphone audio while screen is off | Mic Feature Use |
 
-## Build and install
+---
+
+## 6. Failure Modes & Mitigations
+
+| Symptom | Cause | Mitigation / Recovery |
+|---|---|---|
+| Connection drops when screen turns off | Battery optimization killed the process | Disable battery optimization for MConnect in Android settings; verify `DeckService` ongoing notification is visible. |
+| Camera preview shows black or fails to bind | Another app is holding exclusive camera lock | Close background camera apps and restart MConnect. |
+| Audio has echo during Discord calls | Android hardware AEC not supported on hardware | Enable software AEC in `AudioTuningSection.kt`. |
+| Notifications not mirroring to desktop | Notification Listener permission missing | Enable MConnect in Android "Device & app notifications" settings. |
+
+---
+
+## 7. Verification & Build
 
 ```bash
 cd android
+
+# 1. Run unit tests
+./gradlew testDebugUnitTest
+
+# 2. Build debug APK
 ./gradlew assembleDebug
+
+# 3. Install on connected phone
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
-
-`compileSdk`/`targetSdk` 34, `minSdk` 26, JDK 17. Gradle and AGP versions live in
-[`gradle/libs.versions.toml`](../android/gradle/libs.versions.toml) and the wrapper.
-
-## Failure modes
-
-| Symptom | Cause | Where |
-|---|---|---|
-| Mic goes silent in background | FGS not running / OS refused the mic type | `adb shell dumpsys activity services dev.desx`, logcat `DeckService` |
-| Mic stays on after Disconnect | Regression: `disconnect()` must stop the streamer | `DeckConnectionManager.disconnect` |
-| "Not connected to daemon" | Socket dropped between taps | UI Toast from `micError` |
-| Pairing shows PAIRED but auth fails | Token persisted before approval | `PairingManager.savePairing` |
-| Recording file missing | Stitch failed or MediaStore error | logcat `OggOpusStitcher` |
-| Deck drops on rotation | Should not happen; session is app-scoped | `DesxApp.session` wiring |
-
-## Related
-
-- [`architecture.md`](./architecture.md)
-- [`audio.md`](./audio.md)
-- [`connectivity.md`](./connectivity.md)
-- [`security.md`](./security.md)

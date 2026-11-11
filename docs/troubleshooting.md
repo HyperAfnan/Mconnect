@@ -1,195 +1,190 @@
-# Troubleshooting
+# Troubleshooting Playbook
 
 | | |
 |---|---|
-| **Audience** | Operators |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | This page; symptom-to-code mappings reference the subsystem pages |
+| **Audience** | Desktop operators, support engineers |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + Arch Linux / Android 14 / DMS 2.1.0, 2026-11-11 |
+| **Source of truth** | This document; symptom-to-subsystem mappings across `docs/` |
 
-Symptom → likely cause → diagnostic command → fix. Start every investigation with the daemon journal and logcat:
+When diagnosing MConnect issues, start by streaming live logs from both the desktop daemon and the Android client:
 
 ```bash
+# Terminal 1: Arch Linux daemon journal
 journalctl --user -u deckd -f
+
+# Terminal 2: Dux Modular Shell journal
+journalctl --user -u dms -f
+
+# Terminal 3: Android Logcat
 adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDiscovery
 ```
 
 ---
 
-## Discovery and pairing
+## 1. Discovery & Pairing Issues
 
-### The phone finds no machines
+### The phone finds no machines on the network
 
-1. Is the daemon running and listening?
+1. **Verify daemon listener:**
    ```bash
-   systemctl --user status deckd
-   ss -lntp | grep 8765
+   systemctl --user status deckd.service
+   ss -lntp '( sport = :8765 or sport = :8766 )'
    ```
-2. Is mDNS visible on the network?
+2. **Verify mDNS broadcast on Linux:**
    ```bash
    avahi-browse -rt _deck._tcp
    ```
-3. Are both devices on the same subnet/VLAN? Guest Wi-Fi and client isolation block mDNS.
-4. Toggle Wi-Fi on the phone, or press Refresh in the app. The discovery list is not cleared on stop, so restart the
-   app if entries are stale.
-
-### Pairing is rejected or expired
-
-- QR tokens live 60 seconds. Re-run `deckd pair` or the tray's **Pair New Device**.
-- `TOKEN_EXPIRED` after a successful scan usually means the token was already consumed.
-- `UNAUTHORIZED` on reconnect means the stored token does not match `trusted_devices.toml`; re-pair or check whether
-  the daemon was reinstalled with a fresh `~/.config/deck`.
-- The app can show a **PAIRED** badge for a pairing that was never approved. If authentication then fails, re-pair.
-
-### Connect loop / stuck on "Reconnecting"
-
-- `journalctl` shows a connection opening and closing immediately: inspect for `auth_error` or version mismatch.
-- The client retries at 1 s if the socket opens but `welcome` never arrives. Confirm the phone and daemon run the same
-  protocol version.
-- Every second retry dials `127.0.0.1:8765` as a legacy fallback; that attempt always fails on a normal LAN. Expect one
-  extra delay.
-
----
-
-## Microphone
-
-### Mic is silent when the app is in the background
-
-The phone needs the foreground service. Check:
-
-```bash
-adb shell dumpsys activity services dev.desx | grep -i deck
-adb shell dumpsys power | grep -i desx
-```
-
-If no service/notification is present, the session did not start the service (or the OS refused). Reconnect from the
-app and accept the notification permission.
-
-### Mic stays on after Disconnect or after leaving a VC
-
-1. Check the phone privacy indicator and `adb shell dumpsys media.audio_flinger | grep -i record`.
-2. On the desktop:
+3. **Subnet & AP Isolation:** Ensure both devices are on the same Wi-Fi SSID and that "AP Isolation" or "Client Isolation" is disabled in your router settings.
+4. **Firewall:** Open ports 8765 (TCP), 8766 (TCP), and 5353 (UDP):
    ```bash
-   pactl list short sources | grep desx_mic
+   sudo ufw allow 8765/tcp
+   sudo ufw allow 8766/tcp
+   sudo ufw allow 5353/udp
    ```
-3. If the daemon still reports `desx_mic`, stop it explicitly:
+
+### Pairing token expired or rejected
+
+- Pairing QR codes generated via `deckd pair` or the Dux shell modal expire after **60 seconds**.
+- If expired, click **Pair Phone** in the Dux shell popout or run `deckd pair` again.
+- If you see `UNAUTHORIZED` on reconnect, the client's token is not in `~/.config/deck/trusted_devices.toml`. Re-pair the device.
+
+---
+
+## 2. Dux Modular Shell & Control Center Issues
+
+### MConnect tile does not appear in Control Center
+
+1. Verify `dux-plugin` symlink:
    ```bash
-   # From the app: toggle Phone Mic off, or disconnect.
-   # Last resort:
-   pkill -9 -f 'pacat.*desx_mic'
-   pactl list short modules | grep desx_mic   # unload each id
+   ls -la ~/.config/dms/plugins/mconnect
    ```
-4. Leaving a VC should stop both recording and mic after a 10-second grace. If it does not, check
-   `journalctl | grep "VC absent past grace period"`.
+2. Verify `plugin_mconnect` is present and enabled in `~/.config/dms/settings.json` under `controlCenterWidgets`:
+   ```json
+   {
+     "id": "plugin_mconnect",
+     "enabled": true,
+     "w": 4,
+     "h": 1
+   }
+   ```
+3. Restart DMS service:
+   ```bash
+   systemctl --user restart dms.service
+   ```
 
-### Desktop hears silence
+### Widget displays "Offline" or red dot
 
-```bash
-pactl get-default-source        # should be desx_mic while the phone mic is on
-pactl list short sources | grep desx
-pactl list short sinks | grep desx
-```
+1. Check if `deckd-state.json` exists in your runtime dir:
+   ```bash
+   cat /run/user/$(id -u)/deckd-state.json | jq .
+   ```
+2. If `running` is false or the file is missing, restart the daemon:
+   ```bash
+   systemctl --user restart deckd.service
+   ```
 
-Then verify the app is actually sending: daemon log lines `Decoded Opus phone mic frame` with non-zero `rms`.
+### QR Code in Pairing Modal fails to render
 
-### Robotic, stuttering, or dropping audio
-
-- Check Wi-Fi quality and distance; the stream is ~48 kbps over a persistent socket.
-- Watch buffer depth: `journalctl ... | grep queued_chunks`. Repeated near-zero values mean starvation.
-- Check CPU: `pw-top`, `top -p $(pidof deckd)`.
-- If the phone was backgrounded without the foreground service, audio is muted by the OS.
-
-### Loud noise burst on the desktop
-
-This was a bug where an undecodable Opus frame was replayed as PCM. It is fixed: the daemon now logs
-`Dropping undecodable Opus frame; inserting concealment silence` and pushes silence. If you still hear a burst, capture
-the journal around the event and report it.
-
-### Mic isn't in the application's input list
-
-- `pactl list short sources` must contain `desx_mic`.
-- Restart the app/daemon after toggling; some apps cache device lists.
-- Confirm the remap source was created (`journalctl | grep desx_mic`).
-
----
-
-## Recording
-
-### No recording card during a call
-
-Discord must have an active `recStream` source output:
-
-```bash
-pactl list source-outputs | grep -A4 -i discord
-```
-
-A corked stream or a renamed media stream means detection fails.
-
-### Recording is silent
-
-- Is the default sink muted? `pactl get-sink-mute @DEFAULT_SINK@`.
-- Check the journal for the ffmpeg command: it should reference `@DEFAULT_SINK@.monitor` and conditionally `desx_mic`.
-- If the phone mic is off, only desktop audio is captured; that is expected.
-
-### File missing on the phone
-
-- logcat `OggOpusStitcher` for the stitch error.
-- Confirm the chunks arrived: logcat `Saved recording chunk`.
-- Check free space and MediaStore access: `adb shell ls -l /sdcard/Recordings/desx/`.
-- Segments left on the desktop: `ls /tmp/desx_recordings`.
-
-### Recording keeps running after leaving the VC
-
-Expected behaviour is automatic stop after 10 seconds. If it persists, check the daemon version and the journal for the
-reconciliation warning. Stop manually with the card or `discord_record_stop`.
+1. Verify `dms qr` is available in your shell:
+   ```bash
+   dms qr --help
+   ```
+2. Test generating a QR manually:
+   ```bash
+   dms qr "test" /tmp/test_qr.png && file /tmp/test_qr.png
+   ```
 
 ---
 
-## OBS
+## 3. Virtual Camera (`/dev/video10`)
 
-| Symptom | Fix |
-|---|---|
-| Card absent | Start OBS; `pgrep -x obs` |
-| No scenes | Enable OBS → Tools → WebSocket Server Settings (port 4455) |
-| Identify rejected | OBS has a password; the client does not support auth — disable it |
-| Focus button no-op | The feature is Niri-only |
-| Telemetry stutter | The daemon reconnects to OBS every 3 s; expected cost |
+### Linux daemon logs `/dev/video10 not found`
 
----
+1. Check if the `v4l2loopback` kernel module is loaded:
+   ```bash
+   lsmod | grep v4l2loopback
+   ```
+2. Load the module with correct parameters:
+   ```bash
+   sudo modprobe v4l2loopback video_nr=10 card_label="MConnect Virtual Camera" exclusive_caps=1
+   ```
+3. Verify video device creation:
+   ```bash
+   v4l2-ctl --list-devices
+   ```
 
-## Process manager
+### Applications (OBS, Discord, Zoom) show a black screen
 
-- `Refusing to terminate critical system component`: the process is in the protected list.
-- `kill failed`: the process may have exited, or it belongs to another user. Try `force` only if necessary.
-- Empty list: no process exceeds the 20 MB reporting threshold.
-
----
-
-## Audio routing
-
-- Card shows "Connected" but output stays on speakers: `pactl get-default-sink` and journal `Failed to auto-route`.
-- Headphones not detected: the card must expose a headphone port with `available` in `pactl list sinks`.
-- Auto-routing overrides a manual choice every 5 seconds by design; toggle it off.
-
----
-
-## Service, tray, and ports
-
-```bash
-systemctl --user status deckd
-journalctl --user -u deckd -n 100 --no-pager
-ss -lntp | grep 8765
-```
-
-- `Address already in use`: another process holds 8765; change the port or stop it.
-- Tray missing: no graphical session, or no StatusNotifierItem host.
-- After `deckd devices --revoke`, restart the daemon for the change to take effect.
+1. Ensure the camera stream is actively toggled on in the Android app's `CameraControlCard`.
+2. Inspect daemon video socket logs:
+   ```bash
+   journalctl --user -u deckd | grep -i camera
+   ```
+3. Test reading the raw device with `ffplay`:
+   ```bash
+   ffplay -f v4l2 -input_format mjpeg -video_size 1920x1080 -i /dev/video10
+   ```
 
 ---
 
-## Related
+## 4. Clipboard Synchronization
 
-- [`operations.md`](./operations.md)
-- [`audio.md`](./audio.md)
-- [`connectivity.md`](./connectivity.md)
-- [`features/discord-recording.md`](./features/discord-recording.md)
+### Text copied on desktop is not received by phone
+
+1. Verify `wl-paste` is installed:
+   ```bash
+   which wl-paste wl-copy
+   ```
+2. Verify clipboard supervisor socket is active:
+   ```bash
+   ls -la /run/user/$(id -u)/deckd-clipboard.sock
+   ```
+3. Ensure Android app is running with `DeckService` ongoing foreground notification visible. Android 10+ restricts background apps from reading the clipboard unless focused or granted foreground service privileges.
+
+### Clipboard infinite loop
+
+If text keeps echoing back and forth between devices:
+1. Verify echo suppression SHA-256 hash caching in `linux/deckd/src/actions/clipboard.rs`.
+2. Restart the daemon to clear the session hash cache:
+   ```bash
+   systemctl --user restart deckd.service
+   ```
+
+---
+
+## 5. Phone Microphone & PipeWire Ingest
+
+### Microphone cuts out when the phone screen turns off
+
+1. Verify `DeckService` is running with `foregroundServiceType="connectedDevice|microphone"`:
+   ```bash
+   adb shell dumpsys activity services dev.desx.service.DeckService | grep -E "isForeground|foregroundServiceType"
+   ```
+2. Disable aggressive battery optimization for MConnect in Android App Info → Battery → **Unrestricted**.
+
+### Crackling, distorted audio, or buffer under-runs
+
+1. Verify PipeWire latency and sample rate with `pw-top`:
+   ```bash
+   pw-top
+   ```
+2. The jitter buffer dynamically bounds latency between 20ms and 150ms. If packet loss occurs, switch phone to 5GHz Wi-Fi.
+
+---
+
+## 6. Process Manager & Macro Deck
+
+### Process kill command rejected
+
+- `Refusing to terminate critical system component`: The target process is protected by safety guards in `actions/processes.rs` (e.g., `systemd`, `pipewire`, `wireplumber`, desktop compositors).
+- If a regular termination fails, use force termination (sends `SIGKILL`).
+
+---
+
+## 7. Related Documentation
+
+- [`operations.md`](./operations.md) — Standard operational workflows
+- [`daemon.md`](./daemon.md) — Rust daemon internals and logging
+- [`android-app.md`](./android-app.md) — Mobile client lifecycle and permissions
+- [`dux-plugin.md`](./dux-plugin.md) — Dux Modular Shell plugin troubleshooting

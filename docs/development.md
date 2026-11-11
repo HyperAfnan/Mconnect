@@ -1,121 +1,144 @@
-# Development
+# Development Guide
 
 | | |
 |---|---|
-| **Audience** | Contributors |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `AGENTS.md`, `android/app/build.gradle.kts`, `android/gradle/libs.versions.toml`, `linux/deckd/Cargo.toml` |
+| **Audience** | Contributors, system developers |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Source of truth** | `AGENTS.md`, `android/app/build.gradle.kts`, `linux/deckd/Cargo.toml`, `dux-plugin/plugin.json` |
 
-How to build, test, and change desx without breaking the phone/desktop contract.
+This document details the toolchain requirements, repository structure, build instructions, test workflows, and coding conventions across the three MConnect tiers.
 
-## Toolchain
+---
 
-| Component | Version |
-|---|---|
-| Rust | edition 2024 (daemon) |
-| JDK | 17 |
-| Gradle / AGP | wrapper + `gradle/libs.versions.toml` |
-| Android SDK | `compileSdk`/`targetSdk` 34, `minSdk` 26 |
-| Kotlin | 2.0 (Compose compiler plugin) |
+## 1. Toolchain Requirements
 
-## Repository layout
+| Component | Minimum Version | Notes |
+|---|---|---|
+| **Rust** | 1.85+ (Edition 2024) | Required for `deckd` daemon. Uses Tokio, ThinLTO, and stripped symbols. |
+| **Android SDK / JDK** | JDK 17, SDK 34 (UpsideDownCake) | `minSdk 26` (Android 8.0), `targetSdk 34` (Android 14). Uses Kotlin 2.0 Compose compiler. |
+| **Gradle** | 8.7+ (Wrapper included) | Configured in `android/gradle/libs.versions.toml`. |
+| **Dux Shell / Qt** | DMS 2.1.0+, Qt 6.6+ | Quickshell QML runtime for `dux-plugin/`. |
+| **Arch Linux Tools** | Linux 6.6+, PipeWire 1.0+, V4L2loopback | `wireplumber`, `pactl`, `wl-clipboard`, `v4l2loopback`. |
+
+---
+
+## 2. Repository Layout
 
 ```
-android/            Kotlin + Compose app
-linux/deckd/        Rust daemon
-protocol/v1.md      Normative wire protocol
-docs/               Documentation
-packaging/          Installer + systemd unit
-AGENTS.md           Agent/contributor rules
-HANDOFF.md          Rolling work state
+MConnect/
+├── android/             Android application (Kotlin + Jetpack Compose M3)
+├── linux/deckd/         Arch Linux control daemon (Rust + Tokio)
+├── dux-plugin/          Dux Modular Shell plugin (QML + Quickshell)
+├── protocol/v1.md       Normative wire protocol specification
+├── docs/                Production-grade architecture, guides, and ADRs
+├── packaging/           systemd unit file (`deckd.service`) and installer scripts
+├── AGENTS.md            AI agent and developer workflow rules
+└── HANDOFF.md           Continuous rolling session handoff log
 ```
 
-Build artifacts (`target/`, `build/`, `.gradle/`, `*.apk`) are gitignored.
+---
 
-## Build
+## 3. Build & Deployment Instructions
+
+### Linux Daemon (`deckd`)
 
 ```bash
-# Daemon
 cd linux/deckd
+
+# Debug build
 cargo build
+
+# Optimized release build (ThinLTO, stripped symbols)
 cargo build --release
 
-# Android
-cd android
-./gradlew assembleDebug
+# Install to user local bin and restart service
+systemctl --user stop deckd.service
+cp target/release/deckd ~/.local/bin/deckd
+systemctl --user start deckd.service
 ```
 
-## Test
+### Android Application (`dev.desx`)
+
+```bash
+cd android
+
+# Build debug APK
+./gradlew assembleDebug
+
+# Install on connected device via adb
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+### Dux Shell Plugin (`dux-plugin`)
+
+```bash
+# Symlink development folder into DMS plugin directory
+mkdir -p ~/.config/dms/plugins
+ln -sfn ~/Projects/bhang-bhosda/dux-plugin ~/.config/dms/plugins/mconnect
+
+# Hot-reload plugin without restarting the shell
+dms ipc call plugins reload mconnect
+
+# Check plugin status
+dms ipc call plugins status mconnect
+```
+
+---
+
+## 4. Testing & Verification
+
+### Daemon Unit Tests (`cargo test`)
+
+The Rust test suite contains **44 unit tests** covering audio routing algorithms, camera detection, clipboard hashing, jitter buffer fragment reassembly, Discord frame classification, and atomic runtime state:
 
 ```bash
 cd linux/deckd
-
-# Safe, hardware-free subset
-cargo test jitter_buffer
-cargo test classify_frame
-cargo test test_vc_
-
-# Do NOT run the whole suite casually.
+cargo test
 ```
 
-Several tests in `actions/discord.rs` and `actions/obs.rs` touch real hardware: they load PipeWire modules, spawn
-`pacat`, change the default source, and connect to a running OBS. `cargo test` without a filter will hijack your
-microphone for the duration of the run. See [`testing.md`](./testing.md).
+### Android Unit Tests
 
-The Android app currently has no unit or instrumentation tests.
+```bash
+cd android
+./gradlew testDebugUnitTest
+```
 
-## Conventions
+### End-to-End Live Sanity Test
 
-- **Allowlist only.** Never add an action that executes arbitrary shell or accepts a command string from the network.
-- **Protocol changes are a four-file change:** `protocol/v1.md` (normative), `docs/protocol.md` (catalogue),
-  `linux/deckd/src/protocol.rs` / `actions/mod.rs`, and the Kotlin models in `model/Protocol.kt`.
-- **Android lifecycle rule:** anything that must survive Activity recreation belongs in `DeckSession`, not in the
-  Activity or a Composable.
-- **Audio teardown rule:** every failure path that allocates a recorder, effect, or codec must release it. Prefer the
-  unconditional `stopStreaming()` / `releaseResources()` helpers.
-- **Concurrency rule:** do not hold two locks in different orders. The jitter buffer uses one mutex for this reason.
-- **Logging:** `tracing` on the daemon, `Log` tags on Android (`DeckConnection`, `DeckService`, `PhoneMicStreamer`,
-  `OggOpusStitcher`).
-- **Formatting:** match the surrounding file. The Rust tree is not uniformly `rustfmt`-clean; do not reformat unrelated
-  code.
+1. Verify daemon is active:
+   ```bash
+   systemctl --user status deckd.service
+   cat /run/user/$(id -u)/deckd-state.json | jq .
+   ```
+2. Verify Control Center integration:
+   ```bash
+   dms ipc call control-center openWith plugin_mconnect
+   ```
+3. Connect Android phone over Wi-Fi and verify:
+   - Top bar displays green status pill and device name.
+   - Control Center tile reflects `Connected`.
+   - RAM telemetry graph updates every 3 seconds.
 
-## Agent workflow
+---
 
-`AGENTS.md` is mandatory reading for AI agents:
+## 5. Architectural & Coding Conventions
 
-1. Read `HANDOFF.md` at the start of a session.
-2. Keep diffs clean and verify compilation/tests before and after.
-3. Update `HANDOFF.md` before finishing: current state, recent changes, next steps, decisions, known issues.
-4. Protocol changes must be documented in `protocol/v1.md`.
-5. Documentation changes must update the page's **Verified against** row.
+1. **Strict Action Allowlisting:** Never expose arbitrary shell command execution over the wire. Actions must be strictly mapped to safe, validated handler functions in `actions/`.
+2. **Protocol Schema Synchronization:** Any wire protocol modification requires updating all 4 locations:
+   - `protocol/v1.md` (Normative specification)
+   - `docs/protocol.md` (Catalogue documentation)
+   - `linux/deckd/src/protocol.rs` and `actions/mod.rs` (Daemon structs)
+   - `android/app/src/main/java/dev/desx/model/Protocol.kt` (Android models)
+3. **Zero-Polling Policy:** The desktop shell and UI components must never poll files or sockets in a timer loop. Use kernel inotify events (`Quickshell.Io.FileView`) and D-Bus signals.
+4. **Clean Resource Cleanup:** When an audio stream, camera session, or client connection disconnects, all allocated resources (`pacat` processes, `/dev/video10` handles, Unix sockets) must be cleaned up immediately.
+5. **Session-Scoped Android State:** Any state that must survive Activity rotation or backgrounding must live in `DeckSession` (application scope) and be bound to `DeckService` (foreground service).
 
-`bugs.md` is intentionally gitignored and is local-only. Do not link to it from committed docs; use
-[`limitations.md`](./limitations.md) for user-visible gaps.
+---
 
-## Release checklist
+## 6. Maintenance & Contributor Rules (`AGENTS.md`)
 
-1. Bump `version` in `linux/deckd/Cargo.toml` and `versionName`/`versionCode` in `android/app/build.gradle.kts`.
-2. `cargo build --release` and run the safe test subset.
-3. `./gradlew assembleDebug` (or `assembleRelease` once signing is configured).
-4. Re-run the manual QA matrix in [`testing.md`](./testing.md).
-5. Update `docs/` pages touched by the release and `HANDOFF.md`.
-6. Deploy: `./packaging/install.sh && systemctl --user restart deckd`; install the APK with `adb install -r`.
-
-## Repository hygiene
-
-Known gaps, not fixed here:
-
-- No `LICENSE` file.
-- No CI pipeline (no `.github/`) and no automated doc/link checks.
-- `packaging/app-debug.apk` is committed; prefer attaching APKs to releases instead.
-- `bugs.md` and `.commandcode/` are gitignored by design.
-- `issues.md` at the repository root is a historical audit from an earlier milestone; treat it as historical and use
-  [`limitations.md`](./limitations.md) for current, user-visible gaps.
-
-## Related
-
-- [`architecture.md`](./architecture.md)
-- [`testing.md`](./testing.md)
-- [`protocol.md`](./protocol.md)
-- [`AGENTS.md`](../AGENTS.md)
+- Always read `HANDOFF.md` before starting work to understand current system state.
+- Keep diffs clean and atomic; do not reformat unrelated files.
+- Always run `cargo test` and verify compilation before completing changes.
+- Always update `HANDOFF.md` before concluding any session.

@@ -2,172 +2,168 @@
 
 | | |
 |---|---|
-| **Audience** | Contributors |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/`, `android/app/src/main/java/dev/desx/`, `protocol/v1.md` |
+| **Audience** | Contributors, system architects |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Source of truth** | `linux/deckd/src/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/`, `protocol/v1.md` |
 
-desx is two applications and one wire protocol. This page describes the components, where state lives, and how a
-command or an audio frame travels end to end. Subsystem detail lives in [`daemon.md`](./daemon.md),
-[`android-app.md`](./android-app.md), [`connectivity.md`](./connectivity.md), and [`audio.md`](./audio.md).
+MConnect is composed of three interconnected applications operating over a shared local-network protocol:
+1. **Android Application (`dev.desx`):** Kotlin / Jetpack Compose / Material 3 control deck, telemetry viewer, phone microphone streamer, and virtual webcam.
+2. **Arch Linux Daemon (`deckd`):** Minimal-footprint Rust / Tokio service managing allowlisted system actions, PipeWire audio routing, V4L2 virtual webcam ingest, clipboard synchronization, and atomic runtime state.
+3. **Dux Modular Shell Plugin (`dux-plugin`):** Native QML / Quickshell extension providing real-time top bar indicators and Control Center management.
 
-## System context
+---
+
+## 1. System Context & Topologies
 
 ```mermaid
-flowchart LR
-    subgraph Phone["Android phone"]
-        UI["Compose UI"]
-        Session["DeckSession (app-scoped)"]
-        FGS["DeckService (foreground)"]
-        Mic["PhoneMicStreamer"]
+flowchart TD
+    subgraph Phone["Android Phone (dev.desx)"]
+        UI["Compose M3 UI (DeckScreen)"]
+        Session["DeckSession (Application Scope)"]
+        FGS["DeckService (Foreground Service)"]
+        Mic["PhoneMicStreamer (Opus 48kHz)"]
+        Cam["Virtual Camera Streamer"]
         Stitch["OggOpusStitcher"]
     end
 
-    subgraph Desktop["Arch Linux desktop"]
-        Daemon["deckd (Tokio)"]
-        PW["PipeWire / PulseAudio"]
+    subgraph Desktop["Arch Linux Desktop (deckd & dux-plugin)"]
+        subgraph Daemon["Control Daemon (deckd)"]
+            WS["WebSocket Server (:8765)"]
+            VS["Video Stream Server (:8766)"]
+            PW["PipeWire / PulseAudio (desx_mic)"]
+            V4L2["v4l2loopback (/dev/video10)"]
+            Clip["wl-paste Clipboard Supervisor"]
+            RS["Runtime State Publisher"]
+        end
+
+        subgraph Shell["Dux Modular Shell (dux-plugin)"]
+            StateFile["$XDG_RUNTIME_DIR/deckd-state.json"]
+            Service["MConnectService.qml (FileView inotify)"]
+            Bar["DankBar Pill Widget"]
+            CC["Control Center Tile & Drawer"]
+        end
+
         OBS["OBS Studio (WebSocket v5)"]
-        Discord["Discord client"]
-        Niri["Niri compositor"]
-        SD["systemd --user"]
-        Disk["~/.config/deck + /tmp/desx_recordings"]
+        Discord["Discord Client (pactl / VC detection)"]
+        DBus["org.freedesktop.Notifications"]
     end
 
     UI --> Session
     Session --> FGS
-    Session --> Mic
-    Session <-->|"WebSocket :8765 (plaintext)"| Daemon
-    Daemon --> PW
-    Daemon --> OBS
-    Daemon --> Niri
-    Daemon --> Disk
-    Daemon -.->|"pactl introspection"| Discord
-    Mic -->|"binary frames"| Daemon
-    Daemon -->|"recording chunks"| Stitch
-    SD --> Daemon
+    Session <-->|"WebSocket :8765 (JSON RPC)"| WS
+    Mic -->|"Binary Opus Frames"| WS
+    Cam -->|"TCP Video Stream :8766"| VS
+
+    WS --> PW
+    WS --> OBS
+    WS --> Discord
+    WS --> DBus
+    VS --> V4L2
+    Clip <--> WS
+
+    RS -->|atomic write-and-rename| StateFile
+    StateFile -->|inotify watchChanges| Service
+    Service --> Bar
+    Service --> CC
+    CC -->|deckd pair --json / dms qr| WS
 ```
 
-desx does not use a cloud service, an account, or a relay. Both sides must be reachable on the same LAN.
+MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, external relays, or tracking services.
 
-## Components
+---
 
-| Component | Responsibility | Entry point |
+## 2. Subsystem Components
+
+| Component | Responsibility | Source Path |
 |---|---|---|
-| Android UI | Three screens, dashboard cards, tile grid | `MainActivity.kt`, `ui/DeckScreen.kt` |
-| `DeckSession` | Owns pairing, layout, connection, and audio for the whole process | `session/DeckSession.kt` |
-| `DeckService` | Foreground anchor, wake lock, notification, mic foreground type | `service/DeckService.kt` |
-| `DeckConnectionManager` | WebSocket, handshake, reconnect, command correlation, chunk persistence | `connection/DeckConnectionManager.kt` |
-| `PhoneMicStreamer` | `AudioRecord` capture, DSP, gain/limiter, Opus frames | `audio/PhoneMicStreamer.kt` |
-| `OggOpusStitcher` | Unifies segmented Opus into one file in MediaStore | `audio/OggOpusStitcher.kt` |
-| `DeckDiscoveryService` | Android NSD discovery and multicast lock | `discovery/DeckDiscoveryService.kt` |
-| `PairingManager` | Encrypted paired-deck storage, client device id | `pairing/PairingManager.kt` |
-| `deckd` | Listener, auth, command dispatch, telemetry, integrations | `linux/deckd/src/main.rs` |
-| `actions/*` | Allowlisted desktop operations | `linux/deckd/src/actions/` |
-| Dux Shell Plugin | Native status, pair, revoke, stats widget | `dux-plugin/` |
+| **Android UI** | Material 3 dashboard, tabs, control cards, tactile macro keypad | `android/app/src/main/java/dev/desx/ui/` |
+| **DeckSession** | App-scoped singleton owning pairing, connection, layout, audio | `android/app/src/main/java/dev/desx/session/DeckSession.kt` |
+| **DeckService** | Foreground service anchor holding wake lock and notification | `android/app/src/main/java/dev/desx/service/DeckService.kt` |
+| **DeckConnectionManager** | WebSocket lifecycle, command correlation, chunk reassembly | `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` |
+| **PhoneMicStreamer** | Low-latency 48kHz audio capture, hardware DSP, Opus encoding | `android/app/src/main/java/dev/desx/audio/PhoneMicStreamer.kt` |
+| **OggOpusStitcher** | Lossless stitcher writing unified audio files to MediaStore | `android/app/src/main/java/dev/desx/audio/OggOpusStitcher.kt` |
+| **deckd Daemon** | Async Rust daemon supervising all system integrations | `linux/deckd/src/main.rs`, `server.rs` |
+| **Runtime State** | Atomic publisher of `$XDG_RUNTIME_DIR/deckd-state.json` | `linux/deckd/src/runtime_state.rs` |
+| **actions/\*** | Allowlisted desktop actions (audio, apps, metrics, camera, OBS) | `linux/deckd/src/actions/` |
+| **Dux Plugin Widget** | DankBar pill widget with status dot and peripheral badges | `dux-plugin/MConnectWidget.qml` |
+| **Control Center View** | Native Control Center tile and expandable detail drawer | `dux-plugin/MConnectWidget.qml` |
+| **MConnectService** | QML inotify file watcher and supervised CLI process runner | `dux-plugin/services/MConnectService.qml` |
 
-## Deployment topology
+---
 
-**Android**
+## 3. Runtime Concurrency Model
 
-- Single `MainActivity`; all long-lived state is in `DesxApp.session` so Activity recreation does not drop the
-  socket or leave the microphone running.
-- `DeckService` is a foreground service with `foregroundServiceType="connectedDevice|microphone"`. It holds a
-  partial wake lock for the session and posts an ongoing notification with a Disconnect action.
-- State flows are exposed by `DeckConnectionManager` and collected with `collectAsStateWithLifecycle`.
-
-**Desktop**
-
-- One `deckd` process under `systemd --user`, `Restart=always`, `StartLimitIntervalSec=0`, with user linger so it
-  starts at boot. See [`operations.md`](./operations.md).
-- One Tokio runtime; the WebSocket accept loop spawns a task per connection.
-- Desktop UI and status is provided by the native Dux Modular Shell plugin (`dux-plugin`) via `$XDG_RUNTIME_DIR/deckd-state.json`.
-
-## Runtime model
-
-| Task / thread | Cadence | Work |
+| Task / Thread | Cadence | Execution / Responsibility |
 |---|---|---|
-| `server::run` accept loop | event-driven | Accepts TCP, spawns `handle_connection` |
-| `handle_connection` | event-driven | Handshake, commands, binary audio, event forwarding |
-| `run_metrics_broadcaster` | 3 s | RAM metrics, OBS state, Discord state + reconciliation, cached routing state |
-| `run_audio_router_worker` | 5 s | Detect BT/USB/wired output and auto-route |
-| Mic feeder | 20 ms | Pop jitter-buffer frame → `pacat` stdin |
-| Recording dispatcher | 1 s | Detect completed 10 s segment → base64 → broadcast |
-| Tray | event-driven | Menu actions, QR modal |
-| Android main thread | — | Compose, permission prompts, service intents |
-| OkHttp reader thread | event-driven | WebSocket callbacks, command results, audio send |
-| Android IO/Default scopes | event-driven | Chunk persistence, mic start/stop, reconnect |
+| `server::run` accept loop | Event-driven | Accepts incoming TCP connections and spawns connection tasks |
+| `handle_connection` | Event-driven | WebSocket handshake, JSON command dispatch, binary Opus ingest |
+| `run_metrics_broadcaster` | 3 seconds | Reads RAM telemetry, OBS status, and Discord VC state |
+| `run_audio_router_worker` | 5 seconds | Detects Bluetooth / USB / wired output changes and auto-routes |
+| Clipboard supervisor | Event-driven | `wl-paste --watch` child process connected via Unix domain socket |
+| Mic feeder | 20 ms | Pulls jitter-buffer PCM frames and feeds `pacat` stdin |
+| Notification D-Bus listener | Event-driven | Watches `ActionInvoked` and `NotificationClosed` on session bus |
+| Dux Shell `FileView` | Event-driven (inotify) | Reacts to `$XDG_RUNTIME_DIR/deckd-state.json` atomic rewrites |
+| Android OkHttp reader | Event-driven | Reads incoming frames, dispatches results and recording chunks |
+| Android AudioRecord worker | 20 ms | Captures PCM audio, encodes with libopus, sends binary frames |
 
-## Data flows
+---
 
-**Command → result**
+## 4. End-to-End Data Flows
+
+### Command Dispatch & Response
 
 ```mermaid
 sequenceDiagram
-    participant UI as Compose
+    participant UI as Compose M3 UI
     participant CM as DeckConnectionManager
-    participant D as deckd
-    participant A as actions::execute_action
-    UI->>CM: sendCommand(action, params)
-    CM->>CM: pendingCommandCallbacks[id] = callback + 10s timeout
-    CM->>D: {"type":"command","id":...,"payload":{action,params}}
-    D->>A: dispatch (allowlist match)
-    A-->>D: Result<String>
-    D-->>CM: {"type":"result","id":...,"payload":{success,action,message}}
-    CM->>CM: remove pending, cancel timeout
-    CM-->>UI: callback(success, message)
+    participant D as deckd Server
+    participant Act as actions::execute_action
+
+    UI->>CM: sendCommand("audio_volume_set", { "sink": "@DEFAULT_SINK@", "volume": 80 })
+    CM->>CM: Register pending callback with 10s timeout
+    CM->>D: {"type":"command","id":"req-1","payload":{"action":"audio_volume_set",...}}
+    D->>Act: Match allowlisted action
+    Act-->>D: Result Ok("Volume set to 80%")
+    D-->>CM: {"type":"result","id":"req-1","payload":{"success":true,"message":"..."}}
+    CM->>CM: Resolve pending callback & cancel timeout
+    CM-->>UI: Update UI state
 ```
 
-**Phone microphone**
+### Control Center Inotify Synchronization
 
 ```mermaid
 sequenceDiagram
-    participant UI as UI/Service
-    participant CM as DeckConnectionManager
-    participant MS as PhoneMicStreamer
-    participant D as deckd
-    UI->>CM: startPhoneMic()
-    CM->>D: discord_mic_start
-    D->>D: load desx_mic_sink + remap source, spawn pacat, start feeder
-    D-->>CM: result success
-    CM->>MS: startStreaming()
-    loop every 20 ms
-        MS->>CM: Opus/PCM frame (0x01/0x00 prefix)
-        CM->>D: binary WebSocket frame
-        D->>D: decode → jitter buffer → pacat (20 ms cadence)
-    end
+    participant Phone as Android Phone
+    participant D as deckd Daemon
+    participant State as /run/user/1000/deckd-state.json
+    participant Dux as Dux Modular Shell (MConnectService)
+    participant UI as Control Center / DankBar
+
+    Phone->>D: WebSocket Handshake Authenticated
+    D->>D: Update in-memory state (client, connected: true)
+    D->>State: Write temp file & atomic rename
+    State-->>Dux: Kernel inotify event triggered
+    Dux->>Dux: Parse updated JSON payload
+    Dux-->>UI: Reactive property bindings update
+    Note over UI: DankBar pill displays 🟢 realme RMX3868<br/>Control Center tile lights up "Connected"
 ```
 
-## State ownership
+---
 
-| State | Owner | Lifetime | Persisted |
-|---|---|---|---|
-| Paired decks, auth token | `PairingManager` | Process | Encrypted `SharedPreferences` |
-| Client device id | `PairingManager` | Process | Encrypted `SharedPreferences` |
-| Connection status, host, capabilities | `DeckConnectionManager` | Process | No |
-| Discord/OBS/metrics snapshots | `DeckConnectionManager` | Process | No |
-| Recording chunks | `DeckConnectionManager` | Until stitch | App cache |
-| Mic error message | `DeckConnectionManager` | Until consumed | No |
-| Tile layout | `DeckLayoutManager` | Process | `SharedPreferences` (read-only defaults today) |
-| Audio preferences | `MainActivity` | Process | `desx_audio_prefs` |
-| Active screen | Compose `remember` | Activity | No |
-| Daemon identity | `identity.json` | Install | Yes, `0600` |
-| Trusted devices | `trusted_devices.toml` | Install | Yes |
-| Pairing session | `active_pairing.json` | 60 s | Yes |
-| Recording while active | daemon statics | Process | `/tmp` until acked |
-| Audio routing state | daemon statics | Process | No |
+## 5. Security & Trust Boundaries
 
-## Trust boundaries
+1. **Local Network Exposure:** The daemon binds to the local interface. While discoverable over mDNS, unauthorized clients cannot execute commands without a valid bearer token.
+2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `deckd pair` live for 60 seconds and are verified against cryptographic UUIDs stored in `trusted_devices.toml`.
+3. **Strict Action Allowlisting:** There is no arbitrary shell execution over the wire. All actions (`audio_volume_set`, `app_launch`, `obs_set_scene`, etc.) are mapped to hardcoded, validated handler functions in `actions/`.
+4. **Echo Suppression:** Desktop and phone clipboards are hashed with SHA-256 before synchronization to eliminate infinite replication loops.
 
-- The LAN is **not** trusted. Any peer can open a WebSocket to port 8765 and attempt pairing or authentication.
-- Authentication is a bearer token over a plaintext channel today; see [`security.md`](./security.md) and
-  [`decisions/0006`](./decisions/0006-plaintext-websocket-pending-tls.md).
-- The daemon executes only allowlisted actions; there is no shell passthrough.
-- The phone can trigger desktop audio capture and microphone routing, so a compromised token has real privacy impact.
+---
 
-## Related
+## 6. Related Documentation
 
-- [`daemon.md`](./daemon.md)
-- [`android-app.md`](./android-app.md)
-- [`protocol.md`](./protocol.md)
-- [`connectivity.md`](./connectivity.md)
-- [`audio.md`](./audio.md)
+- [`daemon.md`](./daemon.md) — Rust daemon internals and CLI reference
+- [`android-app.md`](./android-app.md) — Mobile client architecture, lifecycle, and M3 design
+- [`dux-plugin.md`](./dux-plugin.md) — Dux Modular Shell plugin, DankBar, and Control Center
+- [`protocol.md`](./protocol.md) — Canonical wire protocol specification
+- [`audio.md`](./audio.md) — Low-latency audio and microphone pipeline

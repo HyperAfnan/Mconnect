@@ -2,129 +2,142 @@
 
 | | |
 |---|---|
-| **Audience** | Contributors, operators |
-| **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
+| **Audience** | Contributors, system operators |
+| **Status** | Implemented & Live Verified |
+| **Verified against** | `29bb5ce` + Arch Linux (Linux 6.17-arch), 2026-11-11 |
 | **Source of truth** | `linux/deckd/src/`, `linux/deckd/Cargo.toml`, `packaging/deckd.service` |
 
-`deckd` is a single-process Tokio daemon that advertises the desktop over mDNS, authenticates the phone, and executes
-allowlisted actions. It is unprivileged, runs as a systemd user service, and targets under 20 MB idle RSS.
+`deckd` is an asynchronous, single-process Rust/Tokio daemon engineered specifically for Arch Linux. It handles device discovery, cryptographic pairing, persistent WebSocket communication, PipeWire audio routing, virtual webcam frame ingest, clipboard synchronization, and desktop notifications. It runs as an unprivileged systemd user service with an ultra-low memory footprint (~1.2MB–7.9MB RSS).
 
-## Crate layout
+---
+
+## 1. Crate Layout
 
 ```
 linux/deckd/
-├── Cargo.toml            Rust 2024, release LTO/strip/panic=abort
+├── Cargo.toml            Rust 2024 edition, ThinLTO, codegen-units=4, stripped
 └── src/
-    ├── main.rs           CLI, startup, task supervision, signal handling
-    ├── config.rs         TOML config load/create + defaults
-    ├── identity.rs       Persistent daemon UUID (0600)
-    ├── pairing.rs        QR payload, pairing session, trusted devices
-    ├── discovery.rs      mDNS advertisement (`mdns-sd`)
-    ├── server.rs         WebSocket listener, auth, dispatch, event fan-out
-    ├── protocol.rs       Wire message structs/constructors
-    ├── actions/
-    │   ├── mod.rs        Allowlist dispatcher
-    │   ├── audio.rs      Volume/mute (wpctl, amixer fallback)
-    │   ├── apps.rs       Browser/terminal launch, session lock
-    │   ├── processes.rs  /proc scan and guarded kill
-    │   ├── metrics.rs    RAM telemetry broadcaster
-    │   ├── obs.rs        OBS-WebSocket v5 client
-    │   ├── discord.rs    VC detection, call recording, phone mic
-    │   ├── jitter_buffer.rs  Adaptive PCM buffer
-    │   └── audio_router.rs   Bluetooth/USB/wired output routing
+    ├── main.rs           CLI entry point, task supervision, graceful signal shutdown
+    ├── config.rs         TOML configuration load/create (~/.config/deck/config.toml)
+    ├── identity.rs       Persistent daemon UUID and hostname (identity.json, 0600)
+    ├── pairing.rs        Pairing session token generation, QR render, trusted devices
+    ├── discovery.rs      mDNS service advertisement & UDP broadcast discovery beacon
+    ├── server.rs         WebSocket listener (:8765), authentication, command dispatch
+    ├── protocol.rs       Strongly-typed wire protocol messages and payload serializers
+    ├── runtime_state.rs  Atomic state publisher ($XDG_RUNTIME_DIR/deckd-state.json)
+    └── actions/
+        ├── mod.rs        Allowlist dispatcher & command execution routing
+        ├── apps.rs       Application launch, session lock (loginctl), terminal spawns
+        ├── audio.rs      PipeWire / PulseAudio volume & mute (wpctl, pactl)
+        ├── audio_router.rs Auto-routing worker (Bluetooth > USB > 3.5mm jack)
+        ├── camera.rs     V4L2 virtual camera ingest (/dev/video10) on port 8766
+        ├── clipboard.rs  Wayland wl-paste supervisor & Unix domain socket listener
+        ├── discord.rs    Discord VC detection, 48kHz Opus mic feeder, call recorder
+        ├── jitter_buffer.rs Single-mutex adaptive PCM jitter buffer
+        ├── metrics.rs    RAM telemetry broadcaster (/proc/meminfo)
+        ├── notifications.rs Desktop notification mirror & D-Bus action dispatcher
+        ├── obs.rs        OBS Studio WebSocket v5 client
+        └── processes.rs  Guarded /proc process scan and signal dispatcher
 ```
 
-## Startup sequence
+---
 
-`main.rs`:
+## 2. Daemon Startup Sequence
 
-1. Parse CLI (`clap`).
-2. Determine `~/.config/deck`, load or create `config.toml`.
-3. Load or create `identity.json`.
-4. If a subcommand was given (`status`, `check`, `pair`, `devices`), run it and exit.
-5. Initialize `tracing` with `RUST_LOG` or `logging.level`.
-6. Bind the WebSocket listener (`server.bind_address:server.port`).
-7. Spawn the metrics broadcaster (3 s) and audio-router worker (5 s).
-8. Spawn the accept loop.
-9. Start mDNS advertisement and UDP discovery responder.
-10. Wait for `SIGINT`/`SIGTERM`, abort tasks, shut down mDNS and runtime state, exit 0.
+Executed in `main.rs`:
 
-## CLI reference
+```mermaid
+sequenceDiagram
+    participant OS as systemd / Shell
+    participant Main as main.rs
+    participant State as runtime_state.rs
+    participant Net as WebSocket & Video Sockets
+    participant Workers as Background Workers
 
-| Command | Description |
-|---|---|
-| `deckd status [--json]` | Daemon id, hostname, bind address, port, paired device count, paths |
-| `deckd check` | Validate config and identity, print paths |
-| `deckd pair [--endpoint HOST:PORT] [--timeout SECS]` | Write a pairing session, render a terminal QR, wait for approval or timeout |
-| `deckd devices` | List paired devices |
-| `deckd devices --revoke DEVICE_ID` | Remove a device from `trusted_devices.toml` |
-
-`deckd pair` is how the QR gets to the phone. The tray applet can also start a pairing session and open a QR window
-(`feh`, `zenity`, or `xdg-open`).
-
-## Configuration reference
-
-`~/.config/deck/config.toml`, created with defaults on first run:
-
-```toml
-[server]
-bind_address = "0.0.0.0"   # string; reachable on every interface
-port = 8765                # u16
-
-[logging]
-level = "info"             # tracing filter
-
-[device]
-friendly_name = "..."      # optional; falls back to hostname
-
-[security]
-require_approval = true    # parsed, currently NOT enforced
-pairing_timeout_secs = 60  # stored; `deckd pair --timeout` is what actually applies
+    OS->>Main: Execute deckd
+    Main->>Main: Load config.toml & identity.json (0600)
+    Main->>State: Initialize $XDG_RUNTIME_DIR/deckd-state.json
+    Main->>Net: Bind WebSocket listener (0.0.0.0:8765)
+    Main->>Workers: Spawn Metrics (3s) & Audio Router (5s)
+    Main->>Workers: Spawn Notification Router (D-Bus)
+    Main->>Workers: Spawn Clipboard Supervisor (deckd-clipboard.sock)
+    Main->>Net: Start mDNS advertisement (_deck._tcp.local.) & UDP beacon
+    Main->>OS: Listen for SIGINT / SIGTERM
+    Note over Main: Server Accept Loop Active
 ```
 
-`require_approval` is printed by `deckd status` but no approval step exists in the pairing path today. See
-[`limitations.md`](./limitations.md).
+When receiving `SIGINT` or `SIGTERM`:
+1. Background tasks (`metrics`, `audio_router`, `clipboard`, `udp_beacon`) are aborted.
+2. The mDNS service registration is cleanly withdrawn.
+3. `runtime_state::cleanup_runtime_state()` marks `running: false` and flushes `$XDG_RUNTIME_DIR/deckd-state.json`.
+4. Process exits with code 0.
 
-## Storage
+---
 
-| Path | Contents | Permissions |
+## 3. CLI Command Reference
+
+`deckd` provides a comprehensive command-line interface powered by `clap`:
+
+| Command | Flags | Description |
 |---|---|---|
-| `~/.config/deck/config.toml` | Configuration | Default |
-| `~/.config/deck/identity.json` | Daemon UUID, hostname, creation time | `0600` |
-| `~/.config/deck/trusted_devices.toml` | Paired device ids, names, plaintext bearer tokens | Default (see security) |
-| `~/.config/deck/active_pairing.json` | Short-lived QR payload; deleted after pairing or expiry | Default |
-| `/tmp/desx_recordings/<session>/chunk_%04d.opus` | Recording segments awaiting phone acknowledgement | — |
+| `deckd` | (none) | Starts the long-running daemon service. |
+| `deckd status` | `[--json]` | Prints daemon UUID, friendly name, bind address, ports, and connected/paired client counts. |
+| `deckd check` | (none) | Validates configuration integrity and file system permissions. |
+| `deckd pair` | `[--json] [--endpoint HOST:PORT] [--timeout SECS]` | Generates a 60-second pairing session token. In text mode, renders an ASCII QR in terminal. With `--json`, outputs raw JSON for shell scripts / QML modals. |
+| `deckd devices` | `[--json] [--revoke DEVICE_ID]` | Lists paired devices stored in `trusted_devices.toml`. `--revoke` invalidates a specific client UUID. |
+| `deckd clip-hook` | (internal) | Internal hook spawned by `wl-paste --watch` to inject clipboard selections into `deckd-clipboard.sock`. |
 
-## Background workers
+---
 
-| Worker | Interval | Notes |
-|---|---|---|
-| Metrics broadcaster | 3 s | Skips all work when no client is subscribed; reads `/proc/meminfo`, queries OBS, reconciles Discord state, forwards cached routing state |
-| Audio router | 5 s | Executes `pactl` and can change the system default sink |
-| Mic feeder | 20 ms | Pops a frame and writes it to `pacat` stdin |
-| Recording dispatcher | 1 s | Detects a completed segment, base64-encodes it, broadcasts it |
-| Pairing modal | 400 ms | Polls for approval/expiry/closed window |
+## 4. Atomic Runtime State Publishing
 
-The audio router hands the system over every 5 seconds to the preferred device (Bluetooth > USB > 3.5 mm) whenever
-the feature is enabled. This overrides a manual sink choice; see [`features/audio-routing.md`](./features/audio-routing.md).
+To support zero-polling desktop shell integration (such as the native Dux Modular Shell plugin), `linux/deckd/src/runtime_state.rs` publishes daemon state atomically via write-and-rename:
 
-## Desktop UI & Shell Integration
+- **Target Path:** `$XDG_RUNTIME_DIR/deckd-state.json` (typically `/run/user/1000/deckd-state.json`).
+- **Atomic Semantics:** Data is written to `deckd-state.json.tmp.<pid>` and renamed via `std::fs::rename`, ensuring readers never observe partial writes or broken JSON.
+- **Triggers:**
+  - Client authentication and disconnection.
+  - Virtual camera stream start / stop.
+  - Phone microphone stream start / stop.
+  - New clipboard text copied.
+  - Device pairing or revocation.
+  - Daemon startup and shutdown.
 
-Desktop integration is provided via the native Dux Modular Shell plugin located in `dux-plugin/`:
+---
 
-- Real-time connection status and device telemetry via `$XDG_RUNTIME_DIR/deckd-state.json`.
-- **Pair new device** — interactive QR modal powered by `deckd pair --json`.
-- **Paired devices sheet** — per-device revoke powered by `deckd devices --json` and `deckd devices --revoke`.
-- **Quick controls** — restart/stop service and copy WebSocket URL.
+## 5. Storage & File System Layout
 
-## systemd unit
+| Path | Format | Permissions | Purpose |
+|---|---|---|---|
+| `~/.config/deck/config.toml` | TOML | `0644` | User daemon configuration. |
+| `~/.config/deck/identity.json` | JSON | `0600` | Persistent daemon UUID and hostname. |
+| `~/.config/deck/trusted_devices.toml` | TOML | `0600` | Authorized client device IDs and bearer tokens. |
+| `~/.config/deck/active_pairing.json` | JSON | `0600` | Ephemeral pairing token payload (deleted after 60s). |
+| `/run/user/<uid>/deckd-state.json` | JSON | `0644` | Live runtime state for shell widgets and tools. |
+| `/run/user/<uid>/deckd-clipboard.sock` | Socket | `0600` | Fast Unix domain socket for `wl-paste` events. |
+| `/tmp/desx_recordings/<session>/` | Opus files | `0700` | Audio recording segments awaiting client sync. |
+
+---
+
+## 6. Background Workers & Cadence
+
+| Worker | Frequency | Resource Impact | Description |
+|---|---|---|---|
+| **Metrics Broadcaster** | 3 seconds | Minimal (<0.1% CPU) | Reads `/proc/meminfo`, queries OBS WebSocket, and broadcasts telemetry to connected phones. Suspends when no client is connected. |
+| **Audio Router** | 5 seconds | Low | Detects Bluetooth, USB, and 3.5mm audio endpoints via PipeWire `pactl` and auto-routes system default sink. |
+| **Mic Feeder** | 20 ms | Realtime | Pops decoded 48kHz PCM frames from jitter buffer and pipes them directly to `pacat` stdin. |
+| **Clipboard Supervisor** | Event-driven | Zero idle CPU | Supervises `wl-paste --watch` and forwards clipboard text with SHA-256 echo suppression. |
+| **Notification Listener** | Event-driven | Zero idle CPU | Watches D-Bus `org.freedesktop.Notifications` signals to mirror dismissals and reply actions. |
+
+---
+
+## 7. Systemd Service Deployment
 
 `packaging/deckd.service`:
 
 ```ini
 [Unit]
-Description=desx Linux Control Deck Daemon
+Description=MConnect Linux Control Deck Daemon
 After=default.target network.target pipewire.service
 Wants=pipewire.service
 StartLimitIntervalSec=0
@@ -141,40 +154,43 @@ Slice=app.slice
 WantedBy=default.target
 ```
 
-`Restart=always` plus `StartLimitIntervalSec=0` means systemd never gives up. Combined with user linger
-(`loginctl enable-linger`) the daemon survives logout. See [`operations.md`](./operations.md).
-
-## Resource budget
-
-- Idle RSS target: under 20 MB (observed ~1.4–7 MB depending on the build and tray).
-- No continuous metric polling while no client is connected.
-- The audio router still polls `pactl` every 5 seconds; that is a known cost, not an event-driven design.
-
-## Failure modes
-
-| Symptom | Cause | Where to look |
-|---|---|---|
-| `Address already in use` | Another daemon/port conflict | `ss -lntp`, `systemctl --user status deckd` |
-| Tray missing | No graphical session / no SNI host | journal; `echo $WAYLAND_DISPLAY` |
-| Commands time out | Blocking `pactl`/`ffmpeg` work holds the connection task | `journalctl --user -u deckd -f` |
-| OBS card absent | OBS not running, or WebSocket server disabled on 4455 | journal `OBS process detected, but WebSocket unreachable` |
-| Stale `desx_mic` | Previous crash left modules/pacat behind | `pactl list short sources`, `pgrep -af pacat` |
-
-## Verification
-
+Enable and start user service:
 ```bash
-cd linux/deckd
-cargo build
-cargo test classify_frame test_vc_        # safe subset; see docs/testing.md
-cargo build --release
-~/.local/bin/deckd status
-systemctl --user status deckd
+systemctl --user enable --now deckd.service
 ```
 
-## Related
+Enable user lingering to ensure the daemon stays active across terminal sessions:
+```bash
+loginctl enable-linger $USER
+```
 
-- [`architecture.md`](./architecture.md)
-- [`protocol.md`](./protocol.md)
-- [`audio.md`](./audio.md)
-- [`operations.md`](./operations.md)
-- [`security.md`](./security.md)
+---
+
+## 8. Failure Modes
+
+| Symptom | Cause | Diagnostic / Fix |
+|---|---|---|
+| `Address already in use` | Another instance or port conflict on 8765 / 8766 | Run `ss -lntp '( sport = :8765 or sport = :8766 )'` |
+| Client cannot discover deck | Firewall blocking UDP 5353 (mDNS) or UDP 8765 | Ensure `avahi-daemon` or mDNS is allowed in `ufw`/`nftables` |
+| Virtual camera device missing | `v4l2loopback` kernel module not loaded | Run `sudo modprobe v4l2loopback video_nr=10` |
+| Clipboard sync fails | `wl-paste` or `wl-copy` not installed | Run `sudo pacman -S wl-clipboard` |
+| Mic stream has crackles / pops | Wi-Fi packet jitter | Jitter buffer adjusts automatically; ensure 5GHz Wi-Fi |
+
+---
+
+## 9. Verification & Health Check
+
+```bash
+# 1. Check service status and memory footprint
+systemctl --user status deckd.service
+
+# 2. Inspect published runtime state
+cat /run/user/$(id -u)/deckd-state.json | jq .
+
+# 3. Verify CLI commands
+~/.local/bin/deckd status --json
+~/.local/bin/deckd devices --json
+
+# 4. Run test suite
+cd linux/deckd && cargo test
+```

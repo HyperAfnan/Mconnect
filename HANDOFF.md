@@ -1,11 +1,63 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 10:15:00 IST (Control Center Integration Added & Verified Live ✅)
+2026-11-11 10:25:00 IST (Production-Grade Documentation Overhaul Complete ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 📚 Session 2026-11-11 (19) [10:25 IST] — Production-Grade Documentation Overhaul Complete ✅
+
+**Objective:**
+Author comprehensive, production-grade documentation across `docs/` detailing all three architectural tiers of MConnect: the Arch Linux daemon (`deckd`), the Android mobile app (`dev.desx`), and the native Dux Modular Shell plugin (`dux-plugin`).
+
+**Current State & Documentation Upgrades:**
+- **Dux Shell Plugin Documentation ([`docs/dux-plugin.md`](docs/dux-plugin.md)):**
+  - Authored a dedicated, comprehensive documentation page for `dux-plugin/`.
+  - Documented dual topology: DankBar widget pills (horizontal & vertical) and Control Center quick-settings tile + expandable detail drawer (`ccWidget*` & `ccDetailContent`).
+  - Documented zero-polling inotify integration via `Quickshell.Io.FileView` on `$XDG_RUNTIME_DIR/deckd-state.json`.
+  - Documented supervised subprocess integration for `deckd pair --json`, `deckd devices --json`, `deckd devices --revoke`, and `dms qr`.
+  - Documented installation, configuration in `settings.json`, and live hot-reloading with `dms ipc call plugins reload mconnect`.
+- **Three-Tier Architecture ([`docs/architecture.md`](docs/architecture.md)):**
+  - Updated system context diagrams and component maps to formally document the tri-partite architecture (Android + Linux Daemon + Dux Shell Plugin).
+  - Added Mermaid sequence diagrams for JSON RPC command dispatch and Control Center inotify updates.
+  - Removed all obsolete references to the legacy `ksni` system tray.
+- **Linux Control Daemon ([`docs/daemon.md`](docs/daemon.md)):**
+  - Documented crate layout with `runtime_state.rs` atomic state publisher.
+  - Documented `--json` CLI subcommands for programmatic integration.
+  - Updated background workers table (removed legacy tray modal; added clipboard supervisor and D-Bus notification router).
+- **Android Mobile Client ([`docs/android-app.md`](docs/android-app.md)):**
+  - Documented the full Material 3 (M3) design system migration: `dynamicDarkColorScheme`, `ExtendedColorScheme` semantic tokens, tactile keycaps, and canonical M3 surfaces.
+  - Added module map detailing `CameraControlCard`, `ClipboardControlCard`, `DiscordVcCard`, `NotificationSyncCard`, `ObsStudioCard`, `BluetoothAudioCard`, `SystemMetricsSheet`, and `NotificationFilterSheet`.
+  - Documented audio pipeline with libopus, jitter buffer, and `OggOpusStitcher`.
+- **Feature Guides ([`docs/features/`](docs/features/README.md)):**
+  - Created [`docs/features/camera.md`](docs/features/camera.md): Virtual Camera streaming to `v4l2loopback` (`/dev/video10`), dedicated TCP port 8766, and Android `CameraControlCard`.
+  - Created [`docs/features/clipboard.md`](docs/features/clipboard.md): Wayland `wl-paste` supervisor, Unix domain socket listener, SHA-256 echo suppression, and Android `ClipboardControlCard`.
+  - Updated feature matrix linking all desktop, mobile, and shell plugin subsystems.
+- **Operations, Testing, and Troubleshooting:**
+  - Updated [`docs/operations.md`](docs/operations.md), [`docs/troubleshooting.md`](docs/troubleshooting.md), [`docs/testing.md`](docs/testing.md), [`docs/development.md`](docs/development.md), and [`docs/security.md`](docs/security.md) with Dux plugin instructions, 44 unit tests, and live hardware verification procedures.
+  - Updated master index [`docs/README.md`](docs/README.md).
+
+**Recent Changes:**
+- `docs/dux-plugin.md`: Created new document.
+- `docs/features/camera.md`: Created new document.
+- `docs/features/clipboard.md`: Created new document.
+- `docs/features/README.md`: Updated feature matrix and subsystem mapping.
+- `docs/architecture.md`: Overhauled architecture documentation.
+- `docs/daemon.md`: Overhauled daemon internals documentation.
+- `docs/android-app.md`: Overhauled Android app documentation.
+- `docs/README.md`: Updated documentation master map and reading paths.
+- `docs/development.md`: Updated toolchains and build steps.
+- `docs/operations.md`: Updated deployment and pairing workflows.
+- `docs/troubleshooting.md`: Added Dux plugin, camera, and clipboard playbooks.
+- `docs/testing.md`: Documented 44 Rust unit tests and QA matrix.
+- `docs/security.md`: Updated threat model and controls.
+
+**Next Steps:**
+- Submit `dux-plugin/afnan-mconnect.json` to the upstream [`duxlabs-dev/dux-plugin-registry`](https://github.com/duxlabs-dev/dux-plugin-registry) repository.
+
+---
 
 ## 🎛️ Session 2026-11-11 (18) [10:15 IST] — Control Center Integration Added & Verified Live ✅
 

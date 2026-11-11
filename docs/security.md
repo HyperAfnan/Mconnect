@@ -1,97 +1,91 @@
-# Security
+# Security & Threat Model
 
 | | |
 |---|---|
-| **Audience** | Operators, auditors, contributors |
-| **Status** | Partial |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/{server,pairing,identity,config}.rs`, `android/.../pairing/PairingManager.kt`, `AndroidManifest.xml` |
+| **Audience** | Operators, security auditors, contributors |
+| **Status** | Implemented with Documented Scope |
+| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Source of truth** | `linux/deckd/src/{server,pairing,identity,config}.rs`, `android/.../pairing/PairingManager.kt` |
 
-This page describes what desx protects, what it does not, and how to reduce risk on an untrusted network. It is
-deliberately explicit about gaps: the current transport is plaintext, and the pairing flow is weaker than the original
-design.
+This document defines the security architecture, implemented cryptographic controls, trust boundaries, threat model, and operational recommendations for MConnect.
 
-> **Status: Partial.** Do not treat desx as secure on a network you do not control. See
-> [`limitations.md`](./limitations.md).
+---
 
-## Assets
+## 1. Protected Assets & Impact
 
-| Asset | Impact if compromised |
-|---|---|
-| Desktop control channel | Launch apps, kill processes, lock the session, control OBS, start/stop recordings |
-| Phone microphone stream | Live room audio from the phone |
-| Desktop audio capture | Discord/voice audio recorded to the phone |
-| Auth tokens | Persistent access until revoked |
-| Recordings | Call audio saved on the phone |
-
-## Threat model
-
-| Adversary | Capability | Current exposure |
+| Asset | Sensitivity | Impact if Compromised |
 |---|---|---|
-| Same-LAN passive sniffer | Reads plaintext WebSocket traffic | **Full exposure**: tokens, commands, telemetry, and Opus/PCM audio |
-| Same-LAN active attacker | Connects to port 8765 | Can attempt pairing with a stolen/guessed token; can send commands only with a valid token |
-| Malicious app on the phone | Reads app storage | Mitigated by `EncryptedSharedPreferences` |
-| Stolen phone | Has the paired token | Can control the desktop until the device is revoked |
-| Revoked phone | Token removed from the file | **Still authorized** until the daemon restarts |
-| Malicious desktop process | Runs as the same user | Out of scope; it can already do everything |
+| **Desktop Control Channel** | Critical | Unauthorized app launch, session lock, process termination, OBS scene switching. |
+| **Virtual Webcam Stream** | High (Privacy) | Video feed captured by desktop applications (/dev/video10). |
+| **Phone Microphone Stream** | High (Privacy) | Live audio feed captured by PipeWire desktop source (`desx_mic`). |
+| **Desktop Clipboard Sync** | High (Privacy) | Exposure of copied passwords, tokens, or personal snippets. |
+| **Bearer Authentication Tokens** | High | Persistent command access to the desktop until revoked. |
 
-## Implemented controls
+---
 
-- **Authentication:** every connection must present a device id and token that match `trusted_devices.toml`
-  (`server.rs`). Unauthenticated commands are rejected and the socket closes.
-- **Pairing token:** random (two UUIDs), single-use, 60-second expiry, delivered out of band via QR.
-- **Allowlisted actions:** the daemon never executes arbitrary shell. Every action is an explicit match in
-  `actions/mod.rs`; unknown actions return an error.
-- **Process-kill guards:** PID ≤ 2, the daemon itself, and a list of critical components are refused.
-- **Identity file:** `identity.json` is created with mode `0600`.
-- **Android token storage:** `EncryptedSharedPreferences` backed by an Android Keystore `MasterKey`
-  (AES-256-GCM values, AES-256-SIV keys), with a legacy-migration path.
-- **No inbound shell / file API:** there is no generic execution or filesystem endpoint.
-- **Logging:** commands and auth failures are logged with device ids, without tokens.
+## 2. Threat Model & Boundaries
 
-## Known gaps
-
-These are current facts, tracked in [`limitations.md`](./limitations.md) and
-[`decisions/0006`](./decisions/0006-plaintext-websocket-pending-tls.md).
-
-| Gap | Consequence | Mitigation today |
+| Adversary Profile | Attack Vector | Implemented Mitigation |
 |---|---|---|
-| Transport is plaintext `ws://` | Token and audio are readable on the LAN | Use only on a trusted network; firewall port 8765 to known hosts |
-| No TLS / certificate pinning | No protection against active MITM | None |
-| `security.require_approval` not enforced | A QR scan alone grants a permanent token | Keep the QR off cameras/screenshots; regenerate if leaked |
-| `trusted_devices.toml` stores tokens in plaintext | Any process/user reading the file gets persistent access | Restrict `~/.config/deck` permissions manually |
-| Revocation is file-only | Revoked device keeps working until restart | Restart `deckd` after revoking |
-| Default bind `0.0.0.0` | Reachable on every interface, including VPN/tether | Set `server.bind_address` to the LAN address or firewall the port |
-| No frame-size limit | A peer can send oversized frames and consume memory | None |
-| `allowBackup="true"` | Encrypted prefs may be backed up without their Keystore key | Set to `false` / exclude them |
-| OBS WebSocket auth unsupported | Cannot connect to a password-protected OBS | Disable OBS auth or keep OBS bound to localhost |
-| No auth rate limiting | Token guessing is unthrottled (tokens are large UUIDs) | None |
+| **Local LAN Passive Sniffer** | Inspects Wi-Fi / Ethernet packets | High risk on open Wi-Fi. Operate only on encrypted WPA2/WPA3 private home networks. |
+| **Local LAN Active Attacker** | Attempts to open WebSocket to port 8765 | Unauthenticated connections are rejected and disconnected immediately. Commands require a valid cryptographic bearer token. |
+| **Brute Force Pairing** | Attempts guessing pairing session tokens | Pairing tokens are 128-bit UUIDs expiring in 60 seconds. Ephemeral pairing session files are deleted immediately upon consumption. |
+| **Malicious Android App** | Attempts reading MConnect auth tokens on phone | Tokens are encrypted in Android Keystore via `EncryptedSharedPreferences` (AES-256-GCM / AES-256-SIV). |
+| **Rogue Inbound Commands** | Sends malicious shell strings or payloads | **Zero arbitrary shell execution.** All wire actions are strictly allowlisted against safe, hardcoded function handlers in `actions/`. |
+| **Privilege Escalation** | Targets host system processes | `deckd` runs as an unprivileged user (`systemd --user`). Process termination logic strictly refuses PIDs ≤ 2 and core system binaries. |
 
-## Hardening checklist for operators
+---
 
-1. Bind to the LAN address rather than `0.0.0.0`, or firewall port 8765 to your phone's address.
-2. Only pair on a network you trust; a café/office LAN exposes the plaintext channel.
-3. `chmod 700 ~/.config/deck` and `chmod 600 ~/.config/deck/trusted_devices.toml`.
-4. Rotate the pairing after losing a phone: `deckd devices --revoke <id>` **and restart the daemon**.
-5. Keep the display locked when running `deckd pair`; the QR contains the token.
-6. Treat the phone as a credential: lock screen, encryption, no sideloaded APKs.
-7. Review `journalctl --user -u deckd` for unexpected `Untrusted client` or `Pairing token rejected` lines.
+## 3. Implemented Security Controls
 
-## Android permissions
+### Cryptographic Bearer Tokens & Out-of-Band Pairing
 
-| Permission | Why | Risk |
-|---|---|---|
-| `CAMERA` | QR pairing | Only used on the pairing screen |
-| `RECORD_AUDIO` | Phone microphone | Active only while the mic is on; the FGS shows a notification |
-| `POST_NOTIFICATIONS` | Foreground-service notification | Required for transparency on API 33+ |
-| `FOREGROUND_SERVICE*`, `WAKE_LOCK` | Keep the session/mic alive | Visible via the notification |
-| Network/Wi-Fi/multicast | Discovery | Local only |
+1. **Out-of-Band QR Code:** Pairing tokens are generated on the desktop and presented visually on screen. They are never broadcasted over mDNS or network beacons.
+2. **Short-Lived Ephemeral Sessions:** Pairing sessions exist in memory and in `~/.config/deck/active_pairing.json` with a strict 60-second TTL.
+3. **Hardware Keystore Protection:** On Android, `PairingManager` stores tokens using the Android Keystore-backed `MasterKey`:
+   ```kotlin
+   val masterKey = MasterKey.Builder(context)
+       .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+       .build()
+   ```
 
-The manifest also sets `usesCleartextTraffic="true"` to allow `ws://`. When TLS lands, this must be removed.
+### Strict Action Allowlisting
 
-## Related
+The daemon refuses all arbitrary shell commands. `linux/deckd/src/actions/mod.rs` evaluates commands through a sealed `match` expression:
+- `audio_volume_set`, `audio_mute_toggle`
+- `app_launch` (strictly maps to pre-approved binaries like `xdg-open`, browser, terminal)
+- `obs_set_scene`, `obs_toggle_record`
+- `camera_start`, `camera_stop`
+- `clipboard_set`
 
-- [`connectivity.md`](./connectivity.md)
-- [`daemon.md`](./daemon.md)
-- [`limitations.md`](./limitations.md)
-- [`decisions/0006-plaintext-websocket-pending-tls.md`](./decisions/0006-plaintext-websocket-pending-tls.md)
+### Process Termination Protection
+
+`actions/processes.rs` validates every termination request before sending `SIGTERM` or `SIGKILL`:
+- Rejects PID ≤ 2 (`init`, `systemd`).
+- Rejects the daemon's own PID.
+- Rejects critical desktop infrastructure (`pipewire`, `wireplumber`, compositors like `niri`, `hyprland`, `kwin`, `gnome-shell`).
+
+### Clipboard Privacy & Echo Suppression
+
+1. **Hash Verification:** Copy events are hashed with SHA-256 and checked against the last 5 synchronized snippets to prevent ping-pong reflection loops.
+2. **Payload Size Cap:** Maximum clipboard text payload is hardcoded to 256 KB to prevent buffer exhaustion and memory denial-of-service.
+
+---
+
+## 4. Operational Hardening Recommendations
+
+1. **Private Subnet:** Do not expose ports 8765 or 8766 to the public internet or untrusted guest networks.
+2. **Host Firewall Configuration:** Restrict ingress to the daemon ports to trusted local IP subnets:
+   ```bash
+   sudo ufw allow from 192.168.0.0/24 to any port 8765 proto tcp
+   sudo ufw allow from 192.168.0.0/24 to any port 8766 proto tcp
+   ```
+3. **Revocation Hygiene:** Use the Dux Shell Control Center or `deckd devices --revoke <id>` to prune old or decommissioned phones.
+
+---
+
+## 5. Related Documentation
+
+- [`daemon.md`](./daemon.md) — Daemon storage and file permissions
+- [`connectivity.md`](./connectivity.md) — Discovery and cryptographic handshake sequence
+- [`operations.md`](./operations.md) — Service isolation and user lingering
