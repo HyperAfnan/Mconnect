@@ -7,6 +7,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use uuid::Uuid;
 
+#[cfg(unix)]
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+/// Writes a string to disk with restrictive 0600 permissions on Unix systems.
+pub fn write_secure_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+
+    #[cfg(unix)]
+    options.mode(0o600);
+
+    let mut file = options.open(path)?;
+    use std::io::Write;
+    file.write_all(content.as_bytes())?;
+    file.flush()?;
+
+    #[cfg(unix)]
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+
+    Ok(())
+}
+
 #[derive(Debug, Error)]
 pub enum PairingError {
     #[error("I/O error with trusted devices storage: {0}")]
@@ -48,6 +70,9 @@ impl TrustedDevices {
     pub fn load_or_create(deck_dir: &Path) -> Result<(Self, PathBuf), PairingError> {
         let path = deck_dir.join(Self::FILE_NAME);
         if path.exists() {
+            #[cfg(unix)]
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+
             let content = fs::read_to_string(&path)?;
             let trusted: TrustedDevices = toml::from_str(&content)?;
             Ok((trusted, path))
@@ -55,14 +80,14 @@ impl TrustedDevices {
             let trusted = TrustedDevices::default();
             let toml_str = toml::to_string_pretty(&trusted)?;
             fs::create_dir_all(deck_dir)?;
-            fs::write(&path, toml_str)?;
+            write_secure_file(&path, &toml_str)?;
             Ok((trusted, path))
         }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), PairingError> {
         let toml_str = toml::to_string_pretty(self)?;
-        fs::write(path, toml_str)?;
+        write_secure_file(path, &toml_str)?;
         Ok(())
     }
 
@@ -175,5 +200,27 @@ mod tests {
 
         assert!(trusted.revoke("phone-123"));
         assert!(!trusted.is_trusted("phone-123", "secret-token"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_trusted_devices_file_permissions_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = std::env::temp_dir().join(format!("deckd-test-perm-{}", Uuid::new_v4()));
+        let (trusted, path) = TrustedDevices::load_or_create(&temp_dir).expect("load_or_create failed");
+
+        let meta = fs::metadata(&path).expect("failed to get metadata");
+        let mode = meta.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "Initial trusted_devices.toml should have 0600 permissions");
+
+        // Now save updated devices
+        trusted.save(&path).expect("save failed");
+        let meta_saved = fs::metadata(&path).expect("failed to get metadata after save");
+        let mode_saved = meta_saved.permissions().mode() & 0o777;
+        assert_eq!(mode_saved, 0o600, "Saved trusted_devices.toml should have 0600 permissions");
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_dir(&temp_dir);
     }
 }

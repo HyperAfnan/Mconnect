@@ -50,6 +50,11 @@ impl DeviceIdentity {
         let identity_file = deck_dir.join(Self::FILE_NAME);
 
         if identity_file.exists() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&identity_file, fs::Permissions::from_mode(0o600));
+            }
             info!(path = %identity_file.display(), "Loading persistent device identity");
             let contents = fs::read_to_string(&identity_file)?;
             let identity: DeviceIdentity = serde_json::from_str(&contents)?;

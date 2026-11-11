@@ -61,21 +61,44 @@ class PairingManager(context: Context) {
 
     private fun createEncryptedPrefs(context: Context): SharedPreferences {
         return try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            val secure = EncryptedSharedPreferences.create(
-                context,
-                SECURE_PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-            migrateLegacyPrefsIfPresent(context, secure)
-            secure
+            initEncryptedSharedPreferences(context)
         } catch (e: Exception) {
-            Log.w(TAG, "Hardware Keystore / EncryptedSharedPreferences unavailable, falling back to clean storage", e)
-            context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            Log.w(TAG, "Hardware Keystore / EncryptedSharedPreferences error; attempting self-healing recovery", e)
+            try {
+                // Delete corrupted or unreadable preferences file and retry
+                deleteCorruptedSecurePrefs(context)
+                initEncryptedSharedPreferences(context)
+            } catch (recoveryException: Exception) {
+                Log.e(TAG, "Critical: Secure Keystore unavailable. Refusing to store pairing tokens in plaintext.", recoveryException)
+                throw SecurityException("Hardware Keystore is unavailable or corrupted; refusing plaintext credential fallback", recoveryException)
+            }
+        }
+    }
+
+    private fun initEncryptedSharedPreferences(context: Context): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        val secure = EncryptedSharedPreferences.create(
+            context,
+            SECURE_PREFS_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+        migrateLegacyPrefsIfPresent(context, secure)
+        return secure
+    }
+
+    private fun deleteCorruptedSecurePrefs(context: Context) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                context.deleteSharedPreferences(SECURE_PREFS_NAME)
+            } else {
+                context.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to delete corrupted secure shared preferences file", e)
         }
     }
 
@@ -91,9 +114,9 @@ class PairingManager(context: Context) {
             if (legacyClientId != null && !securePrefs.contains(KEY_CLIENT_DEVICE_ID)) {
                 securePrefs.edit().putString(KEY_CLIENT_DEVICE_ID, legacyClientId).apply()
             }
-            if (legacyDecks != null || legacyClientId != null) {
+            if (legacy.all.isNotEmpty()) {
                 legacy.edit().clear().apply()
-                Log.i(TAG, "Successfully migrated legacy plaintext pairing tokens to EncryptedSharedPreferences")
+                Log.i(TAG, "Successfully migrated legacy plaintext pairing tokens to EncryptedSharedPreferences and wiped plaintext prefs")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to migrate legacy prefs", e)

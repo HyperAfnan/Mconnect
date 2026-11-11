@@ -10,6 +10,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, Mutex};
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
+use uuid::Uuid;
 
 use crate::protocol::WireMessage;
 
@@ -170,8 +171,8 @@ pub async fn start_camera(params: &serde_json::Value) -> Result<String, String> 
         ));
     }
 
-    // Generate random 16-character hex token
-    let session_token = format!("{:016x}", rand_u64());
+    // Generate cryptographically secure 128-bit random hex session token
+    let session_token = generate_camera_session_token();
 
     info!(
         device = %v4l2_device,
@@ -248,18 +249,9 @@ pub async fn start_camera(params: &serde_json::Value) -> Result<String, String> 
     Ok(reply.to_string())
 }
 
-/// Helper to generate a random 64-bit integer without adding heavy external crates
-fn rand_u64() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    // Simple 64-bit splitmix
-    let mut z = (seed as u64).wrapping_add(0x9E3779B97F4A7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-    z ^ (z >> 31)
+/// Helper to generate a cryptographically secure 128-bit random hex session token.
+pub fn generate_camera_session_token() -> String {
+    Uuid::new_v4().simple().to_string()
 }
 
 async fn handle_video_ingest_connection(
@@ -397,10 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn test_rand_u64_produces_non_zero() {
-        let r1 = rand_u64();
-        let r2 = rand_u64();
-        assert_ne!(r1, 0);
-        assert_ne!(r1, r2);
+    fn test_generate_camera_session_token_is_secure() {
+        let t1 = generate_camera_session_token();
+        let t2 = generate_camera_session_token();
+        assert_eq!(t1.len(), 32, "CSPRNG simple UUID hex token should be 32 characters");
+        assert_ne!(t1, t2, "Successive CSPRNG tokens must be unique");
     }
 }

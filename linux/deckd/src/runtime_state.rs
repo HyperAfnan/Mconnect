@@ -87,14 +87,50 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-pub fn get_state_file_path() -> PathBuf {
-    if let Some(runtime_dir) = dirs::runtime_dir() {
-        runtime_dir.join("deckd-state.json")
-    } else if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime_dir).join("deckd-state.json")
-    } else {
-        std::env::temp_dir().join("deckd-state.json")
+#[cfg(unix)]
+fn get_current_uid() -> u32 {
+    unsafe extern "C" {
+        fn getuid() -> u32;
     }
+    unsafe { getuid() }
+}
+
+/// Resolves a secure, user-private runtime directory.
+/// Prefers `dirs::runtime_dir()` or `$XDG_RUNTIME_DIR`.
+/// If neither is set, safely isolates into a private `/tmp/deckd-user-<uid>/` with 0700 permissions.
+pub fn resolve_secure_runtime_dir() -> PathBuf {
+    if let Some(runtime_dir) = dirs::runtime_dir() {
+        return runtime_dir;
+    }
+    if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !runtime_dir.is_empty() {
+            return PathBuf::from(runtime_dir);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let uid = get_current_uid();
+        let fallback_dir = std::env::temp_dir().join(format!("deckd-user-{}", uid));
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        builder.mode(0o700);
+        let _ = builder.create(&fallback_dir);
+        let _ = std::fs::set_permissions(&fallback_dir, std::fs::Permissions::from_mode(0o700));
+        fallback_dir
+    }
+
+    #[cfg(not(unix))]
+    {
+        let fallback_dir = std::env::temp_dir().join("deckd-runtime");
+        let _ = std::fs::create_dir_all(&fallback_dir);
+        fallback_dir
+    }
+}
+
+pub fn get_state_file_path() -> PathBuf {
+    resolve_secure_runtime_dir().join("deckd-state.json")
 }
 
 fn write_state_file_atomic(state: &DaemonRuntimeState) {
@@ -102,12 +138,40 @@ fn write_state_file_atomic(state: &DaemonRuntimeState) {
     let temp_path = target_path.with_extension("json.tmp");
 
     if let Ok(json_str) = serde_json::to_string_pretty(state) {
-        if let Err(e) = fs::write(&temp_path, &json_str) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        let write_res = options.open(&temp_path).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(json_str.as_bytes())?;
+            f.flush()
+        });
+
+        if let Err(e) = write_res {
             debug!("Failed to write temporary state file {}: {e}", temp_path.display());
             return;
         }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&temp_path, fs::Permissions::from_mode(0o600));
+        }
+
         if let Err(e) = fs::rename(&temp_path, &target_path) {
             debug!("Failed to rename state file to {}: {e}", target_path.display());
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&target_path, fs::Permissions::from_mode(0o600));
+            }
         }
     }
 }
@@ -261,5 +325,20 @@ mod tests {
             assert!(lock.client.is_none());
             assert!(!lock.camera.active);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_runtime_state_file_permissions_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let state = DaemonRuntimeState::default();
+        write_state_file_atomic(&state);
+
+        let path = get_state_file_path();
+        assert!(path.exists(), "State file must exist after writing");
+        let meta = fs::metadata(&path).expect("failed to read metadata");
+        let mode = meta.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "deckd-state.json must have 0600 permissions");
     }
 }

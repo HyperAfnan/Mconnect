@@ -22,7 +22,8 @@
 
     <application
         android:name=".DesxApp"
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:usesCleartextTraffic="true"
         android:icon="@android:drawable/sym_def_app_icon"
         android:label="@string/app_name"

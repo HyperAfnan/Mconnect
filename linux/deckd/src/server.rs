@@ -3,6 +3,7 @@ use crate::identity::DeviceIdentity;
 use crate::pairing::{PairedDevice, PairingSession, TrustedDevices};
 use crate::protocol::{HelloPayload, PairRequestPayload, WireMessage, CURRENT_PROTOCOL_VERSION};
 use futures_util::{SinkExt, StreamExt};
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +28,57 @@ pub struct ServerState {
     pub trusted: Mutex<TrustedDevices>,
     pub active_pairing: Mutex<Option<PairingSession>>,
     pub event_tx: broadcast::Sender<WireMessage>,
+    pub disconnect_tx: broadcast::Sender<String>,
+    pub last_trusted_mtime: Mutex<Option<SystemTime>>,
+}
+
+impl ServerState {
+    /// Checks trusted_devices.toml on disk. If modified since last check,
+    /// reloads the devices list, detects removed (revoked) device IDs,
+    /// updates in-memory state and runtime state, and broadcasts revoked IDs on disconnect_tx.
+    /// Returns the list of revoked device IDs detected in this reload.
+    pub async fn reload_trusted_if_modified(&self) -> Vec<String> {
+        let trusted_path = self.config_dir.join(TrustedDevices::FILE_NAME);
+        let mtime = match std::fs::metadata(&trusted_path).and_then(|m| m.modified()) {
+            Ok(t) => t,
+            Err(_) => return Vec::new(),
+        };
+
+        let mut last_mtime_lock = self.last_trusted_mtime.lock().await;
+        if let Some(last) = *last_mtime_lock {
+            if mtime <= last {
+                return Vec::new();
+            }
+        }
+
+        // File was modified or loaded for the first time
+        *last_mtime_lock = Some(mtime);
+
+        let (new_trusted, _) = match TrustedDevices::load_or_create(&self.config_dir) {
+            Ok(t) => t,
+            Err(e) => {
+                warn!(error = %e, "Failed to reload modified trusted devices");
+                return Vec::new();
+            }
+        };
+
+        let mut trusted_lock = self.trusted.lock().await;
+        let old_ids: HashSet<String> = trusted_lock.devices.iter().map(|d| d.device_id.clone()).collect();
+        let new_ids: HashSet<String> = new_trusted.devices.iter().map(|d| d.device_id.clone()).collect();
+
+        // Any ID that was in old_ids but not in new_ids has been revoked
+        let revoked_ids: Vec<String> = old_ids.difference(&new_ids).cloned().collect();
+
+        *trusted_lock = new_trusted;
+        crate::runtime_state::update_paired_count(trusted_lock.devices.len());
+
+        for revoked in &revoked_ids {
+            warn!(device_id = %revoked, "Device authorization revoked; disconnecting active sessions");
+            let _ = self.disconnect_tx.send(revoked.clone());
+        }
+
+        revoked_ids
+    }
 }
 
 pub struct DeckServer {
@@ -43,8 +95,10 @@ impl DeckServer {
         let bind_addr = format!("{}:{}", config.server.bind_address, config.server.port);
         let listener = TcpListener::bind(&bind_addr).await?;
 
-        let (trusted, _) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
+        let (trusted, trusted_path) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
+        let mtime = std::fs::metadata(&trusted_path).ok().and_then(|m| m.modified().ok());
         let (event_tx, _) = broadcast::channel(64);
+        let (disconnect_tx, _) = broadcast::channel(16);
 
         let state = Arc::new(ServerState {
             identity,
@@ -53,6 +107,8 @@ impl DeckServer {
             trusted: Mutex::new(trusted),
             active_pairing: Mutex::new(None),
             event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(mtime),
         });
 
         info!(address = %bind_addr, "WebSocket server listening");
@@ -70,6 +126,16 @@ impl DeckServer {
     }
 
     pub async fn run(self) {
+        // Spawn background task to watch trusted_devices.toml for external revocations
+        let watcher_state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+            loop {
+                interval.tick().await;
+                watcher_state.reload_trusted_if_modified().await;
+            }
+        });
+
         loop {
             match self.listener.accept().await {
                 Ok((stream, peer_addr)) => {
@@ -99,9 +165,20 @@ async fn handle_connection(
 
     let mut authenticated_device_id: Option<String> = None;
     let mut event_rx = state.event_tx.subscribe();
+    let mut disconnect_rx = state.disconnect_tx.subscribe();
 
     loop {
         tokio::select! {
+            // Disconnection signal for revoked devices
+            Ok(revoked_id) = disconnect_rx.recv() => {
+                if authenticated_device_id.as_deref() == Some(&revoked_id) {
+                    warn!(peer = %peer_addr, device_id = %revoked_id, "Device authorization revoked; terminating connection immediately");
+                    let err = WireMessage::auth_error("REVOKED", "Device authorization has been revoked");
+                    let _ = ws.send(Message::Text(serde_json::to_string(&err)?.into())).await;
+                    let _ = ws.close(None).await;
+                    break;
+                }
+            }
             // Outgoing broadcast events
             Ok(event_msg) = event_rx.recv() => {
                 if authenticated_device_id.is_some() {
@@ -182,6 +259,12 @@ async fn handle_connection(
                                     trusted_lock.add_or_update(device);
                                     let trusted_path = state.config_dir.join(TrustedDevices::FILE_NAME);
                                     let _ = trusted_lock.save(&trusted_path);
+                                    if let Ok(meta) = std::fs::metadata(&trusted_path) {
+                                        if let Ok(mtime) = meta.modified() {
+                                            let mut last_mtime_lock = state.last_trusted_mtime.lock().await;
+                                            *last_mtime_lock = Some(mtime);
+                                        }
+                                    }
 
                                     info!(
                                         device = %payload.device_name,
@@ -227,6 +310,9 @@ async fn handle_connection(
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
                                     break;
                                 }
+
+                                // Check if trusted_devices.toml was modified externally before authenticating
+                                state.reload_trusted_if_modified().await;
 
                                 let is_trusted = {
                                     let trusted_lock = state.trusted.lock().await;
@@ -319,4 +405,71 @@ async fn handle_connection(
 
     info!(peer = %peer_addr, device_id = ?authenticated_device_id, "Client disconnected");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_reload_trusted_devices_detects_revocation() {
+        let temp_dir = std::env::temp_dir().join(format!("deckd-server-test-{}", Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+
+        let trusted_path = temp_dir.join(TrustedDevices::FILE_NAME);
+        let mut trusted = TrustedDevices::default();
+        trusted.add_or_update(PairedDevice {
+            device_id: "dev-1".to_string(),
+            device_name: "Phone 1".to_string(),
+            auth_token: "tok-1".to_string(),
+            paired_at_unix_secs: 1000,
+        });
+        trusted.add_or_update(PairedDevice {
+            device_id: "dev-2".to_string(),
+            device_name: "Phone 2".to_string(),
+            auth_token: "tok-2".to_string(),
+            paired_at_unix_secs: 2000,
+        });
+        trusted.save(&trusted_path).unwrap();
+
+        let mtime = std::fs::metadata(&trusted_path).unwrap().modified().unwrap();
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, mut disconnect_rx) = broadcast::channel(16);
+
+        let state = ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(Config::default()),
+            config_dir: temp_dir.clone(),
+            trusted: Mutex::new(trusted.clone()),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(Some(mtime)),
+        };
+
+        // Initially no changes
+        let revoked = state.reload_trusted_if_modified().await;
+        assert!(revoked.is_empty());
+
+        // Modify file by revoking dev-1 externally
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        trusted.revoke("dev-1");
+        trusted.save(&trusted_path).unwrap();
+
+        // Server state detects modification and revoked device
+        let revoked = state.reload_trusted_if_modified().await;
+        assert_eq!(revoked, vec!["dev-1".to_string()]);
+
+        // Disconnect channel received the revocation broadcast
+        let rx_id = disconnect_rx.try_recv().expect("must receive disconnect signal");
+        assert_eq!(rx_id, "dev-1");
+
+        // In-memory state now reflects updated trust
+        let lock = state.trusted.lock().await;
+        assert!(!lock.is_trusted("dev-1", "tok-1"));
+        assert!(lock.is_trusted("dev-2", "tok-2"));
+
+        let _ = std::fs::remove_file(&trusted_path);
+        let _ = std::fs::remove_dir(&temp_dir);
+    }
 }

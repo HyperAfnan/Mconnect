@@ -195,7 +195,7 @@ async fn main() -> ExitCode {
                 // Write session to config directory so running daemon instance can authenticate the pair request
                 let pairing_file = config_dir.join(PairingSession::FILE_NAME);
                 if let Ok(data) = serde_json::to_string_pretty(&session) {
-                    let _ = std::fs::write(&pairing_file, data);
+                    let _ = crate::pairing::write_secure_file(&pairing_file, &data);
                 }
 
                 if json {

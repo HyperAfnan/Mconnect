@@ -1,11 +1,121 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 10:25:00 IST (Production-Grade Documentation Overhaul Complete ✅)
+2026-11-11 10:55:00 IST (Phase 1 Security Hardening Implemented & Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-03, SEC-04, SEC-06, SEC-09, SEC-10**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01, SEC-02, SEC-05, SEC-07, SEC-08, SEC-11, SEC-12**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🛡️ Session 2026-11-11 (22) [10:55 IST] — Phase 1 Security Hardening Implemented & Fully Verified ✅
+
+**Objective:**
+Execute and verify **Phase 1: Immediate Hardening** covering **SEC-03, SEC-04, SEC-06, SEC-09, and SEC-10** across `linux/deckd` and `android/app`.
+
+**Changes Implemented & Verifications:**
+1. **SEC-03: Restrict File Permissions on Bearer Token Storage (`0o600`)**
+   - Added `write_secure_file(path, content)` in [`linux/deckd/src/pairing.rs`](linux/deckd/src/pairing.rs) enforcing mode `0o600` on Unix.
+   - Updated `TrustedDevices::save()` and `load_or_create()` to write with `0o600` and automatically upgrade permissions of existing files on load.
+   - Updated `deckd pair` in [`linux/deckd/src/main.rs`](linux/deckd/src/main.rs) to write `active_pairing.json` via `write_secure_file()`.
+   - Updated `DeviceIdentity::load_or_create()` in [`linux/deckd/src/identity.rs`](linux/deckd/src/identity.rs) to enforce `0o600` on existing identity files.
+   - Verified via unit test `test_trusted_devices_file_permissions_0600` and live `stat -c "%a %n"` checking `~/.config/deck/trusted_devices.toml` and `identity.json` (both return `600`).
+2. **SEC-04: Live In-Memory Trust Reload & Active Socket Disconnection**
+   - Extended `ServerState` in [`linux/deckd/src/server.rs`](linux/deckd/src/server.rs) with `disconnect_tx: broadcast::Sender<String>` and `last_trusted_mtime: Mutex<Option<SystemTime>>`.
+   - Implemented `reload_trusted_if_modified(&self)`: checks file `mtime`, reloads new trust list on disk change, calculates revoked `device_id` differences, updates in-memory `state.trusted`, updates `runtime_state::update_paired_count`, and broadcasts revoked IDs on `disconnect_tx`.
+   - Spawned background watcher task polling `trusted_devices.toml` every 500ms and added immediate check on incoming `hello` messages.
+   - Added revocation listener in `handle_connection`: matches `authenticated_device_id`, sends `REVOKED` auth error frame, sends WebSocket close frame, and cleanly breaks out of loop to trigger full subsystem cleanup (`reconcile_client_disconnect`).
+   - Verified via unit test `test_reload_trusted_devices_detects_revocation`.
+3. **SEC-06: Disable Android Cloud Backup & Harden Keystore Storage**
+   - In [`android/app/src/main/AndroidManifest.xml`](android/app/src/main/AndroidManifest.xml): set `android:allowBackup="false"` and `android:fullBackupContent="false"`.
+   - In [`android/app/src/main/java/dev/desx/pairing/PairingManager.kt`](android/app/src/main/java/dev/desx/pairing/PairingManager.kt): removed silent fallback to plaintext `desx_pairing_prefs`; implemented self-healing recovery that deletes corrupted/unreadable secure prefs and re-initializes Keystore; throws explicit `SecurityException` if hardware Keystore is unavailable; wiped plaintext legacy prefs.
+   - Verified compilation via `JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest` (`BUILD SUCCESSFUL in 6s`).
+4. **SEC-09: CSPRNG Session Tokens for Video Streaming**
+   - In [`linux/deckd/src/actions/camera.rs`](linux/deckd/src/actions/camera.rs): replaced custom splitmix `rand_u64()` with `generate_camera_session_token() -> String` using `Uuid::new_v4().simple().to_string()` (128-bit CSPRNG hex string from kernel entropy pool).
+   - Verified via unit test `test_generate_camera_session_token_is_secure`.
+5. **SEC-10: Insecure Runtime Fallback Directory & Restrict State/Socket Permissions**
+   - In [`linux/deckd/src/runtime_state.rs`](linux/deckd/src/runtime_state.rs): implemented `resolve_secure_runtime_dir()` falling back to isolated user directory `/tmp/deckd-user-<uid>/` with mode `0o700`.
+   - Hardened `write_state_file_atomic()` to write state files with mode `0o600`.
+   - In [`linux/deckd/src/actions/clipboard.rs`](linux/deckd/src/actions/clipboard.rs): resolved socket path via `resolve_secure_runtime_dir()`, checked symlink safety before removing old socket, and enforced mode `0o600` on `deckd-clipboard.sock`.
+   - Verified via unit test `test_runtime_state_file_permissions_0600` and live `stat -c "%a %n /run/user/1000/deckd-state.json"` (returns `600`).
+6. **Documentation & Bugs Status:**
+   - Updated [`bugs.md`](bugs.md) marking SEC-03, SEC-04, SEC-06, SEC-09, and SEC-10 as **[FIXED]**.
+
+**Verification Summary:**
+- Rust Test Suite: 47 / 47 tests passing (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Android Test Suite: Build and tests passing (`android/gradlew -p android testDebugUnitTest`).
+- File Permissions: Confirmed `0600` on `trusted_devices.toml`, `identity.json`, and `deckd-state.json`.
+
+**Next Steps (Phase 2):**
+- **SEC-07:** WebSocket frame and message caps (`accept_async_with_config` with 64KB message cap, 16KB frame cap, 4KB binary cap).
+- **SEC-05:** Bind address restriction (`127.0.0.1` + LAN subnet filtering).
+- **SEC-08:** Constant-time token comparison (`subtle::ConstantTimeEq`) and authentication rate-limiting.
+- **SEC-11:** Sensitive clipboard filtering (Wayland password manager MIME hints).
+
+---
+
+## 🛡️ Session 2026-11-11 (21) [10:45 IST] — Phase 1 Security Hardening Implementation Plan Formulated 📋
+
+**Objective:**
+Develop a comprehensive, production-ready implementation plan for **Phase 1: Immediate Hardening** covering issues **SEC-03, SEC-04, SEC-06, SEC-09, and SEC-10** across `linux/deckd` and `android/app`.
+
+**Current State & Verifications:**
+- **Automated Test Baselines Verified:**
+  - Rust Daemon: 44 unit tests passing cleanly (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+  - Android Mobile: Project compiles and passes unit tests (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest` finished with `BUILD SUCCESSFUL`).
+- **Implementation Plan Authored:**
+  - Full plan published to `<appDataDir>/brain/<conversation-id>/phase_1_implementation_plan.md`.
+  - Detailed design for:
+    - **SEC-03:** Enforce `0o600` permissions on bearer token files (`trusted_devices.toml`, `active_pairing.json`, `identity.json`) using `write_secure_file()` and `set_permissions` on load.
+    - **SEC-04:** Add file mtime watcher in daemon to reload `trusted_devices.toml`, update in-memory trust, and broadcast disconnection signals on `disconnect_tx` to immediately drop active WebSocket sessions for revoked devices.
+    - **SEC-06:** Set `android:allowBackup="false"` in `AndroidManifest.xml` and eliminate silent plaintext credential fallback in `PairingManager.kt` with self-healing Keystore recovery.
+    - **SEC-09:** Replace predictable `rand_u64()` splitmix with `Uuid::new_v4().simple().to_string()` (128-bit CSPRNG hex string) for camera session tokens.
+    - **SEC-10:** Implement `resolve_secure_runtime_dir()` with private user fallback (`/tmp/deckd-user-<uid>/` with mode `0o700`), enforce `0o600` on `deckd-state.json`, and restrict Unix domain socket permissions on `deckd-clipboard.sock`.
+
+**Next Steps:**
+- Await user approval on the Phase 1 Implementation Plan artifact, then proceed with implementation in sequential order:
+  1. Rust storage permissions & PRNG (`SEC-03`, `SEC-09`, `SEC-10`).
+  2. Live daemon revocation watcher & active socket teardown (`SEC-04`).
+  3. Android backup disabling & Keystore hardening (`SEC-06`).
+  4. Run end-to-end verification and permission inspections.
+
+---
+
+## 🛡️ Session 2026-11-11 (20) [10:35 IST] — Comprehensive Security Audit & Vulnerability Assessment ✅
+
+**Objective:**
+Perform an end-to-end security audit across the codebase (`linux/deckd`, `android/app`, `dux-plugin`, `protocol/v1.md`), review all previously flagged security issues in `bugs.md`, identify newly introduced vulnerabilities across recent features (camera, clipboard, Dux shell integration), and categorize them with actionable remediation paths.
+
+**Current State & Findings Summary:**
+- **Identified Security Vulnerabilities (SEC-01 through SEC-12):**
+  - **SEC-01 (CRITICAL):** Plaintext transport over LAN (`ws://` on port 8765, raw TCP on port 8766, `usesCleartextTraffic="true"`). Exposes bearer tokens, commands, and live audio/video feeds.
+  - **SEC-02 (HIGH):** `require_approval` is dead config; scanning QR code immediately yields permanent bearer token without desktop confirmation.
+  - **SEC-03 (HIGH):** `trusted_devices.toml` and `active_pairing.json` are written with default umask (`0644`), exposing bearer tokens to any unprivileged local user on the machine.
+  - **SEC-04 (HIGH):** `deckd devices --revoke` edits file only; running daemon keeps in-memory trust list and does not disconnect active sockets.
+  - **SEC-05 (MEDIUM):** Daemon binds both port 8765 and port 8766 to `0.0.0.0`, exposing listeners on all public, VPN, and container interfaces.
+  - **SEC-06 (MEDIUM):** `android:allowBackup="true"` allows cloud backup of shared preferences without Keystore key, triggering silent fallback to unencrypted plaintext token storage.
+  - **SEC-07 (MEDIUM):** No WebSocket frame/message size limits; unauthenticated peers can send multi-hundred-MB frames causing memory exhaustion DoS.
+  - **SEC-08 (LOW):** Token comparison is non-constant-time; no rate limiting or lockout after repeated authentication failures.
+  - **SEC-09 (MEDIUM):** Insecure PRNG for Video Session Tokens (`rand_u64()` seeded by system time instead of a cryptographically secure random number generator).
+  - **SEC-10 (MEDIUM):** Insecure `/tmp` fallback paths and unconstrained permissions (0644) for runtime state and clipboard sockets.
+  - **SEC-11 (MEDIUM):** Unfiltered clipboard synchronization broadcasts copied passwords/secrets and logs snippets in world-readable files.
+  - **SEC-12 (LOW):** Pairing QR payload passed via subprocess command-line argument (`dms qr "<payload>"`), visible via `/proc/<pid>/cmdline`.
+- **Documentation Updated:**
+  - Updated [`bugs.md`](bugs.md) with comprehensive findings, impact, code locations, and fixes for SEC-01 through SEC-12.
+
+**Next Steps (Recommended Remediation Priority):**
+1. **Phase 1: Local Storage & Revocation Hardening (Immediate Quick Wins):**
+   - Enforce `0o600` permissions on `trusted_devices.toml`, `active_pairing.json`, and `/run/user/<uid>/deckd-state.json`.
+   - Fix SEC-04: Implement live in-memory revocation reload and immediate socket disconnection when a device is revoked.
+   - Fix SEC-09: Replace `rand_u64()` in `actions/camera.rs` with `Uuid::new_v4()`.
+   - Fix SEC-06: Set `android:allowBackup="false"` in `AndroidManifest.xml`.
+2. **Phase 2: Network Hardening & DoS Protection:**
+   - Fix SEC-07: Configure `WebSocketConfig` on `accept_async_with_config` with sensible caps (e.g. 64KB message cap, 16KB frame cap).
+   - Fix SEC-05: Restrict bind addresses to private LAN interfaces or bind `127.0.0.1` + private subnet.
+3. **Phase 3: Transport Encryption & Mutual Auth (Major Milestone):**
+   - Fix SEC-01: Implement TLS (`tokio-rustls` + self-signed certificate with fingerprint pinned in QR payload, `wss://` on Android with pinned cert).
+   - Fix SEC-02: Implement interactive approval prompt in Dux shell / desktop before approving pair requests.
+
+---
 
 ## 📚 Session 2026-11-11 (19) [10:25 IST] — Production-Grade Documentation Overhaul Complete ✅
 

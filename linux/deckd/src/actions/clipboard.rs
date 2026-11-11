@@ -43,13 +43,7 @@ pub fn compute_hash(s: &str) -> u64 {
 }
 
 pub fn get_socket_path() -> PathBuf {
-    if let Some(runtime_dir) = dirs::runtime_dir() {
-        runtime_dir.join("deckd-clipboard.sock")
-    } else if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-        PathBuf::from(runtime_dir).join("deckd-clipboard.sock")
-    } else {
-        std::env::temp_dir().join("deckd-clipboard.sock")
-    }
+    crate::runtime_state::resolve_secure_runtime_dir().join("deckd-clipboard.sock")
 }
 
 pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
@@ -206,11 +200,27 @@ pub async fn run_clipboard_supervisor(
 
     let sock_path = get_socket_path();
     if sock_path.exists() {
+        #[cfg(unix)]
+        {
+            if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
+                if meta.file_type().is_symlink() {
+                    warn!(path = %sock_path.display(), "Refusing to remove symlink at clipboard socket path");
+                    return;
+                }
+            }
+        }
         let _ = std::fs::remove_file(&sock_path);
     }
 
     let listener = match UnixListener::bind(&sock_path) {
-        Ok(l) => l,
+        Ok(l) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+            }
+            l
+        }
         Err(e) => {
             warn!(error = %e, path = %sock_path.display(), "Failed to bind clipboard Unix domain socket");
             return;
