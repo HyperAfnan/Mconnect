@@ -1,0 +1,180 @@
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Controls
+import Quickshell
+import Quickshell.Io
+import qs.Common
+import qs.Services
+import qs.Widgets
+import qs.DCommon.Widgets
+import qs.Modules.Plugins
+import "./components"
+import "./services"
+
+PluginComponent {
+    id: root
+
+    layerNamespacePlugin: "mconnect"
+
+    // Configuration from settings
+    readonly property bool showDeviceNameInBar: (pluginData && pluginData.showDeviceNameInBar !== undefined) ? pluginData.showDeviceNameInBar : true
+    readonly property bool hideWhenOffline: (pluginData && pluginData.hideWhenOffline !== undefined) ? pluginData.hideWhenOffline : false
+
+    function updateVisibility() {
+        if (hideWhenOffline && !MConnectService.connected) {
+            setVisibilityOverride(false);
+        } else {
+            clearVisibilityOverride();
+        }
+    }
+
+    Connections {
+        target: MConnectService
+        function onConnectedChanged() {
+            root.updateVisibility();
+        }
+    }
+
+    Component.onCompleted: root.updateVisibility()
+
+    // ─────────────────────────────────────────────────────────────
+    // Horizontal Bar Pill (Top Bar / Panel)
+    // ─────────────────────────────────────────────────────────────
+    horizontalBarPill: Component {
+        RowLayout {
+            spacing: Theme.spacingXS
+
+            // Phone Icon
+            DIcon {
+                name: "phonelink"
+                size: Theme.barIconSize(root.barThickness, -2)
+                color: {
+                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.isPairing) return Theme.warning;
+                    return Theme.widgetIconColor;
+                }
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Connection Indicator Dot
+            Rectangle {
+                width: 6
+                height: 6
+                radius: 3
+                color: {
+                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.isPairing) return Theme.warning;
+                    return Theme.withAlpha(Theme.widgetIconColor, 0.4);
+                }
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Device Name / Label
+            StyledText {
+                visible: root.showDeviceNameInBar
+                text: {
+                    if (MConnectService.connected) return MConnectService.clientName;
+                    if (MConnectService.isPairing) return "Pairing...";
+                    return "MConnect";
+                }
+                font.pixelSize: (typeof Theme.barTextSize === "function") ? Theme.barTextSize(root.barThickness, 1.0) : Theme.fontSizeSmall
+                color: Theme.widgetTextColor
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Camera Badge (when webcam streaming is active)
+            DIcon {
+                visible: MConnectService.cameraActive
+                name: "videocam"
+                size: Theme.barIconSize(root.barThickness, -4)
+                color: Theme.success
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Mic Badge (when phone mic is active)
+            DIcon {
+                visible: MConnectService.micActive
+                name: "mic"
+                size: Theme.barIconSize(root.barThickness, -4)
+                color: Theme.success
+                Layout.alignment: Qt.AlignVCenter
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Vertical Bar Pill (Dock / Sidebars)
+    // ─────────────────────────────────────────────────────────────
+    verticalBarPill: Component {
+        ColumnLayout {
+            spacing: Theme.spacingXS
+
+            DIcon {
+                name: "phonelink"
+                size: Theme.barIconSize(root.barThickness, -2)
+                color: {
+                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.isPairing) return Theme.warning;
+                    return Theme.widgetIconColor;
+                }
+                Layout.alignment: Qt.AlignHCenter
+            }
+
+            Rectangle {
+                width: 6
+                height: 6
+                radius: 3
+                color: {
+                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.isPairing) return Theme.warning;
+                    return Theme.withAlpha(Theme.widgetIconColor, 0.4);
+                }
+                Layout.alignment: Qt.AlignHCenter
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────
+    // Popout Drawer
+    // ─────────────────────────────────────────────────────────────
+    popoutWidth: 360
+    popoutHeight: MConnectService.isPairing ? 460 : 540
+
+    popoutContent: Component {
+        PopoutComponent {
+            id: popout
+            headerText: "MConnect Control Deck"
+            showCloseButton: true
+
+            Column {
+                width: parent.width
+                spacing: Theme.spacingM
+
+                // Pairing Modal overlay when pairing is triggered
+                PairingModal {
+                    visible: MConnectService.isPairing
+                    width: parent.width
+                }
+
+                // Standard Status Views (when not in pairing flow)
+                Column {
+                    visible: !MConnectService.isPairing
+                    width: parent.width
+                    spacing: Theme.spacingM
+
+                    DeviceHeader {
+                        width: parent.width
+                    }
+
+                    HardwareStatusCard {
+                        width: parent.width
+                    }
+
+                    PairedDevicesSheet {
+                        width: parent.width
+                    }
+                }
+            }
+        }
+    }
+}

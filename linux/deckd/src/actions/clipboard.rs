@@ -75,6 +75,7 @@ pub async fn set_clipboard(params: &serde_json::Value) -> Result<String, String>
         state.last_desktop_hash = text_hash;
         state.last_desktop_text = text.to_string();
     }
+    crate::runtime_state::set_clipboard_snippet(text.to_string());
 
     // Try wl-copy first (Wayland standard)
     if is_command_available("wl-copy").await {
@@ -283,6 +284,7 @@ pub async fn run_clipboard_supervisor(
                         state.last_desktop_hash = hash;
                         state.last_desktop_text = text.clone();
                     }
+                    crate::runtime_state::set_clipboard_snippet(text.clone());
 
                     let unix_ms = SystemTime::now()
                         .duration_since(UNIX_EPOCH)

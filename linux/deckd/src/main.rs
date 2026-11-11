@@ -4,6 +4,7 @@ mod discovery;
 mod identity;
 mod pairing;
 mod protocol;
+pub mod runtime_state;
 mod server;
 mod tray;
 
@@ -54,9 +55,15 @@ enum Commands {
         /// Token validity duration in seconds (default: 60)
         #[arg(long, default_value = "60")]
         timeout: u64,
+        /// Show raw JSON output with pairing token and QR data string
+        #[arg(long)]
+        json: bool,
     },
     /// List or manage trusted paired devices
     Devices {
+        /// Show raw JSON output
+        #[arg(long)]
+        json: bool,
         /// Revoke a device by its device ID
         #[arg(long)]
         revoke: Option<String>,
@@ -167,7 +174,7 @@ async fn main() -> ExitCode {
                 println!("Device identity check passed: {}", ident.daemon_id);
                 return ExitCode::SUCCESS;
             }
-            Commands::Pair { endpoint, timeout } => {
+            Commands::Pair { endpoint, timeout, json } => {
                 let resolved_endpoint = endpoint.unwrap_or_else(|| {
                     let host = if cfg.server.bind_address == "0.0.0.0" {
                         get_local_ip()
@@ -190,6 +197,19 @@ async fn main() -> ExitCode {
                 let pairing_file = config_dir.join(PairingSession::FILE_NAME);
                 if let Ok(data) = serde_json::to_string_pretty(&session) {
                     let _ = std::fs::write(&pairing_file, data);
+                }
+
+                if json {
+                    let out = serde_json::json!({
+                        "endpoint": resolved_endpoint,
+                        "daemon_id": ident.daemon_id,
+                        "device_name": cfg.device.resolved_name(),
+                        "pairing_token": session.payload.pairing_token,
+                        "qr_payload": serde_json::to_string(&session.payload).unwrap_or_default(),
+                        "expires_at": session.payload.expires_at,
+                    });
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    return ExitCode::SUCCESS;
                 }
 
                 match session.render_terminal_qr() {
@@ -226,7 +246,7 @@ async fn main() -> ExitCode {
                     }
                 }
             }
-            Commands::Devices { revoke } => {
+            Commands::Devices { json, revoke } => {
                 let (mut trusted, trusted_path) = match TrustedDevices::load_or_create(&config_dir) {
                     Ok(t) => t,
                     Err(e) => {
@@ -236,15 +256,31 @@ async fn main() -> ExitCode {
                 };
 
                 if let Some(dev_id) = revoke {
-                    if trusted.revoke(&dev_id) {
+                    let success = trusted.revoke(&dev_id);
+                    if success {
                         if let Err(e) = trusted.save(&trusted_path) {
                             eprintln!("Failed to save revoked devices list: {e}");
                             return ExitCode::FAILURE;
                         }
+                    }
+                    if json {
+                        let out = serde_json::json!({
+                            "action": "revoke",
+                            "device_id": dev_id,
+                            "success": success,
+                            "paired_devices_count": trusted.devices.len()
+                        });
+                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                    } else if success {
                         println!("Successfully revoked device: {dev_id}");
                     } else {
                         println!("Device ID '{dev_id}' not found in trusted devices.");
                     }
+                    return ExitCode::SUCCESS;
+                }
+
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&trusted.devices).unwrap());
                     return ExitCode::SUCCESS;
                 }
 
@@ -291,6 +327,16 @@ async fn main() -> ExitCode {
 
     info!(config = %config_path.display(), "Configuration active");
     info!(identity = %identity_path.display(), "Device identity loaded");
+
+    let (trusted_init, _) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
+    runtime_state::init_runtime_state(
+        identity_arc.daemon_id.to_string(),
+        friendly_name.clone(),
+        identity_arc.hostname.clone(),
+        config_arc.server.port,
+        actions::camera::DEFAULT_CAMERA_PORT,
+        trusted_init.devices.len(),
+    );
 
     // Phase 3: Start WebSocket Server
     let server = match DeckServer::bind(
@@ -405,6 +451,8 @@ async fn main() -> ExitCode {
     if let Some(adv) = mdns_advertiser {
         adv.stop();
     }
+
+    crate::runtime_state::cleanup_runtime_state();
 
     info!("Cleaning up resources and terminating deckd cleanly.");
     ExitCode::SUCCESS

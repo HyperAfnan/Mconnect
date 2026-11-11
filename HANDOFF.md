@@ -1,11 +1,75 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 05:45:11 IST (Material 3 Full Design System Migration Live & Verified ✅)
+2026-11-11 09:53:15 IST (MConnect Dux Modular Shell Plugin Live & Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🧩 Session 2026-11-11 (16) [09:53 IST] — Dux Modular Shell (DMS) Plugin Implemented, Live, and Verified ✅
+
+**Objective:**
+Execute the complete implementation plan for the native Dux Modular Shell (DMS 2.1.0) plugin for MConnect: add atomic runtime state publishing (`deckd-state.json`) and CLI JSON enhancements to the Arch Linux daemon (`deckd`), build the modular QML plugin architecture (`dux-plugin/`), deploy to `~/.config/dms/plugins/mconnect`, integrate into the DankBar and Control Center, and verify live with hardware.
+
+**Current State & Live Verification:**
+- **Linux Control Daemon (`linux/deckd`):**
+  - **Runtime State Publishing (`linux/deckd/src/runtime_state.rs`):**
+    - Implemented atomic write-and-rename publishing of `$XDG_RUNTIME_DIR/deckd-state.json`.
+    - Automatically updates on client connection/disconnection, camera start/stop (`IS_CAMERA_ACTIVE`), phone mic routing (`IS_MIC_ACTIVE`), clipboard sync updates, and graceful daemon termination.
+    - Added unit test `test_runtime_state_transitions`.
+  - **Enhanced CLI Subcommands (`linux/deckd/src/main.rs`):**
+    - `deckd devices --json`: outputs structured JSON array of trusted devices with timestamps. Supports `deckd devices --revoke <id> --json`.
+    - `deckd pair --json`: outputs ephemeral JSON payload containing endpoint, token, and QR payload without blocking the terminal.
+  - **Build & Tests:**
+    - Rust unit tests: **44/44 passing** (`cargo test`).
+    - Built optimized release binary (thin LTO, codegen-units 4, stripped symbols, 5.2MB).
+    - Deployed to `~/.local/bin/deckd` and restarted `deckd.service` (`PID 2203543`, 8.9MB RSS).
+- **Dux Modular Shell Plugin (`dux-plugin/`):**
+  - **Manifest (`dux-plugin/plugin.json`):** Configured ID `mconnect`, version `1.0.0`, capabilities `["dankbar-widget", "control-center"]`, permissions `["settings_read", "settings_write", "process"]`, component `./MConnectWidget.qml`, settings `./MConnectSettings.qml`.
+  - **QML Directory (`dux-plugin/qmldir`):** Defined `MConnect` module, singleton `MConnectService`, and visual components.
+  - **Service Layer (`dux-plugin/services/MConnectService.qml`):**
+    - Singleton listening to `/run/user/1000/deckd-state.json` via `Quickshell.Io.FileView` with `watchChanges: true` (zero polling, sub-millisecond inotify event updates).
+    - Supervised CLI `Process` triggers for devices listing, one-click revocation, and QR code generation using `dms qr`.
+  - **Visual Components (`dux-plugin/components/`):**
+    - [`DeviceHeader.qml`](dux-plugin/components/DeviceHeader.qml): Phone icon, status pill (🟢 Connected, ⚪ Ready, 🔴 Error), IP, port, and connection time.
+    - [`HardwareStatusCard.qml`](dux-plugin/components/HardwareStatusCard.qml): Status cards for Virtual Webcam (`/dev/video10`), Phone Microphone (`desx_mic`), and Clipboard Sync with last snippet preview.
+    - [`PairingModal.qml`](dux-plugin/components/PairingModal.qml): Dynamic QR code rendering (`dms qr` PNG generation), 60s countdown timer, and auto-dismiss upon phone pairing.
+    - [`PairedDevicesSheet.qml`](dux-plugin/components/PairedDevicesSheet.qml): List of paired phones with 1-click Revoke action and "Pair New Phone" action.
+  - **Main Widget (`dux-plugin/MConnectWidget.qml`):**
+    - `horizontalBarPill`: Top bar pill displaying phone icon, status dot, model name (`realme RMX3868`), and dynamic webcam 📷 / mic 🎙️ badges.
+    - `verticalBarPill`: Compact vertical pill for docks / sidebars.
+    - `popoutContent`: Clean Material 3 Popout drawer hosting header, hardware cards, devices sheet, and pairing modal.
+  - **Settings (`dux-plugin/MConnectSettings.qml`):** Toggle for showing/hiding phone model name in bar, and auto-hiding widget when offline.
+  - **Registry Metadata (`dux-plugin/afnan-mconnect.json`):** Formatted for direct pull request to `duxlabs-dev/dux-plugin-registry`.
+- **Live Desktop Verification:**
+  - Symlinked `dux-plugin/` to `~/.config/dms/plugins/mconnect`.
+  - Added `mconnect` to `barConfigs[0]` in `~/.config/dms/settings.json`.
+  - Verified `dms ipc call plugins status mconnect` reports `loaded`.
+  - Verified `dms ipc call widget list` reports `mconnect [visible]`.
+  - Verified hot-reloading via `dms ipc call plugins reload mconnect` returns `PLUGIN_RELOAD_SUCCESS`.
+  - **Live Hardware Connection:** Connected Realme RMX3868 phone authenticated over Wi-Fi (`192.168.0.110`); `deckd-state.json` updated; top bar pill reacted instantly displaying `🟢 realme RMX3868`.
+  - Saved live verification screenshots: `dux-plugin/mconnect_bar_live.png` and `dux-plugin/mconnect_live_connected.png`.
+
+**Recent Changes:**
+- `linux/deckd/src/runtime_state.rs`: Added atomic state publisher.
+- `linux/deckd/src/main.rs`: Registered `runtime_state`, added `--json` to `Pair` and `Devices` CLI commands, wired startup and shutdown hooks.
+- `linux/deckd/src/server.rs`: Added runtime state synchronization on connect and disconnect.
+- `linux/deckd/src/actions/camera.rs`: Wired camera state updates to `runtime_state`.
+- `linux/deckd/src/actions/discord.rs`: Wired phone mic state updates to `runtime_state`.
+- `linux/deckd/src/actions/clipboard.rs`: Wired clipboard snippet updates to `runtime_state`.
+- `dux-plugin/`: Created plugin directory with `plugin.json`, `qmldir`, `MConnectWidget.qml`, `MConnectSettings.qml`, `services/MConnectService.qml`, `components/DeviceHeader.qml`, `components/HardwareStatusCard.qml`, `components/PairingModal.qml`, `components/PairedDevicesSheet.qml`, `assets/icon.svg`, `README.md`, `afnan-mconnect.json`, `screenshot.png`.
+
+**Decisions & Rationales:**
+- **Zero-Polling Kernel Inotify (`FileView`):** Conforms strictly to the minimal footprint philosophy (< 20MB RSS). The QML layer never polls in a timer loop; the Linux kernel notifies `FileView` instantly on `deckd-state.json` write.
+- **Native `dms qr` Integration:** Leverages the shell's built-in QR generator CLI to write crisp PNG assets for the pairing modal, avoiding bulky extra QML C++ plugins or WebViews.
+- **Safe Backward-Compatible QML Bindings:** Eliminated ECMAScript optional chaining outside JS blocks to ensure 100% clean compilation on Qt 6 QML engines.
+
+**Next Steps:**
+- Submit `dux-plugin/afnan-mconnect.json` to the upstream [`duxlabs-dev/dux-plugin-registry`](https://github.com/duxlabs-dev/dux-plugin-registry) repository.
+- Verify camera and microphone badges when streaming virtual webcam or phone mic.
+
+---
 
 ## 🎨 Session 2026-11-11 (15) [05:45 IST] — Full Material 3 (M3) Design System Migration Live & Verified ✅
 

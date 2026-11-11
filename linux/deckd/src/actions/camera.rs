@@ -226,6 +226,7 @@ pub async fn start_camera(params: &serde_json::Value) -> Result<String, String> 
     state_lock.stream_port = port;
     state_lock.session_token = Some(session_token.clone());
     IS_CAMERA_ACTIVE.store(true, Ordering::SeqCst);
+    crate::runtime_state::set_camera_active(true, v4l2_device.clone(), resolution.to_string(), fps);
 
     *worker_lock = Some(CameraWorker {
         child,
@@ -337,6 +338,7 @@ async fn stop_camera_internal() {
     state_lock.is_active = false;
     state_lock.session_token = None;
     IS_CAMERA_ACTIVE.store(false, Ordering::SeqCst);
+    crate::runtime_state::set_camera_active(false, String::new(), String::new(), 0);
 }
 
 /// Updates runtime camera controls (lens, torch, zoom ratio).

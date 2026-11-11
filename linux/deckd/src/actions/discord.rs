@@ -761,6 +761,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
             *pacat_lock = Some(child);
         }
         IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
+        crate::runtime_state::set_mic_active(true);
         MIC_CHUNK_COUNTER.store(0, Ordering::SeqCst);
 
         // Reset jitter buffer and reinitialize Opus decoder
@@ -903,6 +904,7 @@ pub async fn write_phone_mic_chunk(chunk: &[u8]) {
 pub async fn stop_phone_mic() -> Result<String, String> {
     switch_recording_stream(false).await;
     IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
+    crate::runtime_state::set_mic_active(false);
 
     {
         let mut abort_lock = FEEDER_ABORT.lock().await;

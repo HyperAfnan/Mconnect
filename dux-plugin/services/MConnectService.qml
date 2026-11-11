@@ -1,0 +1,204 @@
+pragma Singleton
+
+import QtQuick
+import Quickshell
+import Quickshell.Io
+
+Singleton {
+    id: root
+
+    readonly property string stateFilePath: {
+        const runtime = Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000";
+        return runtime + "/deckd-state.json";
+    }
+
+    property var stateData: ({})
+
+    FileView {
+        id: stateWatcher
+        path: root.stateFilePath
+        watchChanges: true
+        printErrors: false
+        onFileChanged: root.reloadState()
+    }
+
+    // Timer fallback in case file is created/recreated after initial load
+    Timer {
+        id: retryTimer
+        interval: 3000
+        repeat: true
+        running: !root.daemonRunning
+        onTriggered: root.reloadState()
+    }
+
+    readonly property bool daemonRunning: (stateData && stateData.running) ? true : false
+    readonly property bool connected: (stateData && stateData.connected) ? true : false
+    readonly property int connectedCount: (stateData && stateData.connected_count) ? stateData.connected_count : 0
+    readonly property var client: (stateData && stateData.client) ? stateData.client : null
+    readonly property string clientName: (client && client.device_name) ? client.device_name : (connected ? "Android Phone" : "")
+    readonly property string clientIp: (client && client.ip) ? client.ip : ""
+    readonly property string clientId: (client && client.device_id) ? client.device_id : ""
+
+    readonly property bool cameraActive: (stateData && stateData.camera && stateData.camera.active) ? true : false
+    readonly property string cameraDevice: (stateData && stateData.camera && stateData.camera.device) ? stateData.camera.device : "/dev/video10"
+    readonly property string cameraResolution: (stateData && stateData.camera && stateData.camera.resolution) ? stateData.camera.resolution : "1920x1080"
+    readonly property int cameraFps: (stateData && stateData.camera && stateData.camera.fps) ? stateData.camera.fps : 30
+
+    readonly property bool micActive: (stateData && stateData.audio && stateData.audio.mic_active) ? true : false
+    readonly property bool headphoneActive: (stateData && stateData.audio && stateData.audio.headphone_active) ? true : false
+    readonly property string lastClipboardSnippet: (stateData && stateData.last_clipboard_snippet) ? stateData.last_clipboard_snippet : ""
+    readonly property int pairedDevicesCount: (stateData && stateData.paired_devices_count) ? stateData.paired_devices_count : 0
+    readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
+    readonly property string daemonId: (stateData && stateData.daemon_id) ? stateData.daemon_id : ""
+
+    // Devices & Pairing state
+    property var pairedDevices: []
+    property bool isLoadingDevices: false
+
+    property var pairingSession: null
+    property bool isPairing: false
+    property string pairingQrPayload: ""
+    property string pairingToken: ""
+    property int pairingExpiresAt: 0
+    property bool qrImageReady: false
+
+    readonly property string qrImagePath: {
+        const runtime = Quickshell.env("XDG_RUNTIME_DIR") || "/tmp";
+        return runtime + "/mconnect-qr.png";
+    }
+
+    Process {
+        id: qrGenProc
+        running: false
+        onExited: exitCode => {
+            if (exitCode === 0) {
+                root.qrImageReady = true;
+            }
+        }
+    }
+
+    // CLI Processes
+    Process {
+        id: listDevicesProc
+        command: ["deckd", "devices", "--json"]
+        running: false
+        stdout: SplitParser {
+            property string accumulator: ""
+            onRead: line => {
+                accumulator += line + "\n";
+            }
+        }
+        onExited: exitCode => {
+            root.isLoadingDevices = false;
+            if (exitCode === 0) {
+                try {
+                    const text = listDevicesProc.stdout.accumulator.trim();
+                    if (text.length > 0) {
+                        root.pairedDevices = JSON.parse(text);
+                    }
+                } catch (e) {
+                    console.warn("[MConnect] Error parsing paired devices JSON:", e);
+                }
+            }
+            listDevicesProc.stdout.accumulator = "";
+        }
+    }
+
+    Process {
+        id: pairProc
+        command: ["deckd", "pair", "--json"]
+        running: false
+        stdout: SplitParser {
+            property string accumulator: ""
+            onRead: line => {
+                accumulator += line + "\n";
+            }
+        }
+        onExited: exitCode => {
+            if (exitCode === 0) {
+                try {
+                    const text = pairProc.stdout.accumulator.trim();
+                    if (text.length > 0) {
+                        const parsed = JSON.parse(text);
+                        root.pairingSession = parsed;
+                        root.pairingQrPayload = parsed.qr_payload || "";
+                        root.pairingToken = parsed.pairing_token || "";
+                        root.pairingExpiresAt = parsed.expires_at || 0;
+                        root.isPairing = true;
+                        root.qrImageReady = false;
+                        if (root.pairingQrPayload.length > 0) {
+                            qrGenProc.command = ["dms", "qr", root.pairingQrPayload, "-o", root.qrImagePath, "--module-size", "6", "--bg", "#ffffff", "--fg", "#000000"];
+                            qrGenProc.running = true;
+                        }
+                    }
+                } catch (e) {
+                    console.warn("[MConnect] Error parsing pair JSON:", e);
+                }
+            }
+            pairProc.stdout.accumulator = "";
+        }
+    }
+
+    Process {
+        id: revokeProc
+        running: false
+        onExited: root.refreshDevices()
+    }
+
+    Process {
+        id: restartProc
+        command: ["systemctl", "--user", "restart", "deckd.service"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+            Qt.callLater(root.refreshDevices);
+        }
+    }
+
+    function reloadState() {
+        try {
+            const raw = stateWatcher.text();
+            if (raw && raw.trim().length > 0) {
+                root.stateData = JSON.parse(raw);
+            }
+        } catch (e) {
+            // File might be mid-write or empty briefly
+        }
+    }
+
+    function refreshDevices() {
+        if (!listDevicesProc.running) {
+            root.isLoadingDevices = true;
+            listDevicesProc.stdout.accumulator = "";
+            listDevicesProc.command = ["deckd", "devices", "--json"];
+            listDevicesProc.running = true;
+        }
+    }
+
+    function startPairing(timeoutSeconds) {
+        const timeout = timeoutSeconds || 60;
+        pairProc.stdout.accumulator = "";
+        pairProc.command = ["deckd", "pair", "--timeout", timeout.toString(), "--json"];
+        pairProc.running = true;
+    }
+
+    function cancelPairing() {
+        root.isPairing = false;
+        root.pairingSession = null;
+        root.pairingQrPayload = "";
+    }
+
+    function revokeDevice(deviceId) {
+        revokeProc.command = ["deckd", "devices", "--revoke", deviceId, "--json"];
+        revokeProc.running = true;
+    }
+
+    function restartDaemon() {
+        restartProc.running = true;
+    }
+
+    Component.onCompleted: {
+        reloadState();
+        refreshDevices();
+    }
+}
