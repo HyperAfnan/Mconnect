@@ -21,10 +21,12 @@ PluginComponent {
     readonly property bool hideWhenOffline: (pluginData && pluginData.hideWhenOffline !== undefined) ? pluginData.hideWhenOffline : false
 
     function updateVisibility() {
-        if (hideWhenOffline && !MConnectService.connected) {
-            setVisibilityOverride(false);
-        } else {
-            clearVisibilityOverride();
+        if (typeof root.setVisibilityOverride === "function") {
+            if (hideWhenOffline && !MConnectService.connected) {
+                root.setVisibilityOverride(false);
+            } else if (typeof root.clearVisibilityOverride === "function") {
+                root.clearVisibilityOverride();
+            }
         }
     }
 
@@ -36,6 +38,64 @@ PluginComponent {
     }
 
     Component.onCompleted: root.updateVisibility()
+
+    // ─────────────────────────────────────────────────────────────
+    // Control Center Widget Integration
+    // ─────────────────────────────────────────────────────────────
+    ccWidgetIcon: {
+        if (!MConnectService.daemonRunning) return "phonelink_off";
+        if (MConnectService.connected) return "smartphone";
+        return "phonelink";
+    }
+    ccWidgetPrimaryText: "MConnect"
+    ccWidgetSecondaryText: {
+        if (!MConnectService.daemonRunning) return "Offline";
+        if (MConnectService.connected) return MConnectService.connectedDeviceName || "Connected";
+        if (MConnectService.isPairing) return "Pairing...";
+        return "Ready";
+    }
+    ccWidgetIsActive: MConnectService.connected
+    ccWidgetIsToggle: false
+    ccDetailHeight: 520
+
+    ccDetailContent: Component {
+        ScrollView {
+            anchors.fill: parent
+            clip: false
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+
+            Column {
+                width: parent.width
+                spacing: Theme.spacingM
+
+                // Pairing Modal overlay when pairing is triggered
+                PairingModal {
+                    visible: MConnectService.isPairing
+                    width: parent.width
+                }
+
+                // Standard Status Views (when not in pairing flow)
+                Column {
+                    visible: !MConnectService.isPairing
+                    width: parent.width
+                    spacing: Theme.spacingM
+
+                    DeviceHeader {
+                        width: parent.width
+                    }
+
+                    HardwareStatusCard {
+                        width: parent.width
+                    }
+
+                    PairedDevicesSheet {
+                        width: parent.width
+                    }
+                }
+            }
+        }
+    }
 
     // ─────────────────────────────────────────────────────────────
     // Horizontal Bar Pill (Top Bar / Panel)

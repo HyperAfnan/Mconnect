@@ -1,11 +1,41 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 10:05:00 IST (Legacy System Tray Removed & Daemon Streamlined ✅)
+2026-11-11 10:15:00 IST (Control Center Integration Added & Verified Live ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🎛️ Session 2026-11-11 (18) [10:15 IST] — Control Center Integration Added & Verified Live ✅
+
+**Objective:**
+Enable first-class native Control Center tile and expandable detail drawer in Dux Modular Shell (`dux-plugin/MConnectWidget.qml`) so that MConnect can be used directly from the Control Center (or moved entirely off the top bar).
+
+**Current State & Live Verification:**
+- **Control Center Implementation (`dux-plugin/MConnectWidget.qml`):**
+  - Wired DMS Control Center properties:
+    - `ccWidgetIcon`: `"smartphone"` / `"phonelink"`
+    - `ccWidgetPrimaryText`: `"MConnect"`
+    - `ccWidgetSecondaryText`: Dynamic phone status (`"Connected"`, `"realme RMX3868"`, `"Pairing..."`, `"Ready"`, or `"Offline"`)
+    - `ccWidgetIsActive`: `MConnectService.connected`
+    - `ccWidgetIsToggle`: `false` (tapping tile directly expands the detail drawer)
+    - `ccDetailHeight`: `520`
+    - `ccDetailContent`: Interactive drawer containing `DeviceHeader`, `HardwareStatusCard`, `PairedDevicesSheet`, and `PairingModal`.
+  - Added safety checks for `setVisibilityOverride` so `PluginComponent.createObject(null)` executes cleanly without throwing during DMS widget capability scans.
+- **Live Verification:**
+  - Tested `dms ipc call control-center open`: verified tile renders in the Control Center grid next to Color Picker displaying `📱 MConnect Connected`.
+  - Tested `dms ipc call control-center openWith plugin_mconnect`: verified full MConnect detail drawer opens with all live device info and controls.
+  - Screenshots captured: `dux-plugin/control_center_live.png` and `dux-plugin/control_center_detail_live.png`.
+
+**Recent Changes:**
+- `dux-plugin/MConnectWidget.qml`: Added `ccWidget*` and `ccDetailContent` properties for native Control Center integration; guarded `setVisibilityOverride`.
+
+**Next Steps:**
+- Determine if the user prefers keeping MConnect in **both** the top bar and Control Center, or moving it **exclusively** to the Control Center.
+- Submit `dux-plugin/afnan-mconnect.json` to the upstream [`duxlabs-dev/dux-plugin-registry`](https://github.com/duxlabs-dev/dux-plugin-registry) repository.
+
+---
 
 ## 🧹 Session 2026-11-11 (17) [10:05 IST] — Legacy System Tray Removed (`ksni` eliminated) ✅
 
