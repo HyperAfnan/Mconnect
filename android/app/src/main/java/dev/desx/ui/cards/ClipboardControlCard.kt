@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
@@ -17,7 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -34,13 +33,21 @@ fun ClipboardControlCard(
     onPullClipboard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DeckSurface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, if (isSyncEnabled && isConnected) DeckAccent else DeckBorder),
+    val borderColor = if (isSyncEnabled && isConnected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             // Header Row: Clipboard icon + Title + Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -51,33 +58,39 @@ fun ClipboardControlCard(
                     Icon(
                         imageVector = Icons.Filled.ContentPaste,
                         contentDescription = "Clipboard Sync",
-                        tint = if (isSyncEnabled && isConnected) DeckAccent else DeckTextSecondary,
+                        tint = if (isSyncEnabled && isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Clipboard Sync",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = DeckTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                // Status Badge
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = when {
-                        !isConnected -> DeckSurfaceVariant
-                        isSyncEnabled -> DeckSuccess.copy(alpha = 0.15f)
-                        else -> DeckWarning.copy(alpha = 0.15f)
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            !isConnected -> DeckBorder
-                            isSyncEnabled -> DeckSuccess.copy(alpha = 0.4f)
-                            else -> DeckWarning.copy(alpha = 0.4f)
-                        }
+                // Status Badge using M3 extended tokens
+                val (badgeBg, badgeText, statusDot) = when {
+                    !isConnected -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        MaterialTheme.colorScheme.outline
                     )
+                    isSyncEnabled -> Triple(
+                        MaterialTheme.extendedColorScheme.successContainer,
+                        MaterialTheme.extendedColorScheme.onSuccessContainer,
+                        MaterialTheme.extendedColorScheme.success
+                    )
+                    else -> Triple(
+                        MaterialTheme.extendedColorScheme.warningContainer,
+                        MaterialTheme.extendedColorScheme.onWarningContainer,
+                        MaterialTheme.extendedColorScheme.warning
+                    )
+                }
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = badgeBg
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -87,13 +100,7 @@ fun ClipboardControlCard(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !isConnected -> DeckTextSecondary
-                                        isSyncEnabled -> DeckSuccess
-                                        else -> DeckWarning
-                                    }
-                                )
+                                .background(statusDot)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
@@ -103,11 +110,7 @@ fun ClipboardControlCard(
                                 else -> "Paused"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = when {
-                                !isConnected -> DeckTextSecondary
-                                isSyncEnabled -> DeckSuccess
-                                else -> DeckWarning
-                            }
+                            color = badgeText
                         )
                     }
                 }
@@ -137,7 +140,7 @@ fun ClipboardControlCard(
                         Text(
                             text = "\"$preview\"",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = DeckTextPrimary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -145,19 +148,19 @@ fun ClipboardControlCard(
                         Text(
                             text = "$directionLabel • $formattedTime (${lastSyncedText.length} chars)",
                             style = MaterialTheme.typography.bodySmall,
-                            color = DeckTextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
                         Text(
                             text = "Auto-syncs clipboard between desktop and phone",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = DeckTextSecondary
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "Copies on either device mirror automatically",
                             style = MaterialTheme.typography.bodySmall,
-                            color = DeckTextSecondary.copy(alpha = 0.7f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                         )
                     }
                 }
@@ -167,33 +170,25 @@ fun ClipboardControlCard(
                 Switch(
                     checked = isSyncEnabled && isConnected,
                     onCheckedChange = { onToggleSync() },
-                    enabled = isConnected,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = M3OnPrimary,
-                        checkedTrackColor = DeckAccent,
-                        uncheckedThumbColor = DeckTextSecondary,
-                        uncheckedTrackColor = DeckSurfaceVariant
-                    )
+                    enabled = isConnected
                 )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Action Buttons Row: Manual Push and Pull
+            // Action Buttons Row: Manual Push and Pull using FilledTonalButton
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                FilledTonalButton(
                     onClick = onPushClipboard,
                     enabled = isConnected,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DeckAccent.copy(alpha = 0.2f),
-                        contentColor = DeckAccent,
-                        disabledContainerColor = DeckSurfaceVariant,
-                        disabledContentColor = DeckTextSecondary.copy(alpha = 0.4f)
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                     ),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -214,13 +209,7 @@ fun ClipboardControlCard(
                 FilledTonalButton(
                     onClick = onPullClipboard,
                     enabled = isConnected,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = DeckSurfaceVariant,
-                        contentColor = DeckTextPrimary,
-                        disabledContainerColor = DeckSurfaceVariant,
-                        disabledContentColor = DeckTextSecondary.copy(alpha = 0.4f)
-                    ),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = MaterialTheme.shapes.small,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)

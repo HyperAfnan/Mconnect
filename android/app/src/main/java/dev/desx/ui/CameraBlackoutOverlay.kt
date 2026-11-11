@@ -19,7 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.desx.ui.theme.M3Success
+import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun CameraBlackoutOverlay(
@@ -84,13 +84,13 @@ fun CameraBlackoutOverlay(
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(M3Success)
+                        .background(MaterialTheme.extendedColorScheme.success)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = "VIRTUAL CAMERA LIVE",
                     color = Color(0xFFCCCCCC),
-                    fontSize = 14.sp,
+                    style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 1.5.sp
                 )
@@ -100,20 +100,20 @@ fun CameraBlackoutOverlay(
 
             Text(
                 text = "1080p @ 30fps • Low-Power OLED Studio Mode",
-                color = Color(0xFF666666),
-                fontSize = 12.sp
+                color = Color(0xFF888888),
+                style = MaterialTheme.typography.bodySmall
             )
 
             Spacer(modifier = Modifier.height(24.dp))
 
             Surface(
                 color = Color(0xFF141414),
-                shape = RoundedCornerShape(20.dp)
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(
                     text = "Double-tap anywhere to wake deck",
                     color = Color(0xFF888888),
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }

@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -25,12 +25,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.desx.notifications.DeckNotificationListenerService
 import dev.desx.notifications.NotificationFilterManager
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -116,8 +115,8 @@ fun NotificationFilterSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = DeckDarkBg,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = DeckTextSecondary) }
+        containerColor = MaterialTheme.colorScheme.surface,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurfaceVariant) }
     ) {
         Column(
             modifier = Modifier
@@ -134,18 +133,22 @@ fun NotificationFilterSheet(
                 Column {
                     Text(
                         text = "Notification Sync",
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            color = DeckTextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = "Forward and filter alerts to Arch Linux",
-                        style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = DeckTextSecondary)
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -153,10 +156,12 @@ fun NotificationFilterSheet(
 
             // Permission Warning Card
             if (!isPermissionGranted) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = DeckWarning.copy(alpha = 0.15f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, DeckWarning.copy(alpha = 0.4f)),
+                OutlinedCard(
+                    colors = CardDefaults.outlinedCardColors(
+                        containerColor = MaterialTheme.extendedColorScheme.warningContainer.copy(alpha = 0.4f)
+                    ),
+                    border = BorderStroke(1.dp, MaterialTheme.extendedColorScheme.warning.copy(alpha = 0.5f)),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -166,21 +171,21 @@ fun NotificationFilterSheet(
                         Icon(
                             Icons.Default.Warning,
                             contentDescription = "Permission Warning",
-                            tint = DeckWarning,
+                            tint = MaterialTheme.extendedColorScheme.warning,
                             modifier = Modifier.size(28.dp)
                         )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Notification Access Required",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = DeckWarning
-                                )
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.extendedColorScheme.warning
                             )
                             Text(
                                 text = "Allow MConnect to access notifications in Android Settings.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -191,10 +196,17 @@ fun NotificationFilterSheet(
                                     context.startActivity(intent)
                                 } catch (_: Exception) {}
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = DeckWarning),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.extendedColorScheme.warning,
+                                contentColor = MaterialTheme.extendedColorScheme.onWarning
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("Grant", color = DeckDarkBg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(
+                                "Grant",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -202,9 +214,12 @@ fun NotificationFilterSheet(
             }
 
             // Global Toggles Card
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = DeckSurface,
+            OutlinedCard(
+                shape = MaterialTheme.shapes.medium,
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -217,29 +232,23 @@ fun NotificationFilterSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Master Notification Sync",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DeckTextPrimary
-                                )
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = if (masterEnabled) "Syncing notifications to desktop" else "All sync paused",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = if (masterEnabled) DeckSuccess else DeckTextSecondary
-                                )
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (masterEnabled) MaterialTheme.extendedColorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = masterEnabled,
-                            onCheckedChange = { filterManager.setMasterEnabled(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = DeckTextPrimary,
-                                checkedTrackColor = DeckAccent
-                            )
+                            onCheckedChange = { filterManager.setMasterEnabled(it) }
                         )
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = DeckSurfaceVariant)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Ignore Ongoing Toggle
                     Row(
@@ -250,27 +259,23 @@ fun NotificationFilterSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Ignore Ongoing & Background Alerts",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DeckTextPrimary
-                                )
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Filters media controls, pedometers, and download progress",
-                                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = ignoreOngoing,
-                            onCheckedChange = { filterManager.setIgnoreOngoing(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = DeckTextPrimary,
-                                checkedTrackColor = DeckAccent
-                            )
+                            onCheckedChange = { filterManager.setIgnoreOngoing(it) }
                         )
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = DeckSurfaceVariant)
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
                     // Privacy Mode Toggle
                     Row(
@@ -281,23 +286,19 @@ fun NotificationFilterSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Privacy Mode (Mask Message Body)",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DeckTextPrimary
-                                )
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = "Hides text preview on desktop for privacy",
-                                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
                             checked = privacyMode,
-                            onCheckedChange = { filterManager.setPrivacyMode(it) },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = DeckTextPrimary,
-                                checkedTrackColor = DeckAccent
-                            )
+                            onCheckedChange = { filterManager.setPrivacyMode(it) }
                         )
                     }
                 }
@@ -313,10 +314,9 @@ fun NotificationFilterSheet(
             ) {
                 Text(
                     text = "App Filtering (${installedApps.size - blockedPackages.size} / ${installedApps.size} allowed)",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        color = DeckTextPrimary,
-                        fontWeight = FontWeight.Bold
-                    ),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
 
@@ -325,13 +325,23 @@ fun NotificationFilterSheet(
                         onClick = { filterManager.allowAll() },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("Allow All", color = DeckAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Allow All",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                     TextButton(
                         onClick = { filterManager.blockAll(installedApps.map { it.packageName }) },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Text("Block All", color = DeckDanger, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Block All",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -343,24 +353,40 @@ fun NotificationFilterSheet(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("Search installed applications...", color = DeckTextSecondary) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = DeckTextSecondary) },
+                placeholder = {
+                    Text(
+                        "Search installed applications...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear", tint = DeckTextSecondary)
+                            Icon(
+                                Icons.Default.Clear,
+                                contentDescription = "Clear",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(10.dp),
+                shape = MaterialTheme.shapes.small,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = DeckAccent,
-                    unfocusedBorderColor = DeckSurfaceVariant,
-                    focusedContainerColor = DeckSurface,
-                    unfocusedContainerColor = DeckSurface,
-                    focusedTextColor = DeckTextPrimary,
-                    unfocusedTextColor = DeckTextPrimary
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                 )
             )
 
@@ -374,7 +400,7 @@ fun NotificationFilterSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator(color = DeckAccent)
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
             } else if (filteredApps.isEmpty()) {
                 Box(
@@ -383,7 +409,11 @@ fun NotificationFilterSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("No matching applications found", color = DeckTextSecondary)
+                    Text(
+                        "No matching applications found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
                 LazyColumn(
@@ -413,8 +443,8 @@ fun AppFilterRow(
     onToggle: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (isAllowed) DeckSurface else DeckSurface.copy(alpha = 0.5f),
+        shape = MaterialTheme.shapes.small,
+        color = if (isAllowed) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f),
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onToggle() }
@@ -447,13 +477,13 @@ fun AppFilterRow(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(DeckSurfaceVariant),
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Default.Notifications,
                         contentDescription = null,
-                        tint = DeckTextSecondary,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -464,18 +494,15 @@ fun AppFilterRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = app.appName,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isAllowed) DeckTextPrimary else DeckTextSecondary
-                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isAllowed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
                 Text(
                     text = app.packageName,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 11.sp,
-                        color = DeckTextSecondary
-                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
@@ -484,10 +511,8 @@ fun AppFilterRow(
                 checked = isAllowed,
                 onCheckedChange = { onToggle() },
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = DeckTextPrimary,
-                    checkedTrackColor = DeckSuccess,
-                    uncheckedThumbColor = DeckTextSecondary,
-                    uncheckedTrackColor = DeckSurfaceVariant
+                    checkedTrackColor = MaterialTheme.extendedColorScheme.success,
+                    checkedThumbColor = MaterialTheme.colorScheme.surface
                 )
             )
         }

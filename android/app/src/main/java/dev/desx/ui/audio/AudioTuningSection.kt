@@ -15,7 +15,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.desx.audio.MicSourceMode
-import dev.desx.ui.theme.*
 
 @Composable
 fun AudioTuningSection(
@@ -48,15 +47,14 @@ fun AudioTuningSection(
             val dbFormatted = String.format(java.util.Locale.US, "%.1f", dbValue)
             Text(
                 text = "Volume Boost",
-                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
                 text = "$gainPercent% (${if (dbValue >= 0) "+" else ""}$dbFormatted dB)",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = DeckAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
             )
         }
         Slider(
@@ -65,9 +63,9 @@ fun AudioTuningSection(
             valueRange = 0.5f..3.0f,
             steps = 24,
             colors = SliderDefaults.colors(
-                thumbColor = DeckAccent,
-                activeTrackColor = DeckAccent,
-                inactiveTrackColor = DeckSurfaceVariant
+                thumbColor = MaterialTheme.colorScheme.primary,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -78,7 +76,7 @@ fun AudioTuningSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
+                .clip(MaterialTheme.shapes.small)
                 .clickable { showAudioTuning = !showAudioTuning }
                 .padding(vertical = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -88,43 +86,37 @@ fun AudioTuningSection(
                 Icon(
                     Icons.Default.Tune,
                     contentDescription = null,
-                    tint = DeckAccent,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Audio Tuning & DSP Settings",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        color = DeckAccent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium
                 )
             }
             Text(
                 text = if (showAudioTuning) "▲ Hide" else "▼ Show",
-                style = MaterialTheme.typography.bodySmall.copy(
-                    color = DeckTextSecondary,
-                    fontSize = 11.sp
-                )
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
         if (showAudioTuning) {
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = DeckSurfaceVariant.copy(alpha = 0.5f),
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Text(
                         text = "Mic Pickup Mode",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = DeckTextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
@@ -135,27 +127,27 @@ fun AudioTuningSection(
                         FilterChip(
                             selected = isFarField,
                             onClick = { onSetMicSourceMode(MicSourceMode.CAMCORDER) },
-                            label = { Text("Desk (Far-Field)", fontSize = 11.sp) },
+                            label = { Text("Desk (Far-Field)", style = MaterialTheme.typography.labelSmall) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
-                                selectedLabelColor = DeckAccent
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             modifier = Modifier.weight(1f)
                         )
                         FilterChip(
                             selected = !isFarField,
                             onClick = { onSetMicSourceMode(MicSourceMode.MIC) },
-                            label = { Text("Handset (Close)", fontSize = 11.sp) },
+                            label = { Text("Handset (Close)", style = MaterialTheme.typography.labelSmall) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = DeckAccent.copy(alpha = 0.25f),
-                                selectedLabelColor = DeckAccent
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             ),
                             modifier = Modifier.weight(1f)
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
-                    HorizontalDivider(color = DeckDarkBg.copy(alpha = 0.5f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
@@ -166,18 +158,14 @@ fun AudioTuningSection(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Noise Suppression",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Hardware DSP filter for fans & hum",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextSecondary,
-                                    fontSize = 10.sp
-                                )
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
@@ -197,18 +185,14 @@ fun AudioTuningSection(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Echo Cancellation (AEC)",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Removes desktop speaker reflections",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextSecondary,
-                                    fontSize = 10.sp
-                                )
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(
@@ -228,18 +212,14 @@ fun AudioTuningSection(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Spectral Noise Gate",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
                             )
                             Text(
                                 text = "Smoothly cuts silence below room floor",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    color = DeckTextSecondary,
-                                    fontSize = 10.sp
-                                )
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Switch(

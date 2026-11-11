@@ -11,8 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun MicLevelMeter(
@@ -28,13 +27,12 @@ fun MicLevelMeter(
         ) {
             Text(
                 text = "Mic Input Level",
-                style = MaterialTheme.typography.bodySmall.copy(color = DeckTextSecondary, fontSize = 11.sp)
+                style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
             )
             Text(
                 text = if (level > 0.05f) "Transmitting voice" else "Idle / Silence",
                 style = MaterialTheme.typography.bodySmall.copy(
-                    color = if (level > 0.05f) DeckSuccess else DeckTextSecondary,
-                    fontSize = 11.sp,
+                    color = if (level > 0.05f) MaterialTheme.extendedColorScheme.success else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold
                 )
             )
@@ -46,8 +44,8 @@ fun MicLevelMeter(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp)),
-            color = if (level > 0.7f) DeckDanger else DeckSuccess,
-            trackColor = DeckSurfaceVariant,
+            color = if (level > 0.7f) MaterialTheme.colorScheme.error else MaterialTheme.extendedColorScheme.success,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant,
         )
     }
 }

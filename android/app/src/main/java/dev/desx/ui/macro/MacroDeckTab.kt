@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.Icon
@@ -19,7 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.desx.model.DeckTile
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun MacroDeckTab(
@@ -39,9 +38,9 @@ fun MacroDeckTab(
         // Ambient quick-status banners if active background hardware is engaged
         if (isCameraStreaming) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = DeckSuccess.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, DeckSuccess.copy(alpha = 0.4f)),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.extendedColorScheme.successContainer,
+                border = BorderStroke(1.dp, MaterialTheme.extendedColorScheme.success.copy(alpha = 0.4f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
@@ -57,20 +56,20 @@ fun MacroDeckTab(
                             modifier = Modifier
                                 .size(8.dp)
                                 .clip(CircleShape)
-                                .background(DeckSuccess)
+                                .background(MaterialTheme.extendedColorScheme.success)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Virtual Camera LIVE ($cameraResolution)",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = DeckSuccess
+                                color = MaterialTheme.extendedColorScheme.onSuccessContainer
                             )
                         )
                     }
                     Text(
                         text = "Manage in Tools ▾",
-                        style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary)
+                        style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                     )
                 }
             }
@@ -78,9 +77,9 @@ fun MacroDeckTab(
 
         if (isDiscordMicActive) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = DeckAccent.copy(alpha = 0.15f),
-                border = BorderStroke(1.dp, DeckAccent.copy(alpha = 0.4f)),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
@@ -95,7 +94,7 @@ fun MacroDeckTab(
                         Icon(
                             Icons.Default.Mic,
                             contentDescription = null,
-                            tint = DeckAccent,
+                            tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -103,13 +102,13 @@ fun MacroDeckTab(
                             text = "Phone Microphone LIVE",
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = DeckAccent
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         )
                     }
                     Text(
                         text = "Manage in Tools ▾",
-                        style = MaterialTheme.typography.labelSmall.copy(color = DeckTextSecondary)
+                        style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                     )
                 }
             }

@@ -1,11 +1,71 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 05:20:34 IST (DeckScreen Decomposition & Modular Refactor Live ✅)
+2026-11-11 05:40:00 IST (Material 3 Full Design System Migration Live & Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01…SEC-08**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🎨 Session 2026-11-11 (15) [05:40 IST] — Full Material 3 (M3) Design System Migration Live & Verified ✅
+
+**Objective:**
+Execute the complete Material 3 (M3) design system migration plan documented in `m3_design_system_plan.md`: eliminate all hardcoded legacy `Deck*` colors and ad-hoc shapes across the entire Android app; introduce dynamic semantic token extensions (`ExtendedColorScheme` for `success`, `warning`, `info`); convert all custom surfaces/cards to canonical M3 `OutlinedCard`, `FilterChip`, `AssistChip`, and `FilledTonalButton`; enable Android 12+ dynamic wallpaper theming (`dynamicDarkColorScheme`); and verify on live hardware.
+
+**Current State & Live Verification:**
+- **Android Application (`dev.desx.ui`):**
+  - **M3 Extended Color Scheme (`dev.desx.ui.theme.ExtendedColors.kt`):**
+    - Created `ExtendedColorScheme` data class providing semantic tokens: `success`, `onSuccess`, `successContainer`, `onSuccessContainer`, `warning`, `onWarning`, `warningContainer`, `onWarningContainer`, `info`, `onInfo`, `infoContainer`, `onInfoContainer`.
+    - Wired through `LocalExtendedColorScheme` and `MaterialTheme.extendedColorScheme` extension property.
+  - **Theme Modernization (`dev.desx.ui.theme.Theme.kt` & `Type.kt`):**
+    - Enabled `dynamicColor = true` by default on Android 12+ (API 31+) with fallback to canonical `M3DarkColorScheme`.
+    - Removed hardcoded static text colors from `Type.kt` so Compose text naturally inherits `LocalContentColor.current`.
+  - **100% Component Migration across UI:**
+    - [`DeckHeader.kt`](android/app/src/main/java/dev/desx/ui/components/DeckHeader.kt): M3 `TopAppBar`, pulsing `MaterialTheme.extendedColorScheme.success` status dot, M3 `AssistChip` RAM telemetry pill.
+    - [`DeckScreen.kt`](android/app/src/main/java/dev/desx/ui/DeckScreen.kt): M3 `TabRow` with `PrimaryTabRow` styled indicator, `HorizontalDivider(outlineVariant)`, and theme-backed background.
+    - [`MacroDeckTab.kt`](android/app/src/main/java/dev/desx/ui/macro/MacroDeckTab.kt) & [`DeckTileButton.kt`](android/app/src/main/java/dev/desx/ui/macro/DeckTileButton.kt): `OutlinedCard` with `MaterialTheme.shapes.large`, dynamic micro-borders, and tactile keycap styling.
+    - [`BluetoothAudioCard.kt`](android/app/src/main/java/dev/desx/ui/cards/BluetoothAudioCard.kt): M3 `OutlinedCard` with dynamic outline highlighting and `successContainer` active status badge.
+    - [`CameraControlCard.kt`](android/app/src/main/java/dev/desx/ui/cards/CameraControlCard.kt): M3 `FilledTonalIconButton` controls, primary `Slider`, and semantic status chips.
+    - [`ClipboardControlCard.kt`](android/app/src/main/java/dev/desx/ui/cards/ClipboardControlCard.kt): M3 `OutlinedCard`, `FilledTonalButton` push/pull buttons, and status indicator badge.
+    - [`DiscordVcCard.kt`](android/app/src/main/java/dev/desx/ui/cards/DiscordVcCard.kt): M3 `OutlinedCard`, `FilterChip` pickup mode toggles, and unified sliders.
+    - [`NotificationSyncCard.kt`](android/app/src/main/java/dev/desx/ui/cards/NotificationSyncCard.kt): M3 `OutlinedButton`, M3 `Switch`, and semantic status labels.
+    - [`ObsStudioCard.kt`](android/app/src/main/java/dev/desx/ui/cards/ObsStudioCard.kt): M3 `FilterChip` scene selector pills and tonal status toggles.
+    - [`AudioTuningSection.kt`](android/app/src/main/java/dev/desx/ui/audio/AudioTuningSection.kt) & [`MicLevelMeter.kt`](android/app/src/main/java/dev/desx/ui/audio/MicLevelMeter.kt): M3 `Slider`, M3 `FilterChip`, M3 `Switch`, and dynamic VU ladder colors.
+    - [`SystemMetricsSheet.kt`](android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt): M3 `ModalBottomSheet`, `OutlinedCard`, `LinearProgressIndicator`, and `FilledTonalButton(errorContainer)`.
+    - [`NotificationFilterSheet.kt`](android/app/src/main/java/dev/desx/ui/sheets/NotificationFilterSheet.kt): M3 `ModalBottomSheet`, M3 `OutlinedTextField`, M3 `Switch`, and tonal cards.
+    - [`DiscoveryScreen.kt`](android/app/src/main/java/dev/desx/ui/DiscoveryScreen.kt) & [`PairingScreen.kt`](android/app/src/main/java/dev/desx/ui/PairingScreen.kt): M3 `ExtendedFloatingActionButton`, `OutlinedCard`, and viewfinder styling.
+    - [`CameraBlackoutOverlay.kt`](android/app/src/main/java/dev/desx/ui/CameraBlackoutOverlay.kt): Clean M3 typography and semantic tokens.
+  - **Build & Verification:**
+    - Kotlin release compilation: Clean pass (`BUILD SUCCESSFUL in 24s`).
+    - Full release APK packaging: Clean pass (`BUILD SUCCESSFUL in 1m 13s`).
+    - Stopped Gradle daemons (`./android/gradlew -p android --stop`).
+    - Signed release APK via `apksigner` with debug keystore.
+    - Deployed to Realme RMX3868 device (`adb install -r`).
+- **Live Device Verification:**
+  - Phone reconnected to daemon in 80ms (`33253c55-8489-4a3e-89af-0fc07fa5fa28`).
+  - Captured screenshots on device:
+    - `m3_tab0_tools.png`: Tab 0 Tools & Devices with canonical M3 OutlinedCards, switches, and chips.
+    - `m3_tab1_macro.png`: Tab 1 Macro Deck with tactile M3 large-radius keycaps and high-contrast icon squircle glyphs.
+    - `m3_metrics_sheet_live.png`: High RAM Tasks M3 modal bottom sheet with PID chips, error/warning progress bars, and End buttons.
+    - `m3_filter_sheet_live.png`: Notification Sync M3 modal bottom sheet with search, per-app toggles, and allow/block actions.
+- **Linux Control Daemon (`linux/deckd`):**
+  - Memory: 10.1 MB RSS (`PID 2131345`), well under the 20MB limit.
+  - Rust unit tests: **43/43 passing** (`cargo test`).
+
+**Recent Changes:**
+- Added `ExtendedColors.kt` with `ExtendedColorScheme`.
+- Refactored `AudioTuningSection.kt`, `SystemMetricsSheet.kt`, `NotificationFilterSheet.kt`, `DiscoveryScreen.kt`, `PairingScreen.kt`, `CameraBlackoutOverlay.kt`, `Type.kt`, `Theme.kt`, `DeckScreen.kt`, `DeckHeader.kt`, `DeckTileButton.kt`, `MacroDeckTab.kt`, `MicLevelMeter.kt`, `BluetoothAudioCard.kt`, `CameraControlCard.kt`, `ClipboardControlCard.kt`, `DiscordVcCard.kt`, `NotificationSyncCard.kt`, `ObsStudioCard.kt`.
+- Verified zero static `Deck*` usages in all active UI composables.
+
+**Decisions & Rationales:**
+- **Dynamic Theming Support:** Moving from hardcoded static colors to `MaterialTheme.colorScheme` and `MaterialTheme.extendedColorScheme` enables Android 12+ wallpaper dynamic color adaptation while preserving dark mode contrast.
+- **Canonical M3 Components:** Replacing ad-hoc surfaces with `OutlinedCard`, `FilterChip`, and `FilledTonalButton` provides native ripple, elevation, and accessibility behavior out of the box.
+
+**Next Steps:**
+- Address any remaining open bugs in `bugs.md` (e.g. `LIF-01`, `CON-01`).
+- Maintain < 20MB daemon RSS footprint.
+
+---
 
 ## 🗂️ Session 2026-11-11 (14) [05:20 IST] — DeckScreen Architecture Plan Fully Implemented into Modular Subpackages ✅
 

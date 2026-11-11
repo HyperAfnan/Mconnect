@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material3.*
@@ -16,7 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.desx.model.AudioRoutingStateData
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun BluetoothAudioCard(
@@ -25,13 +24,21 @@ fun BluetoothAudioCard(
     onRouteNow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DeckSurface),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, if (audioRoutingState.isActiveOutput) DeckAccent else DeckBorder),
+    val borderColor = if (audioRoutingState.isActiveOutput) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column(modifier = Modifier.padding(16.dp)) {
             // Header Row: Bluetooth icon + Title + Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -48,33 +55,39 @@ fun BluetoothAudioCard(
                     Icon(
                         imageVector = Icons.Filled.Headphones,
                         contentDescription = headerTitle,
-                        tint = if (audioRoutingState.isActiveOutput) DeckAccent else DeckTextSecondary,
+                        tint = if (audioRoutingState.isActiveOutput) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = headerTitle,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = DeckTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
 
-                // Status Badge
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = when {
-                        audioRoutingState.isActiveOutput -> DeckSuccess.copy(alpha = 0.15f)
-                        audioRoutingState.isConnected -> DeckWarning.copy(alpha = 0.15f)
-                        else -> DeckSurfaceVariant
-                    },
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            audioRoutingState.isActiveOutput -> DeckSuccess.copy(alpha = 0.4f)
-                            audioRoutingState.isConnected -> DeckWarning.copy(alpha = 0.4f)
-                            else -> DeckBorder
-                        }
+                // Status Badge using M3 tonal container tokens
+                val (badgeBg, badgeText, statusDot) = when {
+                    audioRoutingState.isActiveOutput -> Triple(
+                        MaterialTheme.extendedColorScheme.successContainer,
+                        MaterialTheme.extendedColorScheme.onSuccessContainer,
+                        MaterialTheme.extendedColorScheme.success
                     )
+                    audioRoutingState.isConnected -> Triple(
+                        MaterialTheme.extendedColorScheme.warningContainer,
+                        MaterialTheme.extendedColorScheme.onWarningContainer,
+                        MaterialTheme.extendedColorScheme.warning
+                    )
+                    else -> Triple(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.colorScheme.onSurfaceVariant,
+                        MaterialTheme.colorScheme.outline
+                    )
+                }
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = badgeBg
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -84,13 +97,7 @@ fun BluetoothAudioCard(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        audioRoutingState.isActiveOutput -> DeckSuccess
-                                        audioRoutingState.isConnected -> DeckWarning
-                                        else -> DeckTextSecondary
-                                    }
-                                )
+                                .background(statusDot)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
@@ -100,11 +107,7 @@ fun BluetoothAudioCard(
                                 else -> "Disconnected"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = when {
-                                audioRoutingState.isActiveOutput -> DeckSuccess
-                                audioRoutingState.isConnected -> DeckWarning
-                                else -> DeckTextSecondary
-                            }
+                            color = badgeText
                         )
                     }
                 }
@@ -122,7 +125,7 @@ fun BluetoothAudioCard(
                     Text(
                         text = audioRoutingState.deviceName ?: "No headphones detected",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = DeckTextPrimary,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
                     )
                     Spacer(modifier = Modifier.height(2.dp))
@@ -141,7 +144,7 @@ fun BluetoothAudioCard(
                             "Scans every ${audioRoutingState.checkIntervalSecs}s for Bluetooth or Wired headphones"
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = DeckTextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -149,11 +152,7 @@ fun BluetoothAudioCard(
                     Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalButton(
                         onClick = onRouteNow,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = DeckAccent.copy(alpha = 0.15f),
-                            contentColor = DeckAccent
-                        ),
-                        shape = RoundedCornerShape(8.dp),
+                        shape = MaterialTheme.shapes.small,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.height(32.dp)
                     ) {
@@ -165,7 +164,7 @@ fun BluetoothAudioCard(
             Spacer(modifier = Modifier.height(10.dp))
 
             // Auto-Route Toggle Row
-            HorizontalDivider(color = DeckBorder.copy(alpha = 0.6f), thickness = 0.5.dp)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -179,24 +178,18 @@ fun BluetoothAudioCard(
                     Text(
                         text = "Auto Audio Routing",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                        color = DeckTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = if (audioRoutingState.enabled) "Automatically switches output on connection" else "Auto-switching disabled (manual mode)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = DeckTextSecondary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 Switch(
                     checked = audioRoutingState.enabled,
-                    onCheckedChange = { onToggleAutoRoute() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = M3OnPrimary,
-                        checkedTrackColor = DeckAccent,
-                        uncheckedThumbColor = DeckTextSecondary,
-                        uncheckedTrackColor = DeckSurfaceVariant
-                    )
+                    onCheckedChange = { onToggleAutoRoute() }
                 )
             }
         }

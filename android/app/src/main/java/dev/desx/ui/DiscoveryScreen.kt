@@ -1,13 +1,12 @@
 package dev.desx.ui
 
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -24,7 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.desx.model.DiscoveredDeck
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,14 +42,14 @@ fun DiscoveryScreen(
                     Column {
                         Text(
                             text = "MConnect",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = DeckAccent
-                            )
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
                         )
                         Text(
                             text = "Arch Linux Control Deck",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
@@ -59,25 +58,25 @@ fun DiscoveryScreen(
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh Discovery",
-                            tint = DeckAccent
+                            tint = MaterialTheme.colorScheme.primary
                         )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = DeckDarkBg
+                    containerColor = MaterialTheme.colorScheme.background
                 )
             )
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = onOpenQrScanner,
-                containerColor = DeckAccent,
-                contentColor = M3OnPrimary,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 icon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null) },
                 text = { Text("Scan QR Code", fontWeight = FontWeight.Bold) }
             )
         },
-        containerColor = DeckDarkBg
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             modifier = Modifier
@@ -95,10 +94,9 @@ fun DiscoveryScreen(
             } else {
                 Text(
                     text = "DISCOVERED MACHINES (${decks.size})",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = DeckTextSecondary
-                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
 
@@ -139,10 +137,12 @@ fun DiscoveryStatusBanner(isSearching: Boolean) {
         label = "radar_scale"
     )
 
-    Surface(
-        color = DeckSurface,
-        shape = RoundedCornerShape(12.dp),
-        border = CardDefaults.outlinedCardBorder(),
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+        ),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -154,7 +154,7 @@ fun DiscoveryStatusBanner(isSearching: Boolean) {
                     .size(16.dp)
                     .scale(if (isSearching) scale else 1f)
                     .clip(CircleShape)
-                    .background(if (isSearching) DeckAccent else DeckTextSecondary)
+                    .background(if (isSearching) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             )
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -162,11 +162,13 @@ fun DiscoveryStatusBanner(isSearching: Boolean) {
             Column {
                 Text(
                     text = if (isSearching) "Searching LAN for _deck._tcp" else "LAN Discovery Idle",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp)
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = if (isSearching) "Listening for mDNS beacons on local Wi-Fi" else "Tap refresh to scan again",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -179,10 +181,12 @@ fun DeckItemCard(
     isPaired: Boolean,
     onActionClick: () -> Unit
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DeckSurface),
-        shape = RoundedCornerShape(14.dp),
-        border = CardDefaults.outlinedCardBorder(),
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ),
+        shape = MaterialTheme.shapes.medium,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -195,14 +199,14 @@ fun DeckItemCard(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(DeckSurfaceVariant),
+                            .clip(MaterialTheme.shapes.small)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Computer,
                             contentDescription = null,
-                            tint = if (isPaired) DeckSuccess else DeckAccent
+                            tint = if (isPaired) MaterialTheme.extendedColorScheme.success else MaterialTheme.colorScheme.primary
                         )
                     }
 
@@ -211,27 +215,28 @@ fun DeckItemCard(
                     Column {
                         Text(
                             text = deck.instanceName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = deck.endpoint,
-                            style = MaterialTheme.typography.labelSmall.copy(color = DeckAccent)
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                 }
 
                 // Paired / Unpaired badge
                 Surface(
-                    color = if (isPaired) DeckSuccess.copy(alpha = 0.15f) else DeckWarning.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(20.dp)
+                    color = if (isPaired) MaterialTheme.extendedColorScheme.successContainer else MaterialTheme.extendedColorScheme.warningContainer,
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         text = if (isPaired) "PAIRED" else "UNPAIRED",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (isPaired) DeckSuccess else DeckWarning,
-                            fontSize = 10.sp
-                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isPaired) MaterialTheme.extendedColorScheme.onSuccessContainer else MaterialTheme.extendedColorScheme.onWarningContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -241,10 +246,9 @@ fun DeckItemCard(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "ID: ${deck.daemonId.take(18)}...",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp
-                    )
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -253,14 +257,15 @@ fun DeckItemCard(
             Button(
                 onClick = onActionClick,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isPaired) DeckSuccess else DeckAccent,
-                    contentColor = DeckDarkBg
+                    containerColor = if (isPaired) MaterialTheme.extendedColorScheme.success else MaterialTheme.colorScheme.primary,
+                    contentColor = if (isPaired) MaterialTheme.extendedColorScheme.onSuccess else MaterialTheme.colorScheme.onPrimary
                 ),
-                shape = RoundedCornerShape(8.dp),
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = if (isPaired) "Connect to Deck" else "Pair with Terminal QR",
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -280,7 +285,7 @@ fun EmptyDiscoveryState(isSearching: Boolean, onScanQr: () -> Unit) {
             Icon(
                 imageVector = Icons.Default.WifiTethering,
                 contentDescription = null,
-                tint = DeckBorder,
+                tint = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.size(64.dp)
             )
 
@@ -289,7 +294,8 @@ fun EmptyDiscoveryState(isSearching: Boolean, onScanQr: () -> Unit) {
             Text(
                 text = if (isSearching) "Searching for your Arch laptop..." else "No daemons found on Wi-Fi",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -297,18 +303,18 @@ fun EmptyDiscoveryState(isSearching: Boolean, onScanQr: () -> Unit) {
             Text(
                 text = "Ensure your laptop is on the same network and run:\ndeckd pair",
                 style = MaterialTheme.typography.bodyMedium,
-                color = DeckTextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(modifier = Modifier.height(20.dp))
 
             OutlinedButton(
                 onClick = onScanQr,
-                border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(DeckAccent))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
             ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = DeckAccent)
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Scan Terminal QR", color = DeckAccent)
+                Text("Scan Terminal QR", color = MaterialTheme.colorScheme.primary)
             }
         }
     }

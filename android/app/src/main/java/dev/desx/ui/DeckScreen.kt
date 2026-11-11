@@ -109,10 +109,10 @@ fun DeckScreen(
 
                     TabRow(
                         selectedTabIndex = selectedTab,
-                        containerColor = DeckDarkBg,
-                        contentColor = DeckAccent,
+                        containerColor = MaterialTheme.colorScheme.background,
+                        contentColor = MaterialTheme.colorScheme.primary,
                         divider = {
-                            HorizontalDivider(color = DeckSurfaceVariant)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     ) {
                         Tab(
@@ -136,13 +136,13 @@ fun DeckScreen(
                                             modifier = Modifier
                                                 .size(7.dp)
                                                 .clip(CircleShape)
-                                                .background(DeckSuccess)
+                                                .background(MaterialTheme.extendedColorScheme.success)
                                         )
                                     }
                                 }
                             },
-                            selectedContentColor = DeckAccent,
-                            unselectedContentColor = DeckTextSecondary
+                            selectedContentColor = MaterialTheme.colorScheme.primary,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         Tab(
@@ -162,13 +162,13 @@ fun DeckScreen(
                                     )
                                 }
                             },
-                            selectedContentColor = DeckAccent,
-                            unselectedContentColor = DeckTextSecondary
+                            selectedContentColor = MaterialTheme.colorScheme.primary,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             },
-            containerColor = DeckDarkBg
+            containerColor = MaterialTheme.colorScheme.background
         ) { padding ->
             when (selectedTab) {
                 0 -> ToolsAndDevicesTab(

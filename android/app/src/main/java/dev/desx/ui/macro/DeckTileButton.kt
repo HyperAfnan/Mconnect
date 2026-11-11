@@ -3,12 +3,12 @@ package dev.desx.ui.macro
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -21,15 +21,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.desx.model.DeckTile
-import dev.desx.ui.theme.*
+import dev.desx.ui.theme.extendedColorScheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -52,11 +50,16 @@ fun DeckTileButton(
         label = "tile_scale"
     )
 
+    val normalBorder = MaterialTheme.colorScheme.outlineVariant
+    val pressedBorder = MaterialTheme.colorScheme.primary
+    val successBorder = MaterialTheme.extendedColorScheme.success
+    val errorBorder = MaterialTheme.colorScheme.error
+
     val borderColor by animateColorAsState(
         targetValue = when (executionStatus) {
-            true -> DeckSuccess
-            false -> DeckDanger
-            null -> if (isPressed) DeckAccent else DeckBorder
+            true -> successBorder
+            false -> errorBorder
+            null -> if (isPressed) pressedBorder else normalBorder
         },
         animationSpec = tween(durationMillis = 200),
         label = "tile_border"
@@ -72,12 +75,15 @@ fun DeckTileButton(
         else -> Icons.Default.SmartButton
     }
 
-    val tileBaseColor = runCatching { Color(android.graphics.Color.parseColor(tile.colorHex)) }.getOrDefault(DeckAccent)
+    val defaultTileColor = MaterialTheme.colorScheme.primary
+    val tileBaseColor = runCatching { Color(android.graphics.Color.parseColor(tile.colorHex)) }.getOrDefault(defaultTileColor)
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = DeckSurface),
-        shape = RoundedCornerShape(16.dp),
-        border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(borderColor)),
+    OutlinedCard(
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .height(130.dp)
@@ -108,7 +114,7 @@ fun DeckTileButton(
             Box(
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(MaterialTheme.shapes.medium)
                     .background(tileBaseColor.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
@@ -125,7 +131,7 @@ fun DeckTileButton(
                     text = tile.title,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = DeckTextPrimary
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 )
 
@@ -133,15 +139,16 @@ fun DeckTileButton(
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            color = if (executionStatus == true) DeckSuccess else DeckDanger
+                            color = if (executionStatus == true) MaterialTheme.extendedColorScheme.success else MaterialTheme.colorScheme.error
                         ),
                         maxLines = 1
                     )
                 } ?: run {
                     Text(
                         text = tile.action.replace("audio_", "").replace("app_launch_", "").replace("_", " "),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
                         maxLines = 1
                     )
                 }

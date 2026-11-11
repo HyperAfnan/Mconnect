@@ -34,7 +34,6 @@ import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import dev.desx.connection.ConnectionStatus
 import dev.desx.pairing.QrPayload
-import dev.desx.ui.theme.*
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
@@ -86,14 +85,14 @@ fun PairingScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = DeckTextPrimary
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DeckDarkBg)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
         },
-        containerColor = DeckDarkBg
+        containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
         Column(
             modifier = Modifier
@@ -105,7 +104,7 @@ fun PairingScreen(
             Text(
                 text = "Run 'deckd pair' in your terminal and point the camera at the QR code.",
                 style = MaterialTheme.typography.bodyMedium,
-                color = DeckTextSecondary
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -115,8 +114,8 @@ fun PairingScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .border(2.dp, DeckAccent, RoundedCornerShape(16.dp))
-                    .background(Color.Black, RoundedCornerShape(16.dp)),
+                    .border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.large)
+                    .background(Color.Black, MaterialTheme.shapes.large),
                 contentAlignment = Alignment.Center
             ) {
                 if (hasCameraPermission) {
@@ -138,13 +137,25 @@ fun PairingScreen(
                     )
                 } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, tint = DeckTextSecondary, modifier = Modifier.size(48.dp))
+                        Icon(
+                            Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(48.dp)
+                        )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("Camera permission required", color = DeckTextSecondary)
+                        Text(
+                            "Camera permission required",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-                            colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = M3OnPrimary)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
                         ) {
                             Text("Grant Permission")
                         }
@@ -155,9 +166,17 @@ fun PairingScreen(
             scanError?.let { err ->
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = DeckDanger)
+                    Icon(
+                        Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(err, color = DeckDanger, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        err,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
 
@@ -169,17 +188,26 @@ fun PairingScreen(
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
-                        color = DeckAccent,
+                        color = MaterialTheme.colorScheme.primary,
                         strokeWidth = 2.dp
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text("Connecting to ${payload.deviceName}...", color = DeckAccent, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Connecting to ${payload.deviceName}...",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     TextButton(onClick = {
                         scannedPayload = null
                         onCancelPairing()
                     }) {
-                        Text("Cancel", color = DeckDanger)
+                        Text(
+                            "Cancel",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.labelLarge
+                        )
                     }
                 }
             }
@@ -188,18 +216,33 @@ fun PairingScreen(
 
             // Manual JSON entry button for emulators or testing
             TextButton(onClick = { showManualEntry = !showManualEntry }) {
-                Text(if (showManualEntry) "Hide Manual Entry" else "Or Paste Pairing JSON Manually", color = DeckAccent)
+                Text(
+                    if (showManualEntry) "Hide Manual Entry" else "Or Paste Pairing JSON Manually",
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
 
             if (showManualEntry) {
                 OutlinedTextField(
                     value = manualTokenText,
                     onValueChange = { manualTokenText = it },
-                    placeholder = { Text("Paste payload JSON from terminal") },
+                    placeholder = {
+                        Text(
+                            "Paste payload JSON from terminal",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = DeckAccent,
-                        unfocusedBorderColor = DeckBorder
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
                     )
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -213,10 +256,14 @@ fun PairingScreen(
                             scanError = "Failed to parse JSON"
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeckAccent, contentColor = M3OnPrimary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Submit Pairing")
+                    Text("Submit Pairing", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
         }
