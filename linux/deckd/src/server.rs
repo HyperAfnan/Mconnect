@@ -37,6 +37,64 @@ pub fn is_trusted_peer_ip(ip: &IpAddr) -> bool {
     }
 }
 
+pub enum MaybeTlsStream {
+    Plain(tokio::net::TcpStream),
+    Tls(tokio_rustls::server::TlsStream<tokio::net::TcpStream>),
+}
+
+impl tokio::io::AsyncRead for MaybeTlsStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            MaybeTlsStream::Plain(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+            MaybeTlsStream::Tls(s) => std::pin::Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl tokio::io::AsyncWrite for MaybeTlsStream {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            MaybeTlsStream::Plain(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+            MaybeTlsStream::Tls(s) => std::pin::Pin::new(s).poll_write(cx, buf),
+        }
+    }
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            MaybeTlsStream::Plain(s) => std::pin::Pin::new(s).poll_flush(cx),
+            MaybeTlsStream::Tls(s) => std::pin::Pin::new(s).poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            MaybeTlsStream::Plain(s) => std::pin::Pin::new(s).poll_shutdown(cx),
+            MaybeTlsStream::Tls(s) => std::pin::Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+pub struct PendingPairing {
+    pub request_id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub client_ip: IpAddr,
+    pub expires_at: u64,
+    pub responder: tokio::sync::oneshot::Sender<bool>,
+}
+
 pub struct ServerState {
     pub identity: Arc<DeviceIdentity>,
     pub config: Arc<Config>,
@@ -47,6 +105,9 @@ pub struct ServerState {
     pub disconnect_tx: broadcast::Sender<String>,
     pub last_trusted_mtime: Mutex<Option<SystemTime>>,
     pub auth_failures: Mutex<HashMap<IpAddr, (u32, Option<tokio::time::Instant>)>>,
+    pub tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
+    pub cert_fingerprint: Option<String>,
+    pub pending_pairings: Mutex<HashMap<String, PendingPairing>>,
 }
 
 impl ServerState {
@@ -136,6 +197,88 @@ impl ServerState {
 
         revoked_ids
     }
+
+    /// Registers a pending pairing request awaiting desktop approval.
+    pub async fn register_pending_pairing(
+        &self,
+        device_id: String,
+        device_name: String,
+        client_ip: IpAddr,
+        timeout_secs: u64,
+    ) -> (String, tokio::sync::oneshot::Receiver<bool>) {
+        let request_id = Uuid::new_v4().to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let pending = PendingPairing {
+            request_id: request_id.clone(),
+            device_id: device_id.clone(),
+            device_name: device_name.clone(),
+            client_ip,
+            expires_at: now_secs + timeout_secs,
+            responder: tx,
+        };
+
+        {
+            let mut lock = self.pending_pairings.lock().await;
+            lock.insert(request_id.clone(), pending);
+        }
+
+        crate::runtime_state::set_pending_pairing(Some(crate::runtime_state::PendingPairingInfo {
+            request_id: request_id.clone(),
+            device_id,
+            device_name,
+            ip: client_ip.to_string(),
+            expires_at: now_secs + timeout_secs,
+        }));
+
+        (request_id, rx)
+    }
+
+    /// Resolves a pending pairing request by request ID.
+    pub async fn resolve_pending_pairing(&self, request_id: &str, approved: bool) -> bool {
+        let mut lock = self.pending_pairings.lock().await;
+        if let Some(pending) = lock.remove(request_id) {
+            crate::runtime_state::set_pending_pairing(None);
+            let _ = pending.responder.send(approved);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolves the first pending pairing request if available.
+    pub async fn resolve_first_pending_pairing(&self, approved: bool) -> Option<String> {
+        let mut lock = self.pending_pairings.lock().await;
+        let first_id = lock.keys().next().cloned();
+        if let Some(id) = first_id {
+            if let Some(pending) = lock.remove(&id) {
+                crate::runtime_state::set_pending_pairing(None);
+                let _ = pending.responder.send(approved);
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Returns a list of current pending pairing requests.
+    pub async fn list_pending_pairings(&self) -> Vec<serde_json::Value> {
+        let lock = self.pending_pairings.lock().await;
+        lock.values()
+            .map(|p| {
+                serde_json::json!({
+                    "request_id": p.request_id,
+                    "device_name": p.device_name,
+                    "device_id": p.device_id,
+                    "client_ip": p.client_ip.to_string(),
+                    "expires_at": p.expires_at,
+                })
+            })
+            .collect()
+    }
 }
 
 pub struct DeckServer {
@@ -157,6 +300,23 @@ impl DeckServer {
         let (event_tx, _) = broadcast::channel(64);
         let (disconnect_tx, _) = broadcast::channel(16);
 
+        let (tls_acceptor, cert_fingerprint) = if config.server.tls_enabled {
+            match crate::tls::load_or_generate_tls_identity(&config_dir, &config.device.resolved_name()) {
+                Ok(ident) => {
+                    info!(fingerprint = %ident.cert_fingerprint_sha256, "TLS encryption active; certificate fingerprint loaded");
+                    let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
+                    crate::actions::camera::set_camera_tls_acceptor(Some(acceptor.clone()));
+                    (Some(acceptor), Some(ident.cert_fingerprint_sha256))
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to load/generate TLS identity; running in plaintext");
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+
         let state = Arc::new(ServerState {
             identity,
             config,
@@ -167,6 +327,9 @@ impl DeckServer {
             disconnect_tx,
             last_trusted_mtime: Mutex::new(mtime),
             auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor,
+            cert_fingerprint,
+            pending_pairings: Mutex::new(HashMap::new()),
         });
 
         info!(address = %bind_addr, "WebSocket server listening");
@@ -194,6 +357,73 @@ impl DeckServer {
             }
         });
 
+        // Spawn background control socket for CLI / IPC pairing approval
+        let control_state = Arc::clone(&self.state);
+        tokio::spawn(async move {
+            let runtime_dir = crate::runtime_state::resolve_secure_runtime_dir();
+            let sock_path = runtime_dir.join("deckd-control.sock");
+            let _ = std::fs::remove_file(&sock_path);
+            match tokio::net::UnixListener::bind(&sock_path) {
+                    Ok(listener) => {
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+                        }
+                        info!(path = %sock_path.display(), "Control socket listening");
+                        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+                        loop {
+                            if let Ok((stream, _)) = listener.accept().await {
+                                let state_ref = Arc::clone(&control_state);
+                                tokio::spawn(async move {
+                                    let (reader, mut writer) = stream.into_split();
+                                    let mut lines = BufReader::new(reader).lines();
+                                    while let Ok(Some(line)) = lines.next_line().await {
+                                        let parsed: serde_json::Value = match serde_json::from_str(&line) {
+                                            Ok(v) => v,
+                                            Err(_) => continue,
+                                        };
+                                        let action = parsed.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                                        let resp = match action {
+                                            "approve" => {
+                                                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
+                                                let ok = match req_id {
+                                                    Some(id) => state_ref.resolve_pending_pairing(id, true).await,
+                                                    None => state_ref.resolve_first_pending_pairing(true).await.is_some(),
+                                                };
+                                                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
+                                            }
+                                            "deny" => {
+                                                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
+                                                let ok = match req_id {
+                                                    Some(id) => state_ref.resolve_pending_pairing(id, false).await,
+                                                    None => state_ref.resolve_first_pending_pairing(false).await.is_some(),
+                                                };
+                                                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
+                                            }
+                                            "list_pending" => {
+                                                let pending = state_ref.list_pending_pairings().await;
+                                                serde_json::json!({ "status": "ok", "pending": pending })
+                                            }
+                                            "get_fingerprint" => {
+                                                serde_json::json!({ "status": "ok", "fingerprint": state_ref.cert_fingerprint })
+                                            }
+                                            _ => serde_json::json!({ "status": "unknown_action" }),
+                                        };
+                                        let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();
+                                        resp_str.push('\n');
+                                        let _ = writer.write_all(resp_str.as_bytes()).await;
+                                    }
+                                });
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!(error = %e, "Failed to bind deckd-control.sock; CLI IPC disabled");
+                    }
+                }
+        });
+
         loop {
             match self.listener.accept().await {
                 Ok((stream, peer_addr)) => {
@@ -204,7 +434,19 @@ impl DeckServer {
 
                     let state = Arc::clone(&self.state);
                     tokio::spawn(async move {
-                        if let Err(e) = handle_connection(stream, peer_addr, state).await {
+                        let maybe_stream = if let Some(ref acceptor) = state.tls_acceptor {
+                            match acceptor.accept(stream).await {
+                                Ok(tls_stream) => MaybeTlsStream::Tls(tls_stream),
+                                Err(e) => {
+                                    warn!(peer = %peer_addr, error = %e, "TLS handshake failed on WebSocket connection");
+                                    return;
+                                }
+                            }
+                        } else {
+                            MaybeTlsStream::Plain(stream)
+                        };
+
+                        if let Err(e) = handle_connection(maybe_stream, peer_addr, state).await {
                             warn!(peer = %peer_addr, error = %e, "Connection closed with error");
                         }
                     });
@@ -219,7 +461,7 @@ impl DeckServer {
 }
 
 async fn handle_connection(
-    stream: tokio::net::TcpStream,
+    stream: MaybeTlsStream,
     peer_addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -319,6 +561,57 @@ async fn handle_connection(
 
                                 if is_token_valid {
                                     state.record_auth_success(&peer_addr.ip()).await;
+
+                                    let is_approved = if state.config.security.require_approval {
+                                        info!(
+                                            device = %payload.device_name,
+                                            device_id = %payload.device_id,
+                                            peer = %peer_addr,
+                                            "Pair request requires interactive desktop approval; awaiting confirmation"
+                                        );
+                                        let timeout_secs = state.config.security.pairing_timeout_secs;
+                                        let (req_id, rx) = state.register_pending_pairing(
+                                            payload.device_id.clone(),
+                                            payload.device_name.clone(),
+                                            peer_addr.ip(),
+                                            timeout_secs,
+                                        ).await;
+
+                                        let dev_name = payload.device_name.clone();
+                                        let client_ip = peer_addr.ip().to_string();
+                                        let notif_req_id = req_id.clone();
+                                        tokio::spawn(async move {
+                                            let _ = tokio::process::Command::new("notify-send")
+                                                .arg("-a")
+                                                .arg("MConnect")
+                                                .arg("-i")
+                                                .arg("preferences-desktop-remote")
+                                                .arg("MConnect: Pairing Request")
+                                                .arg(format!("Device '{}' ({}) requested to pair. Run `deckd pair approve {}` or confirm in Control Center.", dev_name, client_ip, notif_req_id))
+                                                .output()
+                                                .await;
+                                        });
+
+                                        match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await {
+                                            Ok(Ok(approved)) => approved,
+                                            Ok(Err(_)) => false,
+                                            Err(_) => {
+                                                warn!(request_id = %req_id, "Pair request timed out awaiting desktop approval");
+                                                state.resolve_pending_pairing(&req_id, false).await;
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        true
+                                    };
+
+                                    if !is_approved {
+                                        warn!(device = %payload.device_name, "Pairing was rejected or timed out by desktop operator");
+                                        let reply = WireMessage::auth_error("PAIRING_DENIED", "Pairing request was not approved by the desktop operator");
+                                        ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
+                                        continue;
+                                    }
+
                                     let permanent_token = format!("{}-{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
                                     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
 
@@ -541,6 +834,9 @@ mod tests {
             disconnect_tx,
             last_trusted_mtime: Mutex::new(Some(mtime)),
             auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: None,
+            pending_pairings: Mutex::new(HashMap::new()),
         };
 
         // Initially no changes
@@ -609,6 +905,9 @@ mod tests {
             disconnect_tx,
             last_trusted_mtime: Mutex::new(None),
             auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: None,
+            pending_pairings: Mutex::new(HashMap::new()),
         };
 
         // Allowed initially
@@ -638,5 +937,66 @@ mod tests {
         // Successful auth resets failure state
         state.record_auth_success(&ip).await;
         assert!(state.check_auth_allowed(&ip).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_pending_pairing_approval_and_denial_flow() {
+        use std::str::FromStr;
+
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, _) = broadcast::channel(16);
+        let ip = IpAddr::from_str("192.168.1.100").unwrap();
+
+        let state = ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(Config::default()),
+            config_dir: PathBuf::from("/tmp"),
+            trusted: Mutex::new(TrustedDevices::default()),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: None,
+            pending_pairings: Mutex::new(HashMap::new()),
+        };
+
+        // Register request
+        let (req_id, rx) = state.register_pending_pairing(
+            "dev-pixel-9".to_string(),
+            "Pixel 9 Pro".to_string(),
+            ip,
+            60,
+        ).await;
+
+        let list = state.list_pending_pairings().await;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["request_id"], req_id);
+
+        // Approve
+        let ok = state.resolve_pending_pairing(&req_id, true).await;
+        assert!(ok);
+
+        let approved = rx.await.unwrap();
+        assert!(approved);
+
+        // List is now empty
+        let list_after = state.list_pending_pairings().await;
+        assert_eq!(list_after.len(), 0);
+
+        // Second registration and denial
+        let (req_id2, rx2) = state.register_pending_pairing(
+            "dev-pixel-9".to_string(),
+            "Pixel 9 Pro".to_string(),
+            ip,
+            60,
+        ).await;
+
+        let ok2 = state.resolve_pending_pairing(&req_id2, false).await;
+        assert!(ok2);
+
+        let approved2 = rx2.await.unwrap();
+        assert!(!approved2);
     }
 }

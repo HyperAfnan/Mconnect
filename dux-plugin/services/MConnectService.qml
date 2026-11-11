@@ -51,6 +51,9 @@ Singleton {
     readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
     readonly property string daemonId: (stateData && stateData.daemon_id) ? stateData.daemon_id : ""
 
+    readonly property var pendingPairing: (stateData && stateData.pending_pairing) ? stateData.pending_pairing : null
+    readonly property bool hasPendingPairing: pendingPairing !== null
+
     // Devices & Pairing state
     property var pairedDevices: []
     property bool isLoadingDevices: false
@@ -132,6 +135,23 @@ Singleton {
     }
 
     Process {
+        id: approvePairingProc
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+            Qt.callLater(root.refreshDevices);
+        }
+    }
+
+    Process {
+        id: denyPairingProc
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
         id: restartProc
         command: ["systemctl", "--user", "restart", "deckd.service"]
         running: false
@@ -178,6 +198,26 @@ Singleton {
     function revokeDevice(deviceId) {
         revokeProc.command = ["deckd", "devices", "--revoke", deviceId, "--json"];
         revokeProc.running = true;
+    }
+
+    function approvePairing(requestId) {
+        const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
+        if (id) {
+            approvePairingProc.command = ["deckd", "pair", "--approve", id];
+        } else {
+            approvePairingProc.command = ["deckd", "pair", "--approve"];
+        }
+        approvePairingProc.running = true;
+    }
+
+    function denyPairing(requestId) {
+        const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
+        if (id) {
+            denyPairingProc.command = ["deckd", "pair", "--deny", id];
+        } else {
+            denyPairingProc.command = ["deckd", "pair", "--deny"];
+        }
+        denyPairingProc.running = true;
     }
 
     function restartDaemon() {

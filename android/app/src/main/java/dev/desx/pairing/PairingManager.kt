@@ -19,7 +19,8 @@ data class PairedDeck(
     val deviceName: String,
     val lastKnownEndpoint: String,
     val authToken: String,
-    val pairedAtMs: Long = System.currentTimeMillis()
+    val pairedAtMs: Long = System.currentTimeMillis(),
+    val certFingerprintSha256: String? = null
 )
 
 class PairingManager(context: Context) {
@@ -149,7 +150,8 @@ class PairingManager(context: Context) {
                 daemonId = payload.daemonId,
                 deviceName = payload.deviceName,
                 lastKnownEndpoint = payload.endpoint,
-                authToken = permanentToken
+                authToken = permanentToken,
+                certFingerprintSha256 = payload.certFingerprintSha256
             )
         )
         cachedDecks = current

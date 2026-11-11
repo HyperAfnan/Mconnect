@@ -19,6 +19,14 @@ pub const DEFAULT_CAMERA_DEVICE: &str = "/dev/video10";
 pub const DEFAULT_RESOLUTION: &str = "1920x1080";
 pub const DEFAULT_FPS: u32 = 30;
 
+pub static CAMERA_TLS_ACCEPTOR: LazyLock<std::sync::Mutex<Option<tokio_rustls::TlsAcceptor>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+pub fn set_camera_tls_acceptor(acceptor: Option<tokio_rustls::TlsAcceptor>) {
+    let mut lock = CAMERA_TLS_ACCEPTOR.lock().unwrap();
+    *lock = acceptor;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CameraState {
     pub is_active: bool,
@@ -267,8 +275,22 @@ async fn handle_video_ingest_connection(
                 return;
             }
 
-            info!(peer = %peer_addr, "Camera stream connection received, authenticating...");
-            let (reader, mut writer) = socket.into_split();
+            info!(peer = %peer_addr, "Camera stream connection received, negotiating stream...");
+
+            let maybe_tls_acceptor = CAMERA_TLS_ACCEPTOR.lock().unwrap().clone();
+            let stream: crate::server::MaybeTlsStream = if let Some(acceptor) = maybe_tls_acceptor {
+                match acceptor.accept(socket).await {
+                    Ok(tls_socket) => crate::server::MaybeTlsStream::Tls(tls_socket),
+                    Err(e) => {
+                        warn!(peer = %peer_addr, error = %e, "TLS handshake failed on camera video ingest socket");
+                        return;
+                    }
+                }
+            } else {
+                crate::server::MaybeTlsStream::Plain(socket)
+            };
+
+            let (reader, mut writer) = tokio::io::split(stream);
             let mut buf_reader = BufReader::new(reader);
 
             let mut auth_line = String::new();

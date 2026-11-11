@@ -1,11 +1,60 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 12:35:00 IST (Phase 2 Network Hardening & DoS Protection Implemented & Fully Verified ✅)
+2026-11-11 12:50:00 IST (Phase 3 Transport Encryption & Mutual Auth Implemented & Fully Verified ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-03, SEC-04, SEC-05, SEC-06, SEC-07, SEC-08, SEC-09, SEC-10, SEC-11, SEC-12**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), Security (**SEC-01, SEC-02**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-06, SEC-01, SEC-02, SEC-03, SEC-04, SEC-05, SEC-06, SEC-07, SEC-08, SEC-09, SEC-10, SEC-11, SEC-12**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-05, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**LNT-01, TST-01, TST-02, PRT-01…04**).
+
+## 🛡️ Session 2026-11-11 (24) [12:50 IST] — Phase 3 Transport Encryption & Mutual Auth Implemented & Fully Verified ✅
+
+**Objective:**
+Implement and verify **Phase 3: Transport Encryption & Mutual Authentication** covering **SEC-01 (CRITICAL)** and **SEC-02 (HIGH)** across `linux/deckd`, `android/app`, `dux-plugin`, and `protocol/v1.md`.
+
+**Changes Implemented & Verifications:**
+1. **SEC-01: End-to-End TLS & Strict Certificate Pinning (`linux/deckd`, `android/app`)**
+   - **Daemon TLS Engine (`linux/deckd/src/tls.rs`):**
+     - Automatically generates or loads self-signed X.509 cert and key with mode `0600` (`cert.pem`, `key.pem`).
+     - Computes uppercase colon-delimited SHA-256 certificate fingerprint (`compute_sha256_fingerprint`).
+     - Builds `rustls::ServerConfig` with ALPN (`mconnect/1.0`, `http/1.1`).
+   - **Daemon WebSocket & Camera TLS Listeners (`server.rs`, `actions/camera.rs`):**
+     - Implemented `MaybeTlsStream` wrapping either `Plain(TcpStream)` or `Tls(TlsStream<TcpStream>)` implementing `AsyncRead + AsyncWrite`.
+     - Wrapped WebSocket listener on port 8765 in `tokio_rustls::TlsAcceptor`.
+     - Wrapped camera video ingestion listener on port 8766 in `tokio_rustls::TlsAcceptor`.
+     - Embedded SHA-256 fingerprint into `QrPairingPayload.cert_fingerprint_sha256` and JSON output of `deckd pair`.
+   - **Android Pinning & TLS Client (`android/app`):**
+     - Created `TlsPinningTrustManager.kt` implementing `X509TrustManager` with constant-time SHA-256 certificate fingerprint validation and `AllowAllHostnameVerifier`.
+     - Updated `QrPayload.kt` and `PairedDeck.kt` to serialize/store `certFingerprintSha256`.
+     - Configured `DeckConnectionManager.kt` with `sslSocketFactory` and `TlsPinningTrustManager`, connecting via `wss://`.
+     - Upgraded `CameraStreamClient.kt` to negotiate `SSLSocket` with pinned TLS factory before sending video session tokens and H.264 streams.
+     - Set `android:usesCleartextTraffic="false"` in `AndroidManifest.xml`.
+2. **SEC-02: Interactive Desktop Pairing Approval (`linux/deckd`, `dux-plugin`)**
+   - **Daemon Approval State Machine (`linux/deckd/src/server.rs`):**
+     - Wired `security.require_approval = true` (default `true`) in `server.rs`.
+     - When `pair_request` arrives and ephemeral pairing token is valid:
+       - Holds incoming WebSocket connection without immediately storing permanent token in `trusted_devices.toml`.
+       - Registers pending pairing with configurable timeout (`pairing_timeout_secs`, default 60s).
+       - Updates `deckd-state.json` (`pending_pairing` object) via `runtime_state.rs`.
+       - Dispatches desktop notification (`notify-send` / D-Bus).
+       - If user approves: generates permanent token, saves to `trusted_devices.toml` (mode `0600`), and returns `status: "approved"`.
+       - If user denies or times out: replies with `auth_error` (`PAIRING_DENIED` or `PAIRING_TIMEOUT`) and discards session.
+   - **Local Control IPC Socket & CLI Commands (`server.rs`, `main.rs`):**
+     - Daemon listens on `$XDG_RUNTIME_DIR/deckd-control.sock` with mode `0600`.
+     - Added CLI flags to `deckd pair`: `--approve [REQUEST_ID]`, `--deny [REQUEST_ID]`, and `--list-pending`.
+   - **Dux Shell Plugin Integration (`dux-plugin/services/MConnectService.qml`):**
+     - Exposes `pendingPairing`, `hasPendingPairing`, `approvePairing()`, and `denyPairing()` triggering CLI IPC commands.
+3. **Protocol Synchronization (`protocol/v1.md`)**:
+   - Documented `cert_fingerprint_sha256` in QR pairing payload.
+   - Documented rejection and timeout error codes (`PAIRING_DENIED`, `PAIRING_TIMEOUT`).
+
+**Verification Summary:**
+- Rust Test Suite: **55 / 55 tests passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Android Test Suite: **BUILD SUCCESSFUL** (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest`).
+- File Permissions: Confirmed `0600` on `/home/afnan/.config/deck/cert.pem` and `key.pem`.
+- All 12 Security Audit Findings (**SEC-01 through SEC-12**) are now **100% FIXED**.
+
+---
 
 ## 🛡️ Session 2026-11-11 (23) [12:35 IST] — Phase 2 Network Hardening & DoS Protection Implemented & Fully Verified ✅
 

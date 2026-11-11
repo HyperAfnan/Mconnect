@@ -6,6 +6,7 @@ mod pairing;
 mod protocol;
 pub mod runtime_state;
 mod server;
+pub mod tls;
 
 use clap::{Parser, Subcommand};
 use config::Config;
@@ -60,6 +61,15 @@ enum Commands {
         /// Optional path to render the QR code directly as a PNG image with 0600 permissions
         #[arg(long)]
         qr_file: Option<PathBuf>,
+        /// Interactive approval: approve pending pairing request (optional request ID)
+        #[arg(long)]
+        approve: Option<Option<String>>,
+        /// Interactive approval: deny pending pairing request (optional request ID)
+        #[arg(long)]
+        deny: Option<Option<String>>,
+        /// List currently pending pairing requests
+        #[arg(long)]
+        list_pending: bool,
     },
     /// List or manage trusted paired devices
     Devices {
@@ -95,6 +105,29 @@ pub(crate) fn get_local_ip() -> Option<std::net::IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
     Some(socket.local_addr().ok()?.ip())
+}
+
+async fn send_control_command(cmd: serde_json::Value) -> Result<serde_json::Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let runtime_dir = crate::runtime_state::resolve_secure_runtime_dir();
+    let sock_path = runtime_dir.join("deckd-control.sock");
+    if !sock_path.exists() {
+        return Err("MConnect daemon is not running (deckd-control.sock not found)".to_string());
+    }
+    let mut stream = tokio::net::UnixStream::connect(&sock_path)
+        .await
+        .map_err(|e| format!("Failed to connect to control socket {}: {e}", sock_path.display()))?;
+
+    let mut line = serde_json::to_string(&cmd).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream.write_all(line.as_bytes()).await.map_err(|e| e.to_string())?;
+    stream.flush().await.map_err(|e| e.to_string())?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response_line = String::new();
+    reader.read_line(&mut response_line).await.map_err(|e| e.to_string())?;
+
+    serde_json::from_str(&response_line).map_err(|e| format!("Invalid daemon response: {e}"))
 }
 
 #[tokio::main]
@@ -176,7 +209,87 @@ async fn main() -> ExitCode {
                 println!("Device identity check passed: {}", ident.daemon_id);
                 return ExitCode::SUCCESS;
             }
-            Commands::Pair { endpoint, timeout, json, qr_file } => {
+            Commands::Pair {
+                endpoint,
+                timeout,
+                json,
+                qr_file,
+                approve,
+                deny,
+                list_pending,
+            } => {
+                if list_pending {
+                    match send_control_command(serde_json::json!({ "action": "list_pending" })).await {
+                        Ok(resp) => {
+                            if json {
+                                println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                            } else {
+                                let pending = resp.get("pending").and_then(|p| p.as_array());
+                                match pending {
+                                    Some(arr) if !arr.is_empty() => {
+                                        println!("Pending Pairing Requests ({}):", arr.len());
+                                        for p in arr {
+                                            println!("  • Request ID: {}", p.get("request_id").and_then(|v| v.as_str()).unwrap_or(""));
+                                            println!("    Device:     {}", p.get("device_name").and_then(|v| v.as_str()).unwrap_or(""));
+                                            println!("    IP:         {}", p.get("client_ip").and_then(|v| v.as_str()).unwrap_or(""));
+                                        }
+                                    }
+                                    _ => println!("No pending pairing requests."),
+                                }
+                            }
+                            return ExitCode::SUCCESS;
+                        }
+                        Err(e) => {
+                            eprintln!("Error querying daemon: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+
+                if let Some(req_id_opt) = approve {
+                    let cmd = match req_id_opt {
+                        Some(id) => serde_json::json!({ "action": "approve", "request_id": id }),
+                        None => serde_json::json!({ "action": "approve" }),
+                    };
+                    match send_control_command(cmd).await {
+                        Ok(resp) => {
+                            if resp.get("status").and_then(|s| s.as_str()) == Some("ok") {
+                                println!("Pairing request approved successfully.");
+                                return ExitCode::SUCCESS;
+                            } else {
+                                eprintln!("Pairing request approval failed: {:?}", resp);
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to send approval to daemon: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+
+                if let Some(req_id_opt) = deny {
+                    let cmd = match req_id_opt {
+                        Some(id) => serde_json::json!({ "action": "deny", "request_id": id }),
+                        None => serde_json::json!({ "action": "deny" }),
+                    };
+                    match send_control_command(cmd).await {
+                        Ok(resp) => {
+                            if resp.get("status").and_then(|s| s.as_str()) == Some("ok") {
+                                println!("Pairing request denied.");
+                                return ExitCode::SUCCESS;
+                            } else {
+                                eprintln!("Pairing request denial failed: {:?}", resp);
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to send denial to daemon: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+
                 let resolved_endpoint = endpoint.unwrap_or_else(|| {
                     let host = if cfg.server.bind_address == "0.0.0.0" {
                         get_local_ip()
@@ -188,11 +301,15 @@ async fn main() -> ExitCode {
                     format!("{}:{}", host, cfg.server.port)
                 });
 
+                let tls_ident = crate::tls::load_or_generate_tls_identity(&config_dir, &cfg.device.resolved_name()).ok();
+                let cert_fp = tls_ident.map(|t| t.cert_fingerprint_sha256);
+
                 let session = PairingSession::new(
                     resolved_endpoint.clone(),
                     ident.daemon_id,
                     cfg.device.resolved_name(),
                     timeout,
+                    cert_fp.clone(),
                 );
 
                 // Write session to config directory so running daemon instance can authenticate the pair request
@@ -213,6 +330,7 @@ async fn main() -> ExitCode {
                         "endpoint": resolved_endpoint,
                         "daemon_id": ident.daemon_id,
                         "device_name": cfg.device.resolved_name(),
+                        "cert_fingerprint_sha256": cert_fp,
                         "pairing_token": session.payload.pairing_token,
                         "qr_payload": serde_json::to_string(&session.payload).unwrap_or_default(),
                         "expires_at": session.payload.expires_at,

@@ -40,6 +40,8 @@ pub struct ServerConfig {
     pub port: u16,
     #[serde(default = "default_allow_only_private_network")]
     pub allow_only_private_network: bool,
+    #[serde(default = "default_tls_enabled")]
+    pub tls_enabled: bool,
 }
 
 fn default_bind_address() -> String {
@@ -54,12 +56,17 @@ fn default_allow_only_private_network() -> bool {
     true
 }
 
+fn default_tls_enabled() -> bool {
+    true
+}
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             bind_address: default_bind_address(),
             port: default_port(),
             allow_only_private_network: default_allow_only_private_network(),
+            tls_enabled: default_tls_enabled(),
         }
     }
 }

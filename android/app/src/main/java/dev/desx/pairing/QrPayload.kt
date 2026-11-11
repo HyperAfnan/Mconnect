@@ -14,7 +14,9 @@ data class QrPayload(
     @SerialName("pairing_token")
     val pairingToken: String,
     @SerialName("expires_at")
-    val expiresAt: Long
+    val expiresAt: Long,
+    @SerialName("cert_fingerprint_sha256")
+    val certFingerprintSha256: String? = null
 ) {
     val isExpired: Boolean
         get() = (System.currentTimeMillis() / 1000) > expiresAt

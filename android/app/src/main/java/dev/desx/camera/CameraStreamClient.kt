@@ -9,10 +9,13 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 class CameraStreamClient(
     private val onConnected: () -> Unit = {},
-    private val onDisconnected: (String?) -> Unit = {}
+    private val onDisconnected: (String?) -> Unit = {},
+    private val sslSocketFactoryProvider: (() -> SSLSocketFactory?)? = null
 ) {
     companion object {
         private const val TAG = "CameraStreamClient"
@@ -29,10 +32,20 @@ class CameraStreamClient(
     suspend fun connect(host: String, port: Int, sessionToken: String): Boolean = withContext(Dispatchers.IO) {
         try {
             Log.i(TAG, "Connecting to camera video ingestion port $host:$port...")
-            val s = Socket()
-            s.tcpNoDelay = true
-            s.sendBufferSize = 256 * 1024
-            s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+            val plain = Socket()
+            plain.tcpNoDelay = true
+            plain.sendBufferSize = 256 * 1024
+            plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+
+            val sslFactory = sslSocketFactoryProvider?.invoke()
+            val s: Socket = if (sslFactory != null) {
+                Log.d(TAG, "Upgrading camera socket to TLS...")
+                (sslFactory.createSocket(plain, host, port, true) as SSLSocket).apply {
+                    startHandshake()
+                }
+            } else {
+                plain
+            }
 
             val writer = s.getOutputStream()
             val reader = BufferedReader(InputStreamReader(s.getInputStream()))

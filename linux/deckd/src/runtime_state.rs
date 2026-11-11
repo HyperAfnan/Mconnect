@@ -38,6 +38,15 @@ pub struct AudioRuntimeInfo {
     pub headphone_active: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct PendingPairingInfo {
+    pub request_id: String,
+    pub device_id: String,
+    pub device_name: String,
+    pub ip: String,
+    pub expires_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonRuntimeState {
     pub running: bool,
@@ -53,6 +62,8 @@ pub struct DaemonRuntimeState {
     pub audio: AudioRuntimeInfo,
     pub last_clipboard_snippet: Option<String>,
     pub paired_devices_count: usize,
+    #[serde(default)]
+    pub pending_pairing: Option<PendingPairingInfo>,
     pub last_updated: u64,
 }
 
@@ -72,6 +83,7 @@ impl Default for DaemonRuntimeState {
             audio: AudioRuntimeInfo::default(),
             last_clipboard_snippet: None,
             paired_devices_count: 0,
+            pending_pairing: None,
             last_updated: now_secs(),
         }
     }
@@ -246,6 +258,18 @@ pub fn set_headphone_active(active: bool) {
     lock.audio.headphone_active = active;
     lock.last_updated = now_secs();
     write_state_file_atomic(&lock);
+}
+
+pub fn set_pending_pairing(pending: Option<PendingPairingInfo>) {
+    let mut lock = RUNTIME_STATE.lock().unwrap();
+    lock.pending_pairing = pending;
+    lock.last_updated = now_secs();
+    write_state_file_atomic(&lock);
+}
+
+pub fn get_pending_pairing() -> Option<PendingPairingInfo> {
+    let lock = RUNTIME_STATE.lock().unwrap();
+    lock.pending_pairing.clone()
 }
 
 pub fn set_clipboard_snippet(snippet: String) {

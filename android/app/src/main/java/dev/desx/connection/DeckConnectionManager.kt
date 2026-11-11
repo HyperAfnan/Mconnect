@@ -58,7 +58,16 @@ class DeckConnectionManager(
     private val _lastSavedRecording = MutableStateFlow<String?>(null)
     val lastSavedRecording: StateFlow<String?> = _lastSavedRecording.asStateFlow()
 
+    private var pendingCertFingerprint: String? = null
+
+    private val pinnedTrustManager = TlsPinningTrustManager {
+        activeDeck?.certFingerprintSha256 ?: pendingCertFingerprint
+    }
+    private val sslContext = TlsPinningTrustManager.createSslContext(pinnedTrustManager)
+
     private val client = OkHttpClient.Builder()
+        .sslSocketFactory(sslContext.socketFactory, pinnedTrustManager)
+        .hostnameVerifier(TlsPinningTrustManager.AllowAllHostnameVerifier)
         .pingInterval(10, TimeUnit.SECONDS)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
@@ -145,6 +154,13 @@ class DeckConnectionManager(
                 Log.w(TAG, "Camera stream disconnected: $reason")
                 _cameraError.value = reason
             }
+        },
+        sslSocketFactoryProvider = {
+            if (activeDeck?.certFingerprintSha256 != null || pendingCertFingerprint != null) {
+                sslContext.socketFactory
+            } else {
+                null
+            }
         }
     )
 
@@ -204,6 +220,7 @@ class DeckConnectionManager(
         activeDeck = deck
         isPairingSession = isPairing
         pendingPairingToken = pairingToken
+        pendingCertFingerprint = deck.certFingerprintSha256
         reconnectAttempt = 0
         reconnectJob?.cancel()
 
@@ -223,6 +240,8 @@ class DeckConnectionManager(
 
         val wsUrl = if (effectiveEndpoint.startsWith("ws://") || effectiveEndpoint.startsWith("wss://")) {
             effectiveEndpoint
+        } else if (deck.certFingerprintSha256 != null || pendingCertFingerprint != null) {
+            "wss://$effectiveEndpoint"
         } else {
             "ws://$effectiveEndpoint"
         }
@@ -330,7 +349,10 @@ class DeckConnectionManager(
                         pendingPairingToken = null
                         val active = activeDeck
                         if (active != null) {
-                            val updatedDeck = active.copy(authToken = resp.permanentToken)
+                            val updatedDeck = active.copy(
+                                authToken = resp.permanentToken,
+                                certFingerprintSha256 = active.certFingerprintSha256 ?: pendingCertFingerprint
+                            )
                             activeDeck = updatedDeck
                             pairingManager.updatePairedDeck(updatedDeck)
                         }

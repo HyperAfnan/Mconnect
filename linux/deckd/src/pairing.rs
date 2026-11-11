@@ -61,6 +61,8 @@ pub struct QrPairingPayload {
     pub endpoint: String,
     pub daemon_id: Uuid,
     pub device_name: String,
+    #[serde(default)]
+    pub cert_fingerprint_sha256: Option<String>,
     pub pairing_token: String,
     pub expires_at: u64,
 }
@@ -138,6 +140,7 @@ impl PairingSession {
         daemon_id: Uuid,
         device_name: String,
         validity_secs: u64,
+        cert_fingerprint_sha256: Option<String>,
     ) -> Self {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -150,6 +153,7 @@ impl PairingSession {
             endpoint,
             daemon_id,
             device_name,
+            cert_fingerprint_sha256,
             pairing_token,
             expires_at: now + validity_secs,
         };
@@ -231,6 +235,7 @@ mod tests {
             Uuid::new_v4(),
             "Afnan-Arch".to_string(),
             60,
+            Some("AA:BB:CC:DD".to_string()),
         );
 
         assert!(!session.is_expired());
@@ -299,6 +304,7 @@ mod tests {
             Uuid::new_v4(),
             "Afnan-Arch".to_string(),
             60,
+            Some("AA:BB:CC:DD".to_string()),
         );
 
         let res = session.render_png_file(&temp_png);
