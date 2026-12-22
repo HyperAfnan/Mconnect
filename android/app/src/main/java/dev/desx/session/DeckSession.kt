@@ -54,6 +54,7 @@ class DeckSession(context: Context) {
     val isMicLive: StateFlow<Boolean> = connectionManager.isMicStreaming
     val isCameraLive: StateFlow<Boolean> = connectionManager.isCameraStreaming
     val isClipboardSyncLive: StateFlow<Boolean> = clipboardSyncManager.isSyncEnabled
+    val lastErrorMessage: StateFlow<String?> = connectionManager.lastErrorMessage
 
     init {
         autoConnectCoordinator.start()

@@ -301,8 +301,15 @@ async fn main() -> ExitCode {
                     format!("{}:{}", host, cfg.server.port)
                 });
 
-                let tls_ident = crate::tls::load_or_generate_tls_identity(&config_dir, &cfg.device.resolved_name()).ok();
-                let cert_fp = tls_ident.map(|t| t.cert_fingerprint_sha256);
+                let daemon_fp = match send_control_command(serde_json::json!({ "action": "get_fingerprint" })).await {
+                    Ok(resp) => resp.get("fingerprint").and_then(|f| f.as_str()).map(|s| s.to_string()),
+                    Err(_) => None,
+                };
+                let cert_fp = daemon_fp.or_else(|| {
+                    crate::tls::load_or_generate_tls_identity(&config_dir, &cfg.device.resolved_name())
+                        .ok()
+                        .map(|t| t.cert_fingerprint_sha256)
+                });
 
                 let session = PairingSession::new(
                     resolved_endpoint.clone(),
@@ -353,13 +360,102 @@ async fn main() -> ExitCode {
                         println!("==================================");
                         println!("Waiting for phone to pair (or press Ctrl+C to exit)...");
 
+                        use std::io::Write;
+                        use tokio::io::AsyncBufReadExt;
+
                         let start = std::time::Instant::now();
                         let duration = std::time::Duration::from_secs(timeout);
+                        let mut prompted_info: Option<(String, String)> = None; // (request_id, device_id)
+                        let mut stdin_lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+                        let mut stdin_closed = false;
+                        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
+
+                        let initial_trusted_devices: std::collections::HashSet<String> = TrustedDevices::load_or_create(&config_dir)
+                            .map(|(t, _)| t.devices.into_iter().map(|d| d.device_id).collect())
+                            .unwrap_or_default();
+
                         while start.elapsed() < duration {
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                            if !pairing_file.exists() {
-                                println!("\nPairing approved! Android device connected successfully.\n");
-                                return ExitCode::SUCCESS;
+                            tokio::select! {
+                                _ = tokio::signal::ctrl_c() => {
+                                    println!("\nPairing cancelled by user.");
+                                    let _ = std::fs::remove_file(&pairing_file);
+                                    return ExitCode::SUCCESS;
+                                }
+                                _ = ticker.tick() => {
+                                    // Query pending requests from daemon
+                                    if let Ok(resp) = send_control_command(serde_json::json!({ "action": "list_pending" })).await {
+                                        if let Some(arr) = resp.get("pending").and_then(|p| p.as_array()) {
+                                            if let Some(first) = arr.first() {
+                                                let req_id = first.get("request_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let dev_id = first.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                                let dev_name = first.get("device_name").and_then(|v| v.as_str()).unwrap_or("Android Device");
+                                                let client_ip = first.get("client_ip").and_then(|v| v.as_str()).unwrap_or("");
+
+                                                if prompted_info.as_ref().map(|(r, _)| r) != Some(&req_id) {
+                                                    prompted_info = Some((req_id.clone(), dev_id));
+                                                    println!("\n--> Pairing request received from '{}' ({})!", dev_name, client_ip);
+                                                    print!("    Approve pairing for this device? [Y/n]: ");
+                                                    let _ = std::io::stdout().flush();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // If active_pairing.json has been consumed:
+                                    if !pairing_file.exists() {
+                                        let has_pending = match send_control_command(serde_json::json!({ "action": "list_pending" })).await {
+                                            Ok(resp) => resp.get("pending").and_then(|p| p.as_array()).map(|a| !a.is_empty()).unwrap_or(false),
+                                            Err(_) => false,
+                                        };
+
+                                        if !has_pending {
+                                            let current_trusted = TrustedDevices::load_or_create(&config_dir)
+                                                .map(|(t, _)| t.devices)
+                                                .unwrap_or_default();
+                                            let new_device_added = current_trusted.iter().any(|d| !initial_trusted_devices.contains(&d.device_id));
+
+                                            if new_device_added {
+                                                println!("\nPairing approved! Android device connected successfully.\n");
+                                                return ExitCode::SUCCESS;
+                                            } else if prompted_info.is_some() {
+                                                println!("\nPairing was denied or cancelled.\n");
+                                                return ExitCode::SUCCESS;
+                                            } else if !cfg.security.require_approval {
+                                                println!("\nPairing approved! Android device connected successfully.\n");
+                                                return ExitCode::SUCCESS;
+                                            }
+                                        }
+                                    }
+                                }
+                                line_res = stdin_lines.next_line(), if !stdin_closed && prompted_info.is_some() => {
+                                    match line_res {
+                                        Ok(Some(line)) => {
+                                            let trimmed = line.trim().to_lowercase();
+                                            if let Some((ref req_id, ref _dev_id)) = prompted_info {
+                                                let approve = trimmed.is_empty() || trimmed == "y" || trimmed == "yes";
+                                                let action = if approve { "approve" } else { "deny" };
+                                                let cmd = serde_json::json!({ "action": action, "request_id": req_id });
+                                                match send_control_command(cmd).await {
+                                                    Ok(resp) => {
+                                                        if approve && resp.get("status").and_then(|s| s.as_str()) == Some("ok") {
+                                                            println!("\nPairing approved! Android device connected successfully.\n");
+                                                            return ExitCode::SUCCESS;
+                                                        } else if !approve {
+                                                            println!("\nPairing rejected by desktop operator.\n");
+                                                            return ExitCode::SUCCESS;
+                                                        }
+                                                    }
+                                                    Err(e) => {
+                                                        eprintln!("Failed to send confirmation to daemon: {e}");
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            stdin_closed = true;
+                                        }
+                                    }
+                                }
                             }
                         }
 

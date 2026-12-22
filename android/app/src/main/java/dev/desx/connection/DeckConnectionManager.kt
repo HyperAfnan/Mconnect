@@ -82,6 +82,9 @@ class DeckConnectionManager(
     private val _status = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
 
+    private val _lastErrorMessage = MutableStateFlow<String?>(null)
+    val lastErrorMessage: StateFlow<String?> = _lastErrorMessage.asStateFlow()
+
     private val _connectedHost = MutableStateFlow<String?>(null)
     val connectedHost: StateFlow<String?> = _connectedHost.asStateFlow()
 
@@ -221,6 +224,7 @@ class DeckConnectionManager(
         isPairingSession = isPairing
         pendingPairingToken = pairingToken
         pendingCertFingerprint = deck.certFingerprintSha256
+        _lastErrorMessage.value = null
         reconnectAttempt = 0
         reconnectJob?.cancel()
 
@@ -238,12 +242,12 @@ class DeckConnectionManager(
 
         val effectiveEndpoint = deck.lastKnownEndpoint
 
-        val wsUrl = if (effectiveEndpoint.startsWith("ws://") || effectiveEndpoint.startsWith("wss://")) {
+        val wsUrl = if (effectiveEndpoint.startsWith("wss://")) {
             effectiveEndpoint
-        } else if (deck.certFingerprintSha256 != null || pendingCertFingerprint != null) {
-            "wss://$effectiveEndpoint"
+        } else if (effectiveEndpoint.startsWith("ws://")) {
+            "wss://${effectiveEndpoint.removePrefix("ws://")}"
         } else {
-            "ws://$effectiveEndpoint"
+            "wss://$effectiveEndpoint"
         }
 
         Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt, pairing: $isPairingSession)")
@@ -332,6 +336,15 @@ class DeckConnectionManager(
                     return
                 }
                 Log.w(TAG, "WebSocket failure: ${t.message}")
+                val isTlsCertError = t is java.security.cert.CertificateException || t.cause is java.security.cert.CertificateException
+                if (isPairingSession) {
+                    val detail = if (isTlsCertError) "Certificate verification failed: ${t.localizedMessage ?: t.message}"
+                    else "Connection failed: ${t.localizedMessage ?: t.message ?: "TLS or network error"}"
+                    _lastErrorMessage.value = detail
+                } else if (isTlsCertError) {
+                    _lastErrorMessage.value = "TLS Certificate error: ${t.localizedMessage ?: t.message}"
+                    _status.value = ConnectionStatus.AUTH_FAILED
+                }
                 handleDisconnect(webSocket)
             }
         })
@@ -358,7 +371,10 @@ class DeckConnectionManager(
                         }
                     } else {
                         Log.e(TAG, "Pairing rejected by daemon: ${resp?.status}")
+                        _lastErrorMessage.value = "Pairing rejected by daemon: ${resp?.status ?: "denied"}"
                         _status.value = ConnectionStatus.AUTH_FAILED
+                        isPairingSession = false
+                        pendingPairingToken = null
                         webSocket.close(1000, "Pairing rejected")
                     }
                 }
@@ -377,7 +393,10 @@ class DeckConnectionManager(
                 "auth_error" -> {
                     val err = wire.payload?.let { json.decodeFromJsonElement<AuthErrorPayload>(it) }
                     Log.e(TAG, "Authentication failed: ${err?.code} - ${err?.message}")
+                    _lastErrorMessage.value = err?.message ?: "Authentication failed: ${err?.code}"
                     _status.value = ConnectionStatus.AUTH_FAILED
+                    isPairingSession = false
+                    pendingPairingToken = null
                     failPendingCallbacks("Authentication failed: ${err?.message}")
                     webSocket.close(1000, "Auth failed")
                 }
@@ -576,6 +595,14 @@ class DeckConnectionManager(
         }
 
         if (_status.value == ConnectionStatus.AUTH_FAILED) {
+            return
+        }
+
+        if (isPairingSession) {
+            Log.w(TAG, "Pairing connection disconnected or failed; failing fast without reconnect backoff")
+            isPairingSession = false
+            pendingPairingToken = null
+            _status.value = ConnectionStatus.AUTH_FAILED
             return
         }
 
@@ -938,6 +965,8 @@ class DeckConnectionManager(
 
     fun disconnect() {
         isUserInitiatedDisconnect = true
+        isPairingSession = false
+        pendingPairingToken = null
         failPendingCallbacks("User disconnected")
         reconnectJob?.cancel()
         reconnectJob = null

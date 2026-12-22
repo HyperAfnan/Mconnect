@@ -55,9 +55,15 @@ class PairingManager(context: Context) {
         } else {
             emptyList()
         }
-        cachedDecks = list
-        _pairedDaemonIds.value = list.map { it.daemonId }.toSet()
-        return list
+        val valid = list.filter { !it.certFingerprintSha256.isNullOrBlank() }
+        if (valid.size != list.size) {
+            Log.w(TAG, "Purged ${list.size - valid.size} legacy paired decks missing certificate fingerprints")
+            val serialized = json.encodeToString(valid)
+            prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
+        }
+        cachedDecks = valid
+        _pairedDaemonIds.value = valid.map { it.daemonId }.toSet()
+        return valid
     }
 
     private fun createEncryptedPrefs(context: Context): SharedPreferences {

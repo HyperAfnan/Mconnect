@@ -41,6 +41,7 @@ import java.util.concurrent.Executors
 @Composable
 fun PairingScreen(
     connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
+    lastErrorMessage: String? = null,
     onBack: () -> Unit,
     onPairSuccess: (QrPayload) -> Unit,
     onCancelPairing: () -> Unit = {}
@@ -63,9 +64,12 @@ fun PairingScreen(
     var manualTokenText by remember { mutableStateOf("") }
     var showManualEntry by remember { mutableStateOf(false) }
 
-    LaunchedEffect(connectionStatus) {
+    LaunchedEffect(connectionStatus, lastErrorMessage) {
         if (connectionStatus == ConnectionStatus.AUTH_FAILED) {
-            scanError = "Authentication failed: Pairing code expired or invalid."
+            scanError = lastErrorMessage ?: "Pairing failed: TLS handshake rejected, pairing code expired, or daemon unreachable."
+            scannedPayload = null
+        } else if (connectionStatus == ConnectionStatus.DISCONNECTED && scannedPayload != null) {
+            scanError = lastErrorMessage ?: "Connection lost or server unreachable."
             scannedPayload = null
         }
     }
@@ -120,6 +124,7 @@ fun PairingScreen(
             ) {
                 if (hasCameraPermission) {
                     CameraPreview(
+                        isScanning = (scannedPayload == null),
                         onQrDetected = { raw ->
                             if (scannedPayload != null) return@CameraPreview
                             val result = QrPayload.parse(raw)
@@ -127,6 +132,7 @@ fun PairingScreen(
                                 if (payload.isExpired) {
                                     scanError = "QR code has expired. Run 'deckd pair' again."
                                 } else {
+                                    scanError = null
                                     scannedPayload = payload
                                     onPairSuccess(payload)
                                 }
@@ -201,6 +207,7 @@ fun PairingScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     TextButton(onClick = {
                         scannedPayload = null
+                        scanError = null
                         onCancelPairing()
                     }) {
                         Text(
@@ -250,8 +257,13 @@ fun PairingScreen(
                     onClick = {
                         val parsed = QrPayload.parse(manualTokenText.trim())
                         parsed.onSuccess { payload ->
-                            scannedPayload = payload
-                            onPairSuccess(payload)
+                            if (payload.isExpired) {
+                                scanError = "QR code has expired. Run 'deckd pair' again."
+                            } else {
+                                scanError = null
+                                scannedPayload = payload
+                                onPairSuccess(payload)
+                            }
                         }.onFailure {
                             scanError = "Failed to parse JSON"
                         }
@@ -271,12 +283,25 @@ fun PairingScreen(
 }
 
 @Composable
-fun CameraPreview(onQrDetected: (String) -> Unit) {
+fun CameraPreview(
+    isScanning: Boolean = true,
+    onQrDetected: (String) -> Unit
+) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     var cameraProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+
+    val currentIsScanning by rememberUpdatedState(isScanning)
+    val currentOnQrDetected by rememberUpdatedState(onQrDetected)
+    val isThrottled = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+
+    LaunchedEffect(isScanning) {
+        if (isScanning) {
+            isThrottled.set(false)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         onDispose {
@@ -311,14 +336,11 @@ fun CameraPreview(onQrDetected: (String) -> Unit) {
                     setHints(hints)
                 }
 
-                var detected = false
-
                 imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                    if (!detected) {
+                    if (currentIsScanning && !isThrottled.get()) {
                         val text = scanBarcode(imageProxy, reader)
-                        if (text != null) {
-                            detected = true
-                            previewView.post { onQrDetected(text) }
+                        if (text != null && currentIsScanning && isThrottled.compareAndSet(false, true)) {
+                            previewView.post { currentOnQrDetected(text) }
                         }
                     }
                     imageProxy.close()

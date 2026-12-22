@@ -242,7 +242,14 @@ impl ServerState {
     pub async fn resolve_pending_pairing(&self, request_id: &str, approved: bool) -> bool {
         let mut lock = self.pending_pairings.lock().await;
         if let Some(pending) = lock.remove(request_id) {
-            crate::runtime_state::set_pending_pairing(None);
+            let next_pending = lock.values().next().map(|p| crate::runtime_state::PendingPairingInfo {
+                request_id: p.request_id.clone(),
+                device_id: p.device_id.clone(),
+                device_name: p.device_name.clone(),
+                ip: p.client_ip.to_string(),
+                expires_at: p.expires_at,
+            });
+            crate::runtime_state::set_pending_pairing(next_pending);
             let _ = pending.responder.send(approved);
             true
         } else {
@@ -256,7 +263,14 @@ impl ServerState {
         let first_id = lock.keys().next().cloned();
         if let Some(id) = first_id {
             if let Some(pending) = lock.remove(&id) {
-                crate::runtime_state::set_pending_pairing(None);
+                let next_pending = lock.values().next().map(|p| crate::runtime_state::PendingPairingInfo {
+                    request_id: p.request_id.clone(),
+                    device_id: p.device_id.clone(),
+                    device_name: p.device_name.clone(),
+                    ip: p.client_ip.to_string(),
+                    expires_at: p.expires_at,
+                });
+                crate::runtime_state::set_pending_pairing(next_pending);
                 let _ = pending.responder.send(approved);
                 return Some(id);
             }
@@ -587,7 +601,7 @@ async fn handle_connection(
                                                 .arg("-i")
                                                 .arg("preferences-desktop-remote")
                                                 .arg("MConnect: Pairing Request")
-                                                .arg(format!("Device '{}' ({}) requested to pair. Run `deckd pair approve {}` or confirm in Control Center.", dev_name, client_ip, notif_req_id))
+                                                .arg(format!("Device '{}' ({}) requested to pair. Run `deckd pair --approve {}` or confirm in Control Center.", dev_name, client_ip, notif_req_id))
                                                 .output()
                                                 .await;
                                         });
@@ -998,5 +1012,58 @@ mod tests {
 
         let approved2 = rx2.await.unwrap();
         assert!(!approved2);
+    }
+
+    #[tokio::test]
+    async fn test_multi_pending_pairing_resolution_preserves_remaining() {
+        use std::str::FromStr;
+
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, _) = broadcast::channel(16);
+        let ip = IpAddr::from_str("192.168.1.100").unwrap();
+
+        let state = ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(Config::default()),
+            config_dir: PathBuf::from("/tmp"),
+            trusted: Mutex::new(TrustedDevices::default()),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: Some("AA:BB:CC".to_string()),
+            pending_pairings: Mutex::new(HashMap::new()),
+        };
+
+        let (req_id1, _rx1) = state.register_pending_pairing(
+            "dev-1".to_string(),
+            "Phone 1".to_string(),
+            ip,
+            60,
+        ).await;
+
+        let (req_id2, _rx2) = state.register_pending_pairing(
+            "dev-2".to_string(),
+            "Phone 2".to_string(),
+            ip,
+            60,
+        ).await;
+
+        assert_eq!(state.list_pending_pairings().await.len(), 2);
+
+        // Resolve first
+        assert!(state.resolve_pending_pairing(&req_id1, true).await);
+
+        // One pending remains
+        let remaining = state.list_pending_pairings().await;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0]["device_id"], "dev-2");
+
+        // Resolve first remaining
+        let resolved_id = state.resolve_first_pending_pairing(true).await;
+        assert_eq!(resolved_id, Some(req_id2));
+        assert_eq!(state.list_pending_pairings().await.len(), 0);
     }
 }

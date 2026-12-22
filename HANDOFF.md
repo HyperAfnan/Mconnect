@@ -1,11 +1,182 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-11-11 15:15:00 IST (Latest Release Built & Deployed to Desktop & Android Device ✅)
+2026-12-19 14:15:16 IST (Verified Existing Pairing & Reconnected Live Session ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔗 Session 2026-12-19 (32) [14:15 IST] — Verified Existing Pairing & Reconnected Live Session ✅
+
+**Objective:**
+Restore/verify MConnect connection between `archlinux` (`deckd`) and `realme RMX3868` (`LBN75TE6ZXMFDAYD`).
+
+**Actions & Verifications:**
+- Confirmed existing trusted pairing in `~/.local/bin/deckd devices` (`33253c55-8489-4a3e-89af-0fc07fa5fa28`).
+- Launched `dev.desx/.MainActivity` via ADB; client immediately re-authenticated over TLS WebSocket (`peer=192.168.29.40:43898`) without needing a fresh QR/token exchange.
+- Confirmed [deckd-state.json](file:///run/user/1000/deckd-state.json) reports `"connected": true`, `"connected_count": 1`, `"paired_devices_count": 1`, and phone UI is on the live Control Deck (`Deck Active • WebSocket Ready`, `RAM 58.4%`).
+
+---
+
+## 🔗 Session 2026-12-14 (31) [21:26 IST] — Re-paired & Live Connection Verified ✅
+
+**Objective:**
+Re-establish pairing between `archlinux` (`deckd`) and `realme RMX3868` (`LBN75TE6ZXMFDAYD`) via ADB after a timed-out pairing attempt.
+
+**Actions & Verifications:**
+- Generated fresh pairing payload via `~/.local/bin/deckd pair --json --timeout 180`, entered it into the phone's manual pairing UI via ADB, submitted, and approved request `3b822c57-3a48-4de1-a5cd-5484fd564a6b` via `~/.local/bin/deckd pair --approve`.
+- Confirmed `deckd.service` log (`Pairing successful and approved device=realme RMX3868`), `~/.local/bin/deckd devices` (1 trusted device), [deckd-state.json](file:///run/user/1000/deckd-state.json) (`"connected": true`, `"ip": "192.168.29.40"`), and phone UI showing the active Control Deck (`Bluetooth Audio`, `Notification Sync`).
+
+**Next Steps:**
+- Note: `connected_count` in `/run/user/1000/deckd-state.json` showed `2` and `paired_devices_count` showed `0` right after re-pairing; worth checking `runtime_state` counter updates in `linux/deckd/src/server.rs` if working on daemon state sync later.
+
+---
+
+## 🔗 Session 2026-12-14 (30) [19:51 IST] — Live ADB Pairing & Desktop–Android Connection Established ✅
+
+**Objective:**
+Establish a live MConnect connection between the Arch Linux desktop (`deckd`) and the ADB-connected Android device (`realme RMX3868`, serial `LBN75TE6ZXMFDAYD`).
+
+**Actions & Verifications:**
+1. **ADB Verification:** Confirmed `LBN75TE6ZXMFDAYD` (`product:RMX3868IN model:RMX3868`) connected via USB (`192.168.29.40/24`) on the same LAN as the desktop (`192.168.29.224/24`).
+2. **Pairing & Approval:**
+   - Generated one-time pairing payload via `~/.local/bin/deckd pair --json --timeout 180` (`endpoint: 192.168.29.224:8765`, ECDSA P-256 TLS cert fingerprint `06:D3:FC:09:4D:99:60:EB:64:90:27:46:E0:29:FD:89:C9:5C:21:E5:B4:F6:7A:D0:54:52:92:17:C2:82:10:AF`).
+   - Launched `dev.desx/.MainActivity`, entered the pairing JSON into the manual pairing field on `PairingScreen`, submitted pairing, and approved pending request `097c5249-2b63-42cf-9872-023605096319` via `~/.local/bin/deckd pair --approve`.
+3. **Live State Confirmed:**
+   - `deckd.service` logs confirmed TLS WebSocket handshake and pairing approval (`device=realme RMX3868`, `device_id=33253c55-8489-4a3e-89af-0fc07fa5fa28`).
+   - `/run/user/1000/deckd-state.json` shows `"connected": true`, `"connected_count": 1`, `"ip": "192.168.29.40"`.
+   - `~/.local/bin/deckd devices` lists 1 trusted paired device (`realme RMX3868`).
+   - Phone UI transitioned cleanly to the Control Deck screen (`Auto Audio Routing`, `Notification Sync`, `Clipboard Sync`).
+   - Note observed: `/run/user/1000/deckd-state.json` still reported `"paired_devices_count": 0` at the moment of capture even though `deckd devices` shows 1 trusted device.
+
+**Next Steps:**
+- Optionally investigate why `paired_devices_count` in `/run/user/1000/deckd-state.json` remained `0` immediately after pairing approval.
+
+---
+
+## 🚀 Session 2026-11-21 (29) [10:52 IST] — Reviewer Audit: Scanner Freeze, Legacy Deck Purging, CLI Approval Races Fixed & Deployed ✅
+
+**Objective:**
+Skeptical review and comprehensive remediation of the Session 28 pairing fix: resolve camera scanner permanent freeze upon scan failures/cancellations, eliminate Android OS cleartext security policy violation from pre-TLS stored decks, prevent desktop pairing CLI approval race conditions, and deploy verified builds to desktop and hardware.
+
+**Problems Identified in Prior Attempt:**
+1. **Permanent Camera Scanner Lock-up:** In `PairingScreen.kt`, `var detected = false` was closed inside `AndroidView.factory`. Once any barcode was detected, `detected` became `true` and was never reset. If the scan failed (expired QR, invalid token, operator denial, or user cancel), the camera was permanently bricked from detecting subsequent barcodes until the screen was reloaded.
+2. **Android Cleartext Policy Violation & Background Reconnect Trap:** Stored paired decks from pre-TLS sessions lacked `certFingerprintSha256`. `DeckConnectionManager` defaulted these to `ws://`, instantly triggering `IOException: CLEARTEXT communication not permitted by network security policy` and trapping the app in an infinite reconnection backoff loop.
+3. **Desktop CLI External Approval Race:** In `main.rs`, `deckd pair` assumed that when `active_pairing.json` disappeared, an approval could only be verified if `prompted_info` had already captured the request. If approved rapidly in Dux Control Center or via CLI before the terminal ticker observed it, `prompted_info` was `None` and `deckd pair` hung until timeout.
+4. **Daemon State Desynchronization on Multi-Pending Resolution:** In `server.rs`, `resolve_pending_pairing` and `resolve_first_pending_pairing` unconditionally cleared `runtime_state::set_pending_pairing(None)`, clobbering state if multiple pairing requests were queued.
+5. **Orphaned Pairing File on Ctrl+C:** In `main.rs`, exiting `deckd pair` via Ctrl+C did not remove `active_pairing.json`, leaving stale pairing credentials on disk.
+6. **Daemon Certificate Fingerprint Query:** `deckd pair` re-read/regenerated identity from disk rather than querying the running daemon's active in-memory TLS certificate.
+
+**Changes Implemented & Verifications:**
+1. **Camera Scanner Reactive Lifecycle (`android/app/src/main/java/dev/desx/ui/PairingScreen.kt`):**
+   - Wired `isScanning = (scannedPayload == null)` into `CameraPreview`.
+   - Replaced un-resettable local `detected` flag with `AtomicBoolean` throttle tied to `LaunchedEffect(isScanning)`: instantly resets when scanning is re-enabled upon error, expiration, cancel, or re-entry.
+   - Added `payload.isExpired` validation to manual token submission.
+2. **Self-Healing Legacy Stored Decks Purge (`android/app/src/main/java/dev/desx/pairing/PairingManager.kt`):**
+   - In `loadCachedDecks()`, automatically purges pre-TLS legacy paired decks lacking `certFingerprintSha256`, saving the sanitized list to encrypted preferences.
+   - **Verification:** Live device log confirmed immediate self-healing on boot: `W PairingManager: Purged 1 legacy paired decks missing certificate fingerprints`. Cleartext violation eliminated.
+3. **Mandatory Secure TLS Transport (`android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`):**
+   - Upgraded URL resolution to always enforce `wss://` (stripping any accidental `ws://` prefix).
+   - In `onFailure()`: specifically detects `CertificateException`, setting descriptive certificate verification messages and transitioning to `AUTH_FAILED` to prevent infinite reconnection loops on cert mismatch.
+4. **Desktop Pairing CLI Robustness (`linux/deckd/src/main.rs`, `server.rs`):**
+   - In `main.rs`: `deckd pair` now queries the running daemon's active fingerprint via control socket IPC (`action: "get_fingerprint"`) before falling back to local files.
+   - Added `tokio::signal::ctrl_c()` handler to clean up `active_pairing.json` on user exit.
+   - Tracks `initial_trusted_devices` to detect external approval by device addition even if `prompted_info` was not populated.
+   - Stdin reading is strictly guarded to when the interactive approval prompt is active (`prompted_info.is_some()`).
+   - In `server.rs`: `resolve_pending_pairing` and `resolve_first_pending_pairing` now update `runtime_state` with any remaining pending requests instead of blindly setting `None`.
+   - Added unit test `test_multi_pending_pairing_resolution_preserves_remaining`.
+5. **Test Suite & Live Deployment:**
+   - Rust daemon: **58 / 58 unit tests passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+   - Android client: Unit test suite passing (`testDebugUnitTest`), release build & `lintVitalRelease` passed cleanly.
+   - Live daemon deployed to `~/.local/bin/deckd` and `deckd.service` active.
+   - Signed release APK deployed via ADB to Realme device `LBN75TE6ZXMFDAYD` (PID 17455); running cleanly in Discovery mode with 0 errors.
+
+**Next Steps:**
+- Test optical QR scan end-to-end with phone camera aimed at terminal `deckd pair`.
+
+---
+
+## 🚀 Session 2026-11-21 (28) [10:35 IST] — QR Pairing Infinite "Connecting to arch linux" Fixed & Deployed ✅
+
+**Objective:**
+Implement the complete remediation plan for the QR pairing failure: migrate daemon TLS certificate generation from Ed25519 to ECDSA P-256 with self-healing on-disk migration, eliminate the infinite reconnection loop on Android pairing failures, fix desktop approval CLI syntax and interactive approval prompts in `deckd pair`, and deploy fresh builds to both desktop and Android hardware.
+
+**Changes Implemented & Verifications:**
+1. **Daemon TLS Engine Migration to ECDSA P-256 (`linux/deckd/src/tls.rs`):**
+   - Changed key generation from `rcgen::PKCS_ED25519` to `rcgen::PKCS_ECDSA_P256_SHA256`.
+   - Implemented `is_ed25519_cert(cert_der: &[u8]) -> bool` inspecting for ASN.1 DER OID `1.3.101.112` (`[0x06, 0x03, 0x2b, 0x65, 0x70]`).
+   - Added self-healing migration in `load_or_generate_tls_identity()`: when an existing certificate is detected as Ed25519 or fails to build server config, logs a migration warning, removes old `cert.pem` and `key.pem`, and automatically regenerates fresh ECDSA P-256 credentials with mode `0600`.
+   - Added unit tests `test_is_ed25519_cert_detection` and `test_auto_migration_from_ed25519`.
+   - **Verification:** Live restart of `deckd.service` automatically detected the legacy Ed25519 certificate in `~/.config/deck/cert.pem`, deleted it, and generated a new ECDSA P-256 certificate (`prime256v1`, `ecdsa-with-SHA256`). Verified via `openssl s_client -connect 127.0.0.1:8765 -alpn mconnect/1.0 </dev/null` which completed with `Peer signature type: ecdsa_secp256r1_sha256` and `Protocol: TLSv1.3`.
+2. **Desktop Approval CLI & Notification Command (`linux/deckd/src/server.rs`, `main.rs`):**
+   - Fixed desktop notification argument in `server.rs:590` to invoke `deckd pair --approve <id>` (Clap flag syntax).
+   - In `main.rs`, overhauled `deckd pair` terminal loop:
+     - Continuously polls `list_pending` on `deckd-control.sock` while waiting for the phone to pair.
+     - When a pairing request arrives, interactively prompts in the terminal:
+       `--> Pairing request received from '<name>' (<ip>)! Approve pairing for this device? [Y/n]: `
+     - Reads terminal response asynchronously; pressing Enter/Y approves immediately via control IPC, pressing N denies.
+     - Also tracks external approval (Dux Control Center or notification) by checking whether the pending request resolved and device was persisted to `trusted_devices.toml`, preventing premature exit upon one-time token consumption.
+3. **Android Client Fail-Fast State Machine & UI Unfreezing (`android/app`):**
+   - In [`DeckConnectionManager.kt`](android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt):
+     - Exposed `lastErrorMessage: StateFlow<String?>`.
+     - In `onFailure()`: captures error detail and passes to `_lastErrorMessage`.
+     - In `handleDisconnect()`: when `isPairingSession == true`, immediately sets `ConnectionStatus.AUTH_FAILED`, clears pairing session state, and returns **without** setting `RECONNECTING` and **without** scheduling exponential reconnect backoff.
+     - In `disconnect()`: resets `isPairingSession = false` and `pendingPairingToken = null`.
+   - In [`PairingScreen.kt`](android/app/src/main/java/dev/desx/ui/PairingScreen.kt):
+     - Accepts `lastErrorMessage: String? = null`.
+     - On `AUTH_FAILED` or unexpected disconnect with active scanned payload, clears `scannedPayload = null` (unfreezing the camera scanner) and displays the descriptive error banner.
+     - Clears `scanError` on new QR scan, manual submit, or tapping Cancel.
+   - In [`MainActivity.kt`](android/app/src/main/java/dev/desx/MainActivity.kt):
+     - Wired `lastErrorMessage` through to `PairingScreen`.
+     - Guarded `LaunchedEffect(connectionStatus)` on `AUTH_FAILED` and `DISCONNECTED`: if `currentScreen == ScreenState.PAIRING`, does not forcefully navigate back to `DISCOVERY`, keeping the camera scanner open and displaying the failure explanation.
+4. **Android Unit Tests (`android/app/src/test`):**
+   - Added `testImplementation("junit:junit:4.13.2")` in `build.gradle.kts`.
+   - Created `TlsPinningTrustManagerTest.kt` verifying `normalizeFingerprint` and QR payload fingerprint deserialization.
+5. **Release Build & Live Deployment:**
+   - Linux Daemon: built release binary, deployed to `~/.local/bin/deckd`, restarted `systemctl --user restart deckd.service`.
+   - Android App: built `assembleRelease`, signed with `apksigner` (v2 & v3 schemes) using debug keystore, installed via ADB (`adb install -r packaging/app-release-signed.apk` -> `Success`).
+
+**Verification Summary:**
+- Rust Test Suite: **57 / 57 tests passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Android Test Suite: **BUILD SUCCESSFUL** (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest`).
+- Android Lint: `lintVitalRelease` passed cleanly with 0 errors.
+- Live TLS Handshake: Verified ECDSA P-256 (`ecdsa_secp256r1_sha256`) TLSv1.3 connection on `:8765`.
+- Live Hardware APK Deployment: Successfully installed on connected device `LBN75TE6ZXMFDAYD`.
+
+**Next Steps:**
+- Test end-to-end QR code scan from the physical Android phone camera pointing at `deckd pair` in terminal or Dux Control Center.
+- Confirm pairing prompt appears on desktop and permanent token is exchanged seamlessly.
+
+---
+
+## 🔍 Session 2026-11-21 (27) [09:40 IST] — QR Pairing Infinite "Connecting to arch linux" Diagnosed ✅
+
+**Objective:**
+Diagnose why Android QR code scanner pairing gets permanently stuck at `"Connecting to arch linux..."` when connecting to the desktop daemon (`deckd`) on Arch Linux, and provide full multi-system diagnosis and remediation plan.
+
+**Key Findings:**
+1. **Root Cause — Cryptographic TLS Handshake Rejection (`NoSignatureSchemesInCommon`):**
+   - Daemon in [`linux/deckd/src/tls.rs:77`](linux/deckd/src/tls.rs) generated self-signed X.509 cert using Ed25519 (`rcgen::PKCS_ED25519`).
+   - Android client's Conscrypt (BoringSSL) TLS provider does not support/advertise `ed25519` (`0x0807`) in TLS `ClientHello.signature_algorithms`.
+   - `tokio-rustls` terminates the handshake with TLS Alert 40 (`handshake_failure`), logging `WARN TLS handshake failed on WebSocket connection ... error=peer is incompatible: NoSignatureSchemesInCommon`.
+2. **Android UI Infinite Reconnection Trap:**
+   - [`DeckConnectionManager.kt:554-585`](android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt): `handleDisconnect()` treats pairing TLS handshake failures as normal connection drops, setting `ConnectionStatus.RECONNECTING` and scheduling backoff reconnects indefinitely (`1s, 2s, 4s, 8s...`).
+   - [`PairingScreen.kt:66-71`](android/app/src/main/java/dev/desx/ui/PairingScreen.kt) only clears `scannedPayload` on `AUTH_FAILED`, so it ignores `RECONNECTING` and stays frozen displaying `"Connecting to arch linux..."`.
+3. **On-Disk Certificate Incompatibility:**
+   - [`~/.config/deck/cert.pem`](~/.config/deck/cert.pem) and [`key.pem`](~/.config/deck/key.pem) persist Ed25519 keys; `tls.rs` reloads them blindly without algorithm validation.
+4. **Approval Flow & CLI Bugs:**
+   - [`linux/deckd/src/server.rs:555`](linux/deckd/src/server.rs) deletes `active_pairing.json` on receipt of token; [`linux/deckd/src/main.rs:360`](linux/deckd/src/main.rs) `deckd pair` assumes deletion means approval and exits prematurely.
+   - Desktop notification command in `server.rs:590` outputs `deckd pair approve <id>` instead of `--approve <id>`.
+5. **Camera Port 8766:**
+   - Also broken by the Ed25519 cert (`CAMERA_TLS_ACCEPTOR`).
+
+**Next Steps / Planned Remediation:**
+1. Switch `linux/deckd/src/tls.rs` to `rcgen::PKCS_ECDSA_P256_SHA256` and add auto-migration code for legacy Ed25519 certificates on disk.
+2. In `DeckConnectionManager.kt`, fail fast when `isPairingSession == true` during `handleDisconnect()`.
+3. In `linux/deckd/src/main.rs` & `server.rs`, fix notification syntax (`--approve`) and handle approval properly in `deckd pair`.
+
+---
 
 ## 🚀 Session 2026-11-11 (26) [15:15 IST] — Latest Release Built & Deployed to Desktop & Android Device ✅
 

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tokio_rustls::rustls;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
-use tracing::info;
+use tracing::{info, warn};
 
 pub const CERT_FILE_NAME: &str = "cert.pem";
 pub const KEY_FILE_NAME: &str = "key.pem";
@@ -34,6 +34,12 @@ pub fn compute_sha256_fingerprint(cert_der: &[u8]) -> String {
         .join(":")
 }
 
+/// Returns true if the X.509 certificate DER bytes contain the Ed25519 algorithm OID (1.3.101.112).
+pub fn is_ed25519_cert(cert_der: &[u8]) -> bool {
+    const ED25519_OID_DER: [u8; 5] = [0x06, 0x03, 0x2b, 0x65, 0x70];
+    cert_der.windows(ED25519_OID_DER.len()).any(|w| w == ED25519_OID_DER)
+}
+
 /// Load existing PEM certificate and private key, or generate a fresh self-signed
 /// X.509 certificate and private key with mode 0600.
 pub fn load_or_generate_tls_identity(
@@ -52,21 +58,40 @@ pub fn load_or_generate_tls_identity(
 
         let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
             .collect::<Result<Vec<CertificateDer<'static>>, _>>()?;
-        let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())?
-            .ok_or_else(|| "No private key found in key.pem")?;
+        let key = rustls_pemfile::private_key(&mut key_pem.as_bytes())?;
 
-        if let Some(first_cert) = certs.first() {
-            let fingerprint = compute_sha256_fingerprint(first_cert.as_ref());
-            let server_config = build_server_config(certs, key)?;
-            info!(fingerprint = %fingerprint, "Loaded existing TLS certificate");
-            return Ok(TlsIdentity {
-                server_config,
-                cert_fingerprint_sha256: fingerprint,
-            });
+        if let (Some(first_cert), Some(key)) = (certs.first(), key) {
+            if is_ed25519_cert(first_cert.as_ref()) {
+                warn!(
+                    cert_file = %cert_path.display(),
+                    "Existing TLS certificate uses Ed25519 (incompatible with Android BoringSSL/Conscrypt TLS); auto-migrating to ECDSA P-256..."
+                );
+                let _ = fs::remove_file(&cert_path);
+                let _ = fs::remove_file(&key_path);
+            } else {
+                let fingerprint = compute_sha256_fingerprint(first_cert.as_ref());
+                match build_server_config(certs, key) {
+                    Ok(server_config) => {
+                        info!(fingerprint = %fingerprint, "Loaded existing TLS certificate");
+                        return Ok(TlsIdentity {
+                            server_config,
+                            cert_fingerprint_sha256: fingerprint,
+                        });
+                    }
+                    Err(e) => {
+                        warn!(
+                            error = %e,
+                            "Failed to construct TLS server config from existing certs; regenerating fresh ECDSA P-256 credentials..."
+                        );
+                        let _ = fs::remove_file(&cert_path);
+                        let _ = fs::remove_file(&key_path);
+                    }
+                }
+            }
         }
     }
 
-    info!("Generating new self-signed X.509 certificate for daemon TLS...");
+    info!("Generating new self-signed X.509 certificate (ECDSA P-256) for daemon TLS...");
     let san_localhost = "localhost".to_string();
     let san_hostname = format!("{}.local", hostname);
     let san_mconnect = "mconnect.local".to_string();
@@ -74,7 +99,7 @@ pub fn load_or_generate_tls_identity(
     let san_ip6 = "::1".to_string();
 
     let sans = vec![san_localhost, san_hostname, san_mconnect, san_ip4, san_ip6];
-    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519)?;
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
     let key_pem = key_pair.serialize_pem();
 
     let params = rcgen::CertificateParams::new(sans)?;
@@ -92,7 +117,7 @@ pub fn load_or_generate_tls_identity(
         .ok_or_else(|| "Failed to parse generated private key")?;
 
     let server_config = build_server_config(certs, key)?;
-    info!(fingerprint = %fingerprint, "Generated and saved new self-signed TLS certificate (0600)");
+    info!(fingerprint = %fingerprint, "Generated and saved new self-signed TLS certificate (ECDSA P-256, mode 0600)");
 
     Ok(TlsIdentity {
         server_config,
@@ -155,6 +180,53 @@ mod tests {
         // Second load must reload existing identity with same fingerprint
         let identity2 = load_or_generate_tls_identity(&temp_dir, "test-host").expect("load existing tls identity");
         assert_eq!(identity1.cert_fingerprint_sha256, identity2.cert_fingerprint_sha256);
+
+        let _ = fs::remove_file(&cert_path);
+        let _ = fs::remove_file(&key_path);
+        let _ = fs::remove_dir(&temp_dir);
+    }
+
+    #[test]
+    fn test_is_ed25519_cert_detection() {
+        let ed_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("gen ed25519");
+        let ed_params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+        let ed_cert = ed_params.self_signed(&ed_key).expect("cert");
+        assert!(is_ed25519_cert(ed_cert.der()));
+
+        let ecdsa_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("gen ecdsa");
+        let ecdsa_params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+        let ecdsa_cert = ecdsa_params.self_signed(&ecdsa_key).expect("cert");
+        assert!(!is_ed25519_cert(ecdsa_cert.der()));
+    }
+
+    #[test]
+    fn test_auto_migration_from_ed25519() {
+        let temp_dir = std::env::temp_dir().join(format!("deckd-migration-test-{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&temp_dir);
+
+        // Intentionally create legacy Ed25519 cert and key
+        let ed_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("gen ed25519");
+        let ed_params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+        let ed_cert = ed_params.self_signed(&ed_key).expect("cert");
+
+        let cert_path = temp_dir.join(CERT_FILE_NAME);
+        let key_path = temp_dir.join(KEY_FILE_NAME);
+        crate::pairing::write_secure_file(&cert_path, &ed_cert.pem()).expect("write cert");
+        crate::pairing::write_secure_file(&key_path, &ed_key.serialize_pem()).expect("write key");
+
+        // Verify it was detected as ed25519
+        assert!(is_ed25519_cert(ed_cert.der()));
+
+        // Call load_or_generate_tls_identity; should detect Ed25519 and auto-migrate to ECDSA P-256
+        let identity = load_or_generate_tls_identity(&temp_dir, "migrated-host").expect("auto migration");
+        assert!(!identity.cert_fingerprint_sha256.is_empty());
+
+        // Check new cert on disk is ECDSA P-256 (not Ed25519)
+        let new_cert_pem = fs::read_to_string(&cert_path).expect("read new cert");
+        let new_certs = rustls_pemfile::certs(&mut new_cert_pem.as_bytes())
+            .collect::<Result<Vec<CertificateDer<'static>>, _>>()
+            .expect("parse cert");
+        assert!(!is_ed25519_cert(new_certs[0].as_ref()));
 
         let _ = fs::remove_file(&cert_path);
         let _ = fs::remove_file(&key_path);

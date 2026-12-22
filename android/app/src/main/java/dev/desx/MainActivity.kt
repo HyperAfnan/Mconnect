@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
                     val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
                     val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
+                    val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
                     var isNotifAccessGranted by remember {
                         mutableStateOf(DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity))
                     }
@@ -185,11 +186,13 @@ class MainActivity : ComponentActivity() {
                                 currentScreen = ScreenState.CONTROL_DECK
                             }
                             ConnectionStatus.AUTH_FAILED -> {
-                                Toast.makeText(this@MainActivity, "Authentication failed. Re-pair device.", Toast.LENGTH_LONG).show()
-                                currentScreen = ScreenState.DISCOVERY
+                                if (currentScreen != ScreenState.PAIRING) {
+                                    Toast.makeText(this@MainActivity, "Authentication failed. Re-pair device.", Toast.LENGTH_LONG).show()
+                                    currentScreen = ScreenState.DISCOVERY
+                                }
                             }
                             ConnectionStatus.DISCONNECTED -> {
-                                if (connectionManager.isUserDisconnected || pairingManager.getPairedDecks().isEmpty()) {
+                                if (currentScreen != ScreenState.PAIRING && (connectionManager.isUserDisconnected || pairingManager.getPairedDecks().isEmpty())) {
                                     currentScreen = ScreenState.DISCOVERY
                                 }
                             }
@@ -228,6 +231,7 @@ class MainActivity : ComponentActivity() {
                         ScreenState.PAIRING -> {
                             PairingScreen(
                                 connectionStatus = connectionStatus,
+                                lastErrorMessage = lastErrorMessage,
                                 onBack = {
                                     connectionManager.disconnect()
                                     currentScreen = ScreenState.DISCOVERY
