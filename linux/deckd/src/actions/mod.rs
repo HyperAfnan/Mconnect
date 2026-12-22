@@ -3,6 +3,7 @@ pub mod audio;
 pub mod audio_router;
 pub mod camera;
 pub mod clipboard;
+pub mod context;
 pub mod discord;
 pub mod jitter_buffer;
 pub mod metrics;

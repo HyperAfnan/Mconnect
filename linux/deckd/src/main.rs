@@ -581,6 +581,7 @@ async fn main() -> ExitCode {
             if config_arc.notifications.enabled {
                 actions::notifications::init(
                     &config_arc.notifications.ignored_packages,
+                    &config_arc.notifications.context_rules,
                     config_arc.notifications.timeout_ms,
                     event_tx.clone(),
                 ).await;

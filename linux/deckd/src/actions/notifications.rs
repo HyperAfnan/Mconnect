@@ -1,3 +1,4 @@
+use crate::config::ContextRule;
 use crate::protocol::WireMessage;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,7 @@ pub struct NotificationRouter {
     pub key_to_desktop_id: HashMap<String, u32>,
     pub desktop_id_to_key: HashMap<u32, (String, String)>, // (key, package_name)
     pub ignored_packages: HashSet<String>,
+    pub context_rules: Vec<ContextRule>,
     pub timeout_ms: i32,
     pub event_tx: Option<broadcast::Sender<WireMessage>>,
 }
@@ -44,9 +46,24 @@ pub struct NotificationRouter {
 static ROUTER: std::sync::LazyLock<Arc<Mutex<NotificationRouter>>> =
     std::sync::LazyLock::new(|| Arc::new(Mutex::new(NotificationRouter::default())));
 
+pub fn matching_desktop_app_ids(rules: &[ContextRule], package_name: &str) -> Vec<String> {
+    let mut app_ids = Vec::new();
+    for rule in rules {
+        if rule.android_package == package_name {
+            for app_id in &rule.desktop_app_ids {
+                if !app_ids.iter().any(|existing: &String| existing.eq_ignore_ascii_case(app_id)) {
+                    app_ids.push(app_id.clone());
+                }
+            }
+        }
+    }
+    app_ids
+}
+
 /// Initialize notification router with configuration and wire event broadcaster
 pub async fn init(
     ignored_packages: &[String],
+    context_rules: &[ContextRule],
     timeout_ms: i32,
     event_tx: broadcast::Sender<WireMessage>,
 ) {
@@ -57,11 +74,13 @@ pub async fn init(
     }
     // Always exclude own package
     router.ignored_packages.insert("dev.desx".to_string());
+    router.context_rules = context_rules.to_vec();
     router.timeout_ms = timeout_ms;
     router.event_tx = Some(event_tx);
 
     info!(
         ignored_count = router.ignored_packages.len(),
+        context_rule_count = router.context_rules.len(),
         timeout_ms = timeout_ms,
         "Notification router initialized"
     );
@@ -208,17 +227,48 @@ pub async fn post_notification(params: &serde_json::Value) -> Result<String, Str
         .get("subtext")
         .and_then(|v| v.as_str());
 
-    let (is_ignored, replaces_id, timeout_ms) = {
+    let (is_ignored, matched_app_ids, replaces_id, timeout_ms) = {
         let router = ROUTER.lock().await;
         let is_ignored = router.ignored_packages.contains(package_name) || package_name == "dev.desx";
+        let matched_app_ids = matching_desktop_app_ids(&router.context_rules, package_name);
         let replaces_id = router.key_to_desktop_id.get(key).copied().unwrap_or(0);
         let timeout_ms = router.timeout_ms;
-        (is_ignored, replaces_id, timeout_ms)
+        (is_ignored, matched_app_ids, replaces_id, timeout_ms)
     };
 
     if is_ignored {
         debug!(package = %package_name, "Notification ignored by package filter");
         return Ok("ignored".to_string());
+    }
+
+    if !matched_app_ids.is_empty()
+        && crate::actions::context::is_desktop_app_open(&matched_app_ids).await
+    {
+        info!(
+            key = %key,
+            package = %package_name,
+            ?matched_app_ids,
+            "Notification suppressed: matching desktop app is open"
+        );
+
+        let stale_desktop_id = {
+            let mut router = ROUTER.lock().await;
+            router.key_to_desktop_id.remove(key).inspect(|id| {
+                router.desktop_id_to_key.remove(id);
+            })
+        };
+
+        if let Some(desktop_id) = stale_desktop_id {
+            if let Ok(conn) = zbus::Connection::session().await {
+                if let Ok(proxy) = NotificationsProxy::new(&conn).await {
+                    // CloseNotification emits reason 3 (not user dismissal reason 2),
+                    // so the Android notification remains untouched.
+                    let _ = proxy.close_notification(desktop_id).await;
+                }
+            }
+        }
+
+        return Ok("suppressed:context".to_string());
     }
 
     // Connect to session D-Bus
@@ -379,5 +429,25 @@ mod tests {
         let res = remove_notification(&params).await;
         assert!(res.is_err());
         assert_eq!(res.unwrap_err(), "Missing 'key' parameter");
+    }
+
+    #[test]
+    fn test_matching_desktop_app_ids() {
+        let rules = vec![
+            ContextRule {
+                android_package: "com.whatsapp".to_string(),
+                desktop_app_ids: vec!["zapfast".to_string()],
+            },
+            ContextRule {
+                android_package: "com.whatsapp".to_string(),
+                desktop_app_ids: vec!["ZapFast".to_string(), "whatsapp-desktop".to_string()],
+            },
+        ];
+
+        assert_eq!(
+            matching_desktop_app_ids(&rules, "com.whatsapp"),
+            vec!["zapfast".to_string(), "whatsapp-desktop".to_string()]
+        );
+        assert!(matching_desktop_app_ids(&rules, "org.telegram.messenger").is_empty());
     }
 }

@@ -133,6 +133,12 @@ impl Default for SecurityConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextRule {
+    pub android_package: String,
+    pub desktop_app_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotificationConfig {
     #[serde(default = "default_notifications_enabled")]
@@ -141,6 +147,8 @@ pub struct NotificationConfig {
     pub ignored_packages: Vec<String>,
     #[serde(default = "default_notification_timeout_ms")]
     pub timeout_ms: i32,
+    #[serde(default)]
+    pub context_rules: Vec<ContextRule>,
 }
 
 fn default_notifications_enabled() -> bool {
@@ -157,6 +165,7 @@ impl Default for NotificationConfig {
             enabled: default_notifications_enabled(),
             ignored_packages: vec!["dev.desx".to_string()],
             timeout_ms: default_notification_timeout_ms(),
+            context_rules: Vec::new(),
         }
     }
 }
@@ -253,5 +262,62 @@ mod tests {
 
         dev.friendly_name = Some("CustomMachine".to_string());
         assert_eq!(dev.resolved_name(), "CustomMachine");
+    }
+
+    #[test]
+    fn test_notification_context_rules_backward_compat_and_roundtrip() {
+        // Config without [notifications] section at all
+        let minimal: Config = toml::from_str(
+            r#"
+[server]
+port = 8765
+"#,
+        )
+        .expect("Deserialize minimal config");
+        assert!(minimal.notifications.enabled);
+        assert!(minimal.notifications.context_rules.is_empty());
+
+        // [notifications] section without context_rules
+        let no_rules: Config = toml::from_str(
+            r#"
+[notifications]
+enabled = true
+timeout_ms = 5000
+"#,
+        )
+        .expect("Deserialize notifications without context_rules");
+        assert_eq!(no_rules.notifications.timeout_ms, 5000);
+        assert!(no_rules.notifications.context_rules.is_empty());
+
+        // Full context_rules round-trip
+        let with_rules: Config = toml::from_str(
+            r#"
+[notifications]
+enabled = true
+ignored_packages = ["dev.desx"]
+timeout_ms = 7000
+
+[[notifications.context_rules]]
+android_package = "com.whatsapp"
+desktop_app_ids = ["zapfast"]
+"#,
+        )
+        .expect("Deserialize config with context_rules");
+        assert_eq!(with_rules.notifications.context_rules.len(), 1);
+        assert_eq!(
+            with_rules.notifications.context_rules[0].android_package,
+            "com.whatsapp"
+        );
+        assert_eq!(
+            with_rules.notifications.context_rules[0].desktop_app_ids,
+            vec!["zapfast".to_string()]
+        );
+
+        let serialized = toml::to_string(&with_rules).expect("Serialize config with rules");
+        let roundtrip: Config = toml::from_str(&serialized).expect("Re-deserialize config");
+        assert_eq!(
+            roundtrip.notifications.context_rules,
+            with_rules.notifications.context_rules
+        );
     }
 }

@@ -1,11 +1,62 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-22 16:20:00 IST (Context-Based Notification Sync Plan Formulated — Awaiting Approval 📋)
+2026-12-22 16:38:30 IST (Metrolist Context-Based Notification Suppression Added ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🎵 Session 2026-12-22 (37) [16:38 IST] — Metrolist Context Rule Added ✅
+
+**Objective:**
+Extend context-based notification suppression to Metrolist so Android `com.metrolist.music` notifications do not pop up on desktop while Metrolist is open on the laptop.
+
+**Changes & Live Verification:**
+- Confirmed Android package `com.metrolist.music` via both `adb shell pm list packages` and live `deckd` logs, and desktop Niri `app_id: "Metrolist"`.
+- Also confirmed live WhatsApp suppression worked in journal (`16:32:20`: `Notification suppressed: matching desktop app is open ... package=com.whatsapp matched_app_ids=["zapfast"]`).
+- Added `[[notifications.context_rules]]` entry (`android_package = "com.metrolist.music"`, `desktop_app_ids = ["Metrolist"]`) to `~/.config/deck/config.toml` — zero code changes or rebuild required.
+- Restarted `deckd.service` and verified `context_rule_count=2`.
+
+**Next Steps:**
+- Commit the Session 36 code/docs changes whenever ready (`linux/deckd`, `protocol/v1.md`, `docs/features/notifications.md`, `HANDOFF.md`).
+
+---
+
+## 🔕 Session 2026-12-22 (36) [16:28 IST] — Context-Based Notification Sync Implemented & Deployed ✅
+
+**Prior Changes Committed:**
+- Staged and committed Sessions 33–35 changes as `d107874` (`feat(connect): reliable wireless auto-connect, battery optimization UI, and IPv6 link-local mDNS fix`).
+
+**Changes Implemented:**
+1. **`linux/deckd/src/config.rs`:**
+   - Added `ContextRule { android_package, desktop_app_ids }` and `#[serde(default)] pub context_rules: Vec<ContextRule>` on `NotificationConfig` (defaults to empty `Vec::new()` in code for backward compatibility).
+   - Added `test_notification_context_rules_backward_compat_and_roundtrip`.
+2. **`linux/deckd/src/actions/context.rs` *(new)*:**
+   - Implemented `is_desktop_app_open(desktop_app_ids)` querying Niri Unix socket IPC (`"Windows"\n` with `250ms` timeout, scanning `$XDG_RUNTIME_DIR/niri.*.sock` if `NIRI_SOCKET` is missing/stale).
+   - Skips `/proc` fallback when Niri responds authoritatively (avoids false positives from background/tray processes).
+   - Falls back to `/proc/<pid>/comm` and `argv[0]` basename matching (stripping `.appimage`) only when no Niri socket is reachable; fails open on error.
+   - Added 4 unit tests covering Niri JSON parsing, errors, case-insensitive exact `app_id` matching, AppImage `cmdline` matching, and non-argument false-positive rejection.
+3. **`linux/deckd/src/actions/mod.rs`:** Registered `pub mod context;`.
+4. **`linux/deckd/src/actions/notifications.rs`:**
+   - Added `context_rules` to `NotificationRouter`, `matching_desktop_app_ids()`, and updated `init()`.
+   - In `post_notification()`: releases `ROUTER` lock before async IPC check; when matched desktop app is open, removes/closes any stale `replaces_id` popup (D-Bus reason `3`, no phone dismiss) and returns `Ok("suppressed:context")`.
+   - Added `test_matching_desktop_app_ids`.
+5. **`linux/deckd/src/main.rs`:** Passed `&config_arc.notifications.context_rules` to `actions::notifications::init(...)`.
+6. **Docs (`protocol/v1.md`, `docs/features/notifications.md`):** Documented `[[notifications.context_rules]]` and `"suppressed:context"` result message.
+7. **Local Config (`~/.config/deck/config.toml`):** Added `[[notifications.context_rules]]` mapping `com.whatsapp` → `["zapfast"]`.
+
+**Verification & Deployment:**
+- Rust tests: **65 / 65 passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Release binary built (`Finished release profile [optimized] in 36.84s`), checked (`deckd check` passed), installed to `~/.local/bin/deckd`, and `deckd.service` restarted.
+- Live journal confirmed: `Notification router initialized ignored_count=1 context_rule_count=1 timeout_ms=7000`, phone `realme RMX3868` reconnected in ~1.1s.
+- Idle RSS measured at **10,296 KB (~10.1 MB)**.
+
+**Next Steps:**
+- Live smoke test with real WhatsApp notification: confirm popup is suppressed while ZapFast is open (and stays on phone), and appears normally when ZapFast is closed.
+- Optionally add `com.whatsapp.w4b` if WhatsApp Business is used, or expand with focus-based / multi-compositor rules in a future iteration.
+
+---
 
 ## 📋 Session 2026-12-22 (35) [16:20 IST] — Context-Based Notification Sync Implementation Plan 📋
 

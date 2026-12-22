@@ -38,11 +38,16 @@ Desktop-level defaults can be configured under the `[notifications]` section:
 enabled = true
 ignored_packages = ["dev.desx", "com.android.systemui"]
 timeout_ms = 7000
+
+[[notifications.context_rules]]
+android_package = "com.whatsapp"
+desktop_app_ids = ["zapfast"]
 ```
 
 - `enabled`: Global toggle on the daemon side.
 - `ignored_packages`: List of Android package names to silently ignore on the desktop.
 - `timeout_ms`: Notification display duration in milliseconds (default: 7000).
+- `context_rules`: Optional rules that suppress desktop popups when a matching desktop app window is currently open (leaving the notification untouched on the phone). On Niri, `deckd` queries `$NIRI_SOCKET` on demand (zero polling) with a `/proc` executable basename fallback when the compositor socket is unavailable.
 
 ---
 
