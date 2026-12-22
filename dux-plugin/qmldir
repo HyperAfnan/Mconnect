@@ -3,4 +3,5 @@ singleton MConnectService 1.0 services/MConnectService.qml
 DeviceHeader 1.0 components/DeviceHeader.qml
 HardwareStatusCard 1.0 components/HardwareStatusCard.qml
 PairingModal 1.0 components/PairingModal.qml
+PendingPairingCard 1.0 components/PendingPairingCard.qml
 PairedDevicesSheet 1.0 components/PairedDevicesSheet.qml

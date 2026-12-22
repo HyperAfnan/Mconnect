@@ -1,11 +1,42 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-22 16:38:30 IST (Metrolist Context-Based Notification Suppression Added ✅)
+2026-12-22 17:27:55 IST (Interactive Accept/Reject Pairing Notification & Control Center Card Implemented & Deployed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔔 Session 2026-12-22 (38) [17:27 IST] — Interactive Pairing Notification & Control Center Accept/Reject UI ✅
+
+**Root Cause:**
+- `linux/deckd/src/server.rs` spawned plain `notify-send` with no action buttons and claimed *"confirm in Control Center"*.
+- `dux-plugin/services/MConnectService.qml` already exposed `pendingPairing`, `hasPendingPairing`, `approvePairing()`, and `denyPairing()`, but neither `ccDetailContent` nor `popoutContent` in `dux-plugin/MConnectWidget.qml` rendered any UI for them.
+- Confirmed `org.freedesktop.Notifications` is Quickshell `0.4.88` advertising `actions` and `persistence` capabilities, and `~/.config/dms/plugins/mconnect` is a symlink to `dux-plugin/`.
+
+**Changes Implemented:**
+1. **`linux/deckd/src/actions/notifications.rs`:**
+   - Added `spawn_pairing_notification()` using `zbus` (`NotificationsProxy`) directly (zero `notify-send` subprocess).
+   - Subscribes to `ActionInvoked` / `NotificationClosed` **before** calling `Notify` to avoid click races.
+   - Adds **Accept** (`accept`) and **Reject** (`reject`) action buttons, sets `expire_timeout` to the full pairing timeout, and updates body text to concise `'device' (ip) wants to pair with this computer.`.
+   - Clicking X (dismiss without button) leaves the request pending for Control Center/CLI; resolving via button/CLI/Control Center/timeout cleanly closes the notification.
+2. **`linux/deckd/src/server.rs`:**
+   - Replaced `notify-send` spawn with `spawn_pairing_notification()`, selecting between `rx` (CLI/Control Center) and notification button decisions, resolving `pending_pairings` atomically and closing the popup on completion.
+3. **`dux-plugin/components/PendingPairingCard.qml` *(new)*, `MConnectWidget.qml`, `qmldir`:**
+   - Added compact Accept/Reject card bound to `MConnectService.pendingPairing` / `hasPendingPairing` in both `ccDetailContent` and `popoutContent`.
+   - Updated `ccWidgetSecondaryText` to show `"Pairing request"` when pending.
+   - Registered `PendingPairingCard` in `dux-plugin/qmldir`.
+
+**Verification & Deployment:**
+- Rust tests: **65 / 65 passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Release build deployed to `~/.local/bin/deckd` and `deckd.service` restarted cleanly.
+- DMS plugin symlinked directly to `dux-plugin/` (reload DMS / shell if cached).
+
+**Next Steps:**
+- Pair a device to verify Accept/Reject buttons appear both on the Quickshell notification popup and inside Control Center, and that clicking either resolves pairing and dismisses the other surface.
+- Reload DMS shell if the Control Center plugin is cached before testing.
+
+---
 
 ## 🎵 Session 2026-12-22 (37) [16:38 IST] — Metrolist Context Rule Added ✅
 

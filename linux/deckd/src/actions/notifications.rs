@@ -376,6 +376,140 @@ pub async fn reconcile_client_disconnect() {
     debug!("Cleared notification routing table on client disconnect");
 }
 
+/// Action labels for desktop pairing approval notifications.
+pub const PAIRING_ACTION_ACCEPT: &str = "accept";
+pub const PAIRING_ACTION_REJECT: &str = "reject";
+
+/// Spawns an interactive desktop notification with Accept and Reject buttons
+/// for an incoming pairing request.
+///
+/// Sends `true` on `decision_tx` if the user clicks Accept, or `false` if they
+/// click Reject. Dismissing the popup without choosing a button drops
+/// `decision_tx` without rejecting so the operator can still respond via the
+/// Control Center or CLI. Dropping or sending on the returned `close_tx`
+/// closes the notification and terminates the listener task cleanly.
+pub fn spawn_pairing_notification(
+    request_id: String,
+    device_name: String,
+    client_ip: String,
+    timeout_secs: u64,
+    decision_tx: tokio::sync::oneshot::Sender<bool>,
+) -> tokio::sync::oneshot::Sender<()> {
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        if let Err(e) = run_pairing_notification(
+            &request_id,
+            &device_name,
+            &client_ip,
+            timeout_secs,
+            decision_tx,
+            close_rx,
+        )
+        .await
+        {
+            warn!(request_id = %request_id, error = %e, "Interactive pairing notification failed");
+        }
+    });
+
+    close_tx
+}
+
+async fn run_pairing_notification(
+    request_id: &str,
+    device_name: &str,
+    client_ip: &str,
+    timeout_secs: u64,
+    decision_tx: tokio::sync::oneshot::Sender<bool>,
+    mut close_rx: tokio::sync::oneshot::Receiver<()>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use futures_util::StreamExt;
+
+    let connection = zbus::Connection::session().await?;
+    let proxy = NotificationsProxy::new(&connection).await?;
+
+    // Subscribe before Notify so rapid clicks cannot race signal registration.
+    let mut action_stream = proxy.receive_action_invoked().await?;
+    let mut close_stream = proxy.receive_notification_closed().await?;
+
+    let body = format!("'{}' ({}) wants to pair with this computer.", device_name, client_ip);
+    let actions = [
+        PAIRING_ACTION_ACCEPT,
+        "Accept",
+        PAIRING_ACTION_REJECT,
+        "Reject",
+    ];
+    let mut hints = HashMap::new();
+    hints.insert("urgency", zbus::zvariant::Value::from(1u8));
+
+    let expire_ms = (timeout_secs.min((i32::MAX / 1000) as u64) as i32) * 1000;
+
+    let notif_id = proxy
+        .notify(
+            "MConnect",
+            0,
+            "preferences-desktop-remote",
+            "MConnect: Pairing Request",
+            &body,
+            &actions,
+            &hints,
+            expire_ms,
+        )
+        .await?;
+
+    info!(
+        request_id = %request_id,
+        notif_id = notif_id,
+        device = %device_name,
+        "Displayed interactive pairing request notification"
+    );
+
+    let mut decision_tx = Some(decision_tx);
+
+    loop {
+        tokio::select! {
+            _ = &mut close_rx => {
+                let _ = proxy.close_notification(notif_id).await;
+                break;
+            }
+            Some(signal) = action_stream.next() => {
+                if let Ok(args) = signal.args() {
+                    if args.id == notif_id {
+                        let decision = match args.action_key {
+                            PAIRING_ACTION_ACCEPT => Some(true),
+                            PAIRING_ACTION_REJECT => Some(false),
+                            _ => None,
+                        };
+                        if let Some(approved) = decision {
+                            info!(
+                                request_id = %request_id,
+                                approved = approved,
+                                "Pairing notification action clicked"
+                            );
+                            if let Some(tx) = decision_tx.take() {
+                                let _ = tx.send(approved);
+                            }
+                            let _ = proxy.close_notification(notif_id).await;
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(signal) = close_stream.next() => {
+                if let Ok(args) = signal.args() {
+                    if args.id == notif_id {
+                        debug!(request_id = %request_id, reason = args.reason, "Pairing notification closed");
+                        break;
+                    }
+                }
+            }
+            else => break,
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

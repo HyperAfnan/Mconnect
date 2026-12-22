@@ -50,6 +50,7 @@ PluginComponent {
     ccWidgetPrimaryText: "MConnect"
     ccWidgetSecondaryText: {
         if (!MConnectService.daemonRunning) return "Offline";
+        if (MConnectService.hasPendingPairing) return "Pairing request";
         if (MConnectService.connected) return MConnectService.connectedDeviceName || "Connected";
         if (MConnectService.isPairing) return "Pairing...";
         return "Ready";
@@ -68,6 +69,12 @@ PluginComponent {
             Column {
                 width: parent.width
                 spacing: Theme.spacingM
+
+                // Interactive Accept/Reject prompt when a phone requests pairing
+                PendingPairingCard {
+                    visible: MConnectService.hasPendingPairing
+                    width: parent.width
+                }
 
                 // Pairing Modal overlay when pairing is triggered
                 PairingModal {
@@ -209,6 +216,12 @@ PluginComponent {
             Column {
                 width: parent.width
                 spacing: Theme.spacingM
+
+                // Interactive Accept/Reject prompt when a phone requests pairing
+                PendingPairingCard {
+                    visible: MConnectService.hasPendingPairing
+                    width: parent.width
+                }
 
                 // Pairing Modal overlay when pairing is triggered
                 PairingModal {

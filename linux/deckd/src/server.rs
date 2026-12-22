@@ -591,30 +591,47 @@ async fn handle_connection(
                                             timeout_secs,
                                         ).await;
 
-                                        let dev_name = payload.device_name.clone();
-                                        let client_ip = peer_addr.ip().to_string();
-                                        let notif_req_id = req_id.clone();
-                                        tokio::spawn(async move {
-                                            let _ = tokio::process::Command::new("notify-send")
-                                                .arg("-a")
-                                                .arg("MConnect")
-                                                .arg("-i")
-                                                .arg("preferences-desktop-remote")
-                                                .arg("MConnect: Pairing Request")
-                                                .arg(format!("Device '{}' ({}) requested to pair. Run `deckd pair --approve {}` or confirm in Control Center.", dev_name, client_ip, notif_req_id))
-                                                .output()
-                                                .await;
-                                        });
+                                        let (notif_decision_tx, notif_decision_rx) = tokio::sync::oneshot::channel::<bool>();
+                                        let notif_close_tx = crate::actions::notifications::spawn_pairing_notification(
+                                            req_id.clone(),
+                                            payload.device_name.clone(),
+                                            peer_addr.ip().to_string(),
+                                            timeout_secs,
+                                            notif_decision_tx,
+                                        );
 
-                                        match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await {
-                                            Ok(Ok(approved)) => approved,
-                                            Ok(Err(_)) => false,
+                                        let wait_notif = async {
+                                            match notif_decision_rx.await {
+                                                Ok(decision) => decision,
+                                                // If D-Bus is unavailable or the popup is dismissed
+                                                // without clicking Accept/Reject, stay pending so the
+                                                // operator can respond in Control Center or CLI.
+                                                Err(_) => std::future::pending().await,
+                                            }
+                                        };
+
+                                        let approved = match tokio::time::timeout(
+                                            std::time::Duration::from_secs(timeout_secs),
+                                            async {
+                                                tokio::select! {
+                                                    res = rx => res.unwrap_or(false),
+                                                    decision = wait_notif => {
+                                                        state.resolve_pending_pairing(&req_id, decision).await;
+                                                        decision
+                                                    }
+                                                }
+                                            },
+                                        ).await {
+                                            Ok(approved) => approved,
                                             Err(_) => {
                                                 warn!(request_id = %req_id, "Pair request timed out awaiting desktop approval");
                                                 state.resolve_pending_pairing(&req_id, false).await;
                                                 false
                                             }
-                                        }
+                                        };
+
+                                        let _ = notif_close_tx.send(());
+                                        approved
                                     } else {
                                         true
                                     };
