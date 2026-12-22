@@ -1,10 +1,15 @@
 package dev.desx
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,9 +52,31 @@ class MainActivity : ComponentActivity() {
     private lateinit var pairingManager: PairingManager
     private lateinit var connectionManager: DeckConnectionManager
     private lateinit var layoutManager: DeckLayoutManager
+    private var isBatteryOptimizationExempt by mutableStateOf(true)
+
+    private fun checkBatteryOptimizationExempt(): Boolean {
+        val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return powerManager.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestDisableBatteryOptimization() {
+        val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:$packageName")
+        }
+        val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        runCatching { startActivity(directIntent) }
+            .onFailure {
+                runCatching { startActivity(fallbackIntent) }
+                    .onFailure {
+                        Toast.makeText(this, "Open Battery Settings to allow background activity", Toast.LENGTH_LONG).show()
+                    }
+            }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        isBatteryOptimizationExempt = checkBatteryOptimizationExempt()
 
         session = (application as DesxApp).session
         discoveryService = session.discoveryService
@@ -382,6 +409,8 @@ class MainActivity : ComponentActivity() {
                                 onToggleClipboardSync = { session.clipboardSyncManager.toggleSync() },
                                 onPushClipboard = { session.clipboardSyncManager.readAndSendCurrentClipboard() },
                                 onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },
+                                isBatteryOptimizationExempt = isBatteryOptimizationExempt,
+                                onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
                                 onDisconnect = {
                                     session.disconnect()
                                     currentScreen = ScreenState.DISCOVERY
@@ -413,6 +442,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isBatteryOptimizationExempt = checkBatteryOptimizationExempt()
         if (::session.isInitialized) {
             session.clipboardSyncManager.attachForegroundListener()
         }

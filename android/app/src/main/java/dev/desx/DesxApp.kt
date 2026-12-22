@@ -2,6 +2,7 @@ package dev.desx
 
 import android.app.Application
 import dev.desx.service.DeckService
+import dev.desx.service.ReconnectWorker
 import dev.desx.session.DeckSession
 
 class DesxApp : Application() {
@@ -14,6 +15,9 @@ class DesxApp : Application() {
         instance = this
         session = DeckSession(this)
         DeckService.createChannel(this)
+        if (session.pairingManager.getPairedDecks().isNotEmpty()) {
+            ReconnectWorker.schedule(this)
+        }
     }
 
     companion object {

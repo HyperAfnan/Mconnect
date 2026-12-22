@@ -1,9 +1,9 @@
-use mdns_sd::{Error as MdnsError, ServiceDaemon, ServiceInfo};
+use mdns_sd::{DaemonEvent, Error as MdnsError, ServiceDaemon, ServiceInfo};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::collections::{HashMap, HashSet};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::net::UdpSocket;
 use tracing::{debug, error, info, warn};
@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub const SERVICE_TYPE: &str = "_deck._tcp.local.";
 pub const PROTOCOL_VERSION: &str = "1";
 pub const UDP_BEACON_INTERVAL_SECS: u64 = 30;
+pub const MDNS_IP_CHECK_INTERVAL_SECS: u32 = 5;
 
 #[derive(Debug, Error)]
 pub enum DiscoveryError {
@@ -42,6 +43,37 @@ pub struct DiscoveryAnnounce {
 pub struct DiscoveryAdvertiser {
     daemon: ServiceDaemon,
     fullname: String,
+    #[cfg(test)]
+    service_info: ServiceInfo,
+}
+
+fn build_service_info(
+    instance_name: &str,
+    port: u16,
+    daemon_id: &Uuid,
+) -> Result<ServiceInfo, DiscoveryError> {
+    let mut properties = HashMap::new();
+    properties.insert("version".to_string(), PROTOCOL_VERSION.to_string());
+    properties.insert("daemon_id".to_string(), daemon_id.to_string());
+
+    // Sanitized host name with trailing dot
+    let raw_host = hostname::get()
+        .ok()
+        .and_then(|h| h.into_string().ok())
+        .unwrap_or_else(|| "mconnect-host".to_string());
+    let host_name = format!("{}.local.", raw_host.trim_end_matches(".local."));
+
+    let service_info = ServiceInfo::new(
+        SERVICE_TYPE,
+        instance_name,
+        &host_name,
+        "", // auto-detect network interfaces
+        port,
+        properties,
+    )?
+    .enable_addr_auto();
+
+    Ok(service_info)
 }
 
 impl DiscoveryAdvertiser {
@@ -51,27 +83,11 @@ impl DiscoveryAdvertiser {
         daemon_id: &Uuid,
     ) -> Result<Self, DiscoveryError> {
         let daemon = ServiceDaemon::new()?;
+        if let Err(e) = daemon.set_ip_check_interval(MDNS_IP_CHECK_INTERVAL_SECS) {
+            warn!(error = %e, "Failed to set mDNS IP check interval");
+        }
 
-        let mut properties = HashMap::new();
-        properties.insert("version".to_string(), PROTOCOL_VERSION.to_string());
-        properties.insert("daemon_id".to_string(), daemon_id.to_string());
-
-        // Sanitized host name with trailing dot
-        let raw_host = hostname::get()
-            .ok()
-            .and_then(|h| h.into_string().ok())
-            .unwrap_or_else(|| "mconnect-host".to_string());
-        let host_name = format!("{}.local.", raw_host.trim_end_matches(".local."));
-
-        let service_info = ServiceInfo::new(
-            SERVICE_TYPE,
-            instance_name,
-            &host_name,
-            "", // auto-detect network interfaces
-            port,
-            properties,
-        )?;
-
+        let service_info = build_service_info(instance_name, port, daemon_id)?;
         let fullname = service_info.get_fullname().to_string();
 
         info!(
@@ -79,12 +95,51 @@ impl DiscoveryAdvertiser {
             instance = instance_name,
             port = port,
             fullname = %fullname,
+            addr_auto = service_info.is_addr_auto(),
+            ip_check_secs = MDNS_IP_CHECK_INTERVAL_SECS,
             "Broadcasting mDNS service advertisement"
         );
 
-        daemon.register(service_info)?;
+        daemon.register(service_info.clone())?;
 
-        Ok(Self { daemon, fullname })
+        // Monitor host IP changes and re-announce so mDNS stays fresh after Wi-Fi reconnects
+        if let Ok(events) = daemon.monitor() {
+            let daemon_clone = daemon.clone();
+            let base_info = service_info.clone();
+            std::thread::Builder::new()
+                .name("deckd-mdns-monitor".to_string())
+                .spawn(move || {
+                    let mut last_reregister = Instant::now() - Duration::from_secs(10);
+                    while let Ok(event) = events.recv() {
+                        match event {
+                            DaemonEvent::IpAdd(ip) => {
+                                info!(%ip, "mDNS detected new host IP; refreshing service announcement");
+                                if last_reregister.elapsed() >= Duration::from_secs(1) {
+                                    last_reregister = Instant::now();
+                                    if let Err(e) = daemon_clone.register(base_info.clone()) {
+                                        warn!(error = %e, "Failed to refresh mDNS registration on IP add");
+                                    }
+                                }
+                            }
+                            DaemonEvent::IpDel(ip) => {
+                                debug!(%ip, "mDNS detected removed host IP");
+                            }
+                            DaemonEvent::Error(e) => {
+                                warn!(error = %e, "mDNS daemon error event");
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .ok();
+        }
+
+        Ok(Self {
+            daemon,
+            fullname,
+            #[cfg(test)]
+            service_info,
+        })
     }
 
     pub fn stop(&self) {
@@ -102,10 +157,79 @@ impl Drop for DiscoveryAdvertiser {
     }
 }
 
+/// Computes directed IPv4 subnet broadcast targets from `/proc/net/route`
+/// alongside the limited broadcast address `255.255.255.255`.
+fn parse_proc_net_route_broadcasts(contents: &str) -> Vec<Ipv4Addr> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for line in contents.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        let Some(iface) = fields.next() else { continue };
+        let Some(dest_hex) = fields.next() else { continue };
+        let _gateway = fields.next();
+        let _flags = fields.next();
+        let _refcnt = fields.next();
+        let _use = fields.next();
+        let _metric = fields.next();
+        let Some(mask_hex) = fields.next() else { continue };
+
+        if iface == "lo"
+            || iface.starts_with("docker")
+            || iface.starts_with("br-")
+            || iface.starts_with("virbr")
+            || iface.starts_with("veth")
+        {
+            continue;
+        }
+
+        let (Ok(dest_raw), Ok(mask_raw)) = (
+            u32::from_str_radix(dest_hex, 16),
+            u32::from_str_radix(mask_hex, 16),
+        ) else {
+            continue;
+        };
+
+        let dest = u32::from_be_bytes(dest_raw.to_ne_bytes());
+        let mask = u32::from_be_bytes(mask_raw.to_ne_bytes());
+        if dest == 0 || mask == 0 || mask == u32::MAX {
+            continue;
+        }
+
+        let broadcast = Ipv4Addr::from((dest & mask) | !mask);
+        if seen.insert(broadcast) {
+            out.push(broadcast);
+        }
+    }
+
+    out
+}
+
+fn udp_broadcast_targets(bind_port: u16) -> Vec<SocketAddr> {
+    let mut seen = HashSet::new();
+    let mut targets = Vec::new();
+
+    let limited = Ipv4Addr::BROADCAST;
+    if seen.insert(limited) {
+        targets.push(SocketAddr::from((limited, bind_port)));
+    }
+
+    if let Ok(contents) = std::fs::read_to_string("/proc/net/route") {
+        for addr in parse_proc_net_route_broadcasts(&contents) {
+            if seen.insert(addr) {
+                targets.push(SocketAddr::from((addr, bind_port)));
+            }
+        }
+    }
+
+    targets
+}
+
 /// Asynchronous UDP discovery responder and presence beacon.
 ///
 /// Binds to 0.0.0.0 on `port`, answers incoming `discover` UDP probes with an
-/// `announce` packet, and broadcasts periodic beacons to `255.255.255.255:port`.
+/// `announce` packet, and broadcasts periodic beacons to `255.255.255.255:port`
+/// and active LAN subnet broadcast addresses.
 pub async fn run_udp_discovery_responder(
     bind_port: u16,
     daemon_id: Uuid,
@@ -140,12 +264,15 @@ pub async fn run_udp_discovery_responder(
         }
     };
 
-    let broadcast_target: SocketAddr = format!("255.255.255.255:{bind_port}").parse().unwrap();
-
-    // Send initial announcement broadcast
-    if let Err(e) = socket.send_to(&announce_bytes, broadcast_target).await {
-        debug!(error = %e, "Initial UDP announcement broadcast skipped (network interface may still be initializing)");
-    } else {
+    // Send initial announcement broadcast across all LAN broadcast targets
+    let mut initial_sent = false;
+    for target in udp_broadcast_targets(bind_port) {
+        match socket.send_to(&announce_bytes, target).await {
+            Ok(_) => initial_sent = true,
+            Err(e) => debug!(error = %e, %target, "Initial UDP announcement broadcast skipped"),
+        }
+    }
+    if initial_sent {
         info!(port = bind_port, "UDP discovery beacon active and broadcasted initial announcement");
     }
 
@@ -159,8 +286,10 @@ pub async fn run_udp_discovery_responder(
         tokio::select! {
             _ = beacon_interval.tick() => {
                 // Periodic presence beacon for auto-detection by sleeping / newly awakened mobile devices
-                if let Err(e) = socket.send_to(&announce_bytes, broadcast_target).await {
-                    debug!(error = %e, "Periodic UDP beacon broadcast skipped");
+                for target in udp_broadcast_targets(bind_port) {
+                    if let Err(e) = socket.send_to(&announce_bytes, target).await {
+                        debug!(error = %e, %target, "Periodic UDP beacon broadcast skipped");
+                    }
                 }
             }
             recv_res = socket.recv_from(&mut buf) => {
@@ -195,7 +324,26 @@ mod tests {
         let adv = DiscoveryAdvertiser::start("mconnect-test", 8765, &id);
         assert!(adv.is_ok());
         if let Ok(adv) = adv {
+            assert!(adv.service_info.is_addr_auto(), "mDNS ServiceInfo must enable addr_auto");
             adv.stop();
+        }
+    }
+
+    #[test]
+    fn test_parse_proc_net_route_broadcasts() {
+        let sample = "\
+Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT
+wlan0\t00000000\t011DA8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0
+docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+br-cbf577e7e37f\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+wlan0\t001DA8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0
+virbr0\t007AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+";
+        let addrs = parse_proc_net_route_broadcasts(sample);
+        if cfg!(target_endian = "little") {
+            assert_eq!(addrs, vec![Ipv4Addr::new(192, 168, 29, 255)]);
+        } else {
+            assert_eq!(addrs.len(), 1);
         }
     }
 

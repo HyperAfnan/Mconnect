@@ -61,6 +61,8 @@ fun ToolsAndDevicesTab(
     onToggleObsVirtualCam: ((Boolean, String) -> Unit) -> Unit,
     onToggleObsWindow: ((Boolean, String) -> Unit) -> Unit,
     onToggleObsSource: (String, Long, Boolean, (Boolean, String) -> Unit) -> Unit,
+    isBatteryOptimizationExempt: Boolean = true,
+    onDisableBatteryOptimization: () -> Unit = {},
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -70,6 +72,14 @@ fun ToolsAndDevicesTab(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (!isBatteryOptimizationExempt) {
+            item {
+                BatteryOptimizationCard(
+                    onDisableBatteryOptimization = onDisableBatteryOptimization
+                )
+            }
+        }
+
         item {
             BluetoothAudioCard(
                 audioRoutingState = audioRoutingState,

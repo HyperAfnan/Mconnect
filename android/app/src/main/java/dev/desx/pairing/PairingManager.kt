@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import dev.desx.model.DiscoveredDeck
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,9 +56,23 @@ class PairingManager(context: Context) {
         } else {
             emptyList()
         }
-        val valid = list.filter { !it.certFingerprintSha256.isNullOrBlank() }
-        if (valid.size != list.size) {
-            Log.w(TAG, "Purged ${list.size - valid.size} legacy paired decks missing certificate fingerprints")
+        val withCert = list.filter { !it.certFingerprintSha256.isNullOrBlank() }
+        var sanitizedEndpoints = 0
+        val valid = withCert.map { deck ->
+            if (deck.lastKnownEndpoint.isNotBlank() && !DiscoveredDeck.isValidEndpoint(deck.lastKnownEndpoint)) {
+                sanitizedEndpoints++
+                deck.copy(lastKnownEndpoint = "")
+            } else {
+                deck
+            }
+        }
+        if (withCert.size != list.size || sanitizedEndpoints > 0) {
+            if (withCert.size != list.size) {
+                Log.w(TAG, "Purged ${list.size - withCert.size} legacy paired decks missing certificate fingerprints")
+            }
+            if (sanitizedEndpoints > 0) {
+                Log.w(TAG, "Cleared $sanitizedEndpoints malformed stored endpoints; will refresh via discovery")
+            }
             val serialized = json.encodeToString(valid)
             prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
         }
@@ -167,9 +182,15 @@ class PairingManager(context: Context) {
     }
 
     fun updatePairedDeck(deck: PairedDeck) {
+        val sanitizedDeck = if (deck.lastKnownEndpoint.isNotBlank() && !DiscoveredDeck.isValidEndpoint(deck.lastKnownEndpoint)) {
+            Log.w(TAG, "Refusing to store invalid endpoint '${deck.lastKnownEndpoint}' for ${deck.deviceName}")
+            return
+        } else {
+            deck
+        }
         val current = getPairedDecks().toMutableList()
-        current.removeAll { it.daemonId == deck.daemonId }
-        current.add(deck)
+        current.removeAll { it.daemonId == sanitizedDeck.daemonId }
+        current.add(sanitizedDeck)
         cachedDecks = current
         _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
         val serialized = json.encodeToString(current)

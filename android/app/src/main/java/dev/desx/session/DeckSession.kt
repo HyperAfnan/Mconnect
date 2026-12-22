@@ -11,6 +11,7 @@ import dev.desx.model.DeckLayoutManager
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
 import dev.desx.service.DeckService
+import dev.desx.service.ReconnectWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,15 +35,18 @@ class DeckSession(context: Context) {
     val discoveryService = DeckDiscoveryService(appContext, scope)
     val clipboardSyncManager = ClipboardSyncManager(appContext, connectionManager, scope)
 
-    private val networkMonitor = NetworkConnectivityMonitor(
+    private val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(
         appContext,
         onWifiAvailable = {
-            Log.i(TAG, "Wi-Fi connected; triggering discovery burst for paired desktop")
-            discoveryService.triggerDiscoveryBurst()
+            Log.i(TAG, "Wi-Fi connected; scheduling discovery + direct reconnect")
+            autoConnectCoordinator.onWifiAvailable()
+        },
+        onWifiLost = {
+            autoConnectCoordinator.onWifiLost()
         }
     )
 
-    val autoConnectCoordinator = AutoConnectCoordinator(
+    val autoConnectCoordinator: AutoConnectCoordinator = AutoConnectCoordinator(
         pairingManager = pairingManager,
         connectionManager = connectionManager,
         discoveryService = discoveryService,
@@ -66,6 +70,10 @@ class DeckSession(context: Context) {
     fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {
         connectionManager.resetUserDisconnect()
         connectionManager.connect(deck, isPairing, pairingToken)
+        if (!isPairing) {
+            runCatching { ReconnectWorker.schedule(appContext) }
+                .onFailure { Log.w(TAG, "Failed to schedule reconnect worker", it) }
+        }
         runCatching { DeckService.ensureStarted(appContext) }
             .onFailure { Log.w(TAG, "Foreground service start refused", it) }
     }

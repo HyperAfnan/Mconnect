@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
 import dev.desx.model.DEFAULT_UDP_DISCOVERY_PORT
 import dev.desx.model.DiscoveredDeck
@@ -16,9 +17,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.net.BindException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 
 class DeckDiscoveryService(
@@ -37,6 +40,8 @@ class DeckDiscoveryService(
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val serviceInfoCallbacks = mutableMapOf<String, NsdManager.ServiceInfoCallback>()
+    private val nsdCallbackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var udpJob: Job? = null
     private var udpSocket: DatagramSocket? = null
     private val json = Json { ignoreUnknownKeys = true }
@@ -59,6 +64,10 @@ class DeckDiscoveryService(
     }
 
     private fun startMdnsDiscovery() {
+        if (discoveryListener != null) {
+            Log.d(TAG, "mDNS discovery already active; skipping duplicate registration")
+            return
+        }
         try {
             // Acquire MulticastLock to ensure mDNS packets are not filtered by Android power-saving
             if (multicastLock == null) {
@@ -110,35 +119,94 @@ class DeckDiscoveryService(
         }
     }
 
+    private fun publishResolvedDeck(resolvedInfo: NsdServiceInfo, addresses: List<InetAddress>) {
+        val host = DiscoveredDeck.pickBestHostAddress(addresses)
+        if (host == null) {
+            Log.w(TAG, "Ignoring mDNS service ${resolvedInfo.serviceName}: no usable IPv4/global IPv6 address (candidates=$addresses)")
+            return
+        }
+        val port = resolvedInfo.port
+        if (DiscoveredDeck.formatEndpoint(host, port) == null) {
+            Log.w(TAG, "Ignoring mDNS service ${resolvedInfo.serviceName}: invalid endpoint $host:$port")
+            return
+        }
+
+        val attributes = resolvedInfo.attributes
+        val daemonId = attributes["daemon_id"]?.let { String(it, Charsets.UTF_8) } ?: ""
+        val version = attributes["version"]?.let { String(it, Charsets.UTF_8) } ?: "1"
+
+        val deck = DiscoveredDeck(
+            instanceName = resolvedInfo.serviceName,
+            hostAddress = host,
+            port = port,
+            daemonId = daemonId,
+            protocolVersion = version,
+            lastSeenTimestampMs = System.currentTimeMillis()
+        )
+
+        Log.i(TAG, "mDNS resolved deck: ${deck.instanceName} at ${deck.endpoint} (ID: $daemonId)")
+
+        _discoveredDecks.update { current ->
+            current.filterNot { (it.daemonId.isNotEmpty() && it.daemonId == deck.daemonId) || it.instanceName == deck.instanceName } + deck
+        }
+    }
+
     private fun resolveService(serviceInfo: NsdServiceInfo) {
-        nsdManager?.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+        val manager = nsdManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val serviceName = serviceInfo.serviceName
+            synchronized(serviceInfoCallbacks) {
+                serviceInfoCallbacks.remove(serviceName)?.let { old ->
+                    runCatching { manager.unregisterServiceInfoCallback(old) }
+                }
+            }
+            val callback = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    Log.w(TAG, "mDNS ServiceInfoCallback registration failed for $serviceName (error $errorCode)")
+                    synchronized(serviceInfoCallbacks) { serviceInfoCallbacks.remove(serviceName) }
+                }
+
+                override fun onServiceUpdated(updatedInfo: NsdServiceInfo) {
+                    publishResolvedDeck(updatedInfo, updatedInfo.hostAddresses)
+                }
+
+                override fun onServiceLost() {
+                    Log.w(TAG, "mDNS service lost (callback): $serviceName")
+                    _discoveredDecks.update { list -> list.filterNot { it.instanceName == serviceName } }
+                    synchronized(serviceInfoCallbacks) {
+                        serviceInfoCallbacks.remove(serviceName)?.let { cb ->
+                            runCatching { manager.unregisterServiceInfoCallback(cb) }
+                        }
+                    }
+                }
+
+                override fun onServiceInfoCallbackUnregistered() {
+                    synchronized(serviceInfoCallbacks) { serviceInfoCallbacks.remove(serviceName) }
+                }
+            }
+            synchronized(serviceInfoCallbacks) {
+                serviceInfoCallbacks[serviceName] = callback
+            }
+            try {
+                manager.registerServiceInfoCallback(serviceInfo, nsdCallbackExecutor, callback)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to register ServiceInfoCallback for $serviceName", e)
+                synchronized(serviceInfoCallbacks) { serviceInfoCallbacks.remove(serviceName) }
+            }
+            return
+        }
+
+        @Suppress("DEPRECATION")
+        manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
             override fun onResolveFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {
                 Log.w(TAG, "mDNS resolve failed for ${serviceInfo?.serviceName} (error $errorCode)")
             }
 
             override fun onServiceResolved(resolvedInfo: NsdServiceInfo?) {
                 if (resolvedInfo == null) return
-                val host = resolvedInfo.host?.hostAddress ?: return
-                val port = resolvedInfo.port
-
-                val attributes = resolvedInfo.attributes
-                val daemonId = attributes["daemon_id"]?.let { String(it, Charsets.UTF_8) } ?: ""
-                val version = attributes["version"]?.let { String(it, Charsets.UTF_8) } ?: "1"
-
-                val deck = DiscoveredDeck(
-                    instanceName = resolvedInfo.serviceName,
-                    hostAddress = host,
-                    port = port,
-                    daemonId = daemonId,
-                    protocolVersion = version,
-                    lastSeenTimestampMs = System.currentTimeMillis()
-                )
-
-                Log.i(TAG, "mDNS resolved deck: ${deck.instanceName} at ${deck.endpoint} (ID: $daemonId)")
-
-                _discoveredDecks.update { current ->
-                    current.filterNot { it.daemonId.isNotEmpty() && it.daemonId == deck.daemonId || it.instanceName == deck.instanceName } + deck
-                }
+                @Suppress("DEPRECATION")
+                val host = resolvedInfo.host ?: return
+                publishResolvedDeck(resolvedInfo, listOf(host))
             }
         })
     }
@@ -151,6 +219,13 @@ class DeckDiscoveryService(
                     reuseAddress = true
                     broadcast = true
                     soTimeout = 3000
+                }
+                try {
+                    socket.bind(InetSocketAddress(DEFAULT_UDP_DISCOVERY_PORT))
+                    Log.i(TAG, "UDP discovery socket bound to port $DEFAULT_UDP_DISCOVERY_PORT")
+                } catch (e: BindException) {
+                    Log.w(TAG, "Port $DEFAULT_UDP_DISCOVERY_PORT busy; falling back to ephemeral UDP port", e)
+                    socket.bind(InetSocketAddress(0))
                 }
                 udpSocket = socket
 
@@ -166,7 +241,8 @@ class DeckDiscoveryService(
                             try {
                                 val announce = json.decodeFromString<DiscoveryAnnouncePayload>(text)
                                 if (announce.type == "announce") {
-                                    val senderIp = packet.address.hostAddress ?: continue
+                                    val senderIp = DiscoveredDeck.pickBestHostAddress(listOf(packet.address)) ?: continue
+                                    if (DiscoveredDeck.formatEndpoint(senderIp, announce.port) == null) continue
                                     val deck = DiscoveredDeck(
                                         instanceName = announce.deviceName,
                                         hostAddress = senderIp,
@@ -283,11 +359,25 @@ class DeckDiscoveryService(
         return targets
     }
 
+    fun clearDiscoveredDecks() {
+        _discoveredDecks.value = emptyList()
+    }
+
     fun stopDiscovery() {
         try {
             discoveryListener?.let {
                 nsdManager?.stopServiceDiscovery(it)
                 discoveryListener = null
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val callbacks = synchronized(serviceInfoCallbacks) {
+                    val copy = serviceInfoCallbacks.values.toList()
+                    serviceInfoCallbacks.clear()
+                    copy
+                }
+                callbacks.forEach { cb ->
+                    runCatching { nsdManager?.unregisterServiceInfoCallback(cb) }
+                }
             }
             if (multicastLock?.isHeld == true) {
                 multicastLock?.release()

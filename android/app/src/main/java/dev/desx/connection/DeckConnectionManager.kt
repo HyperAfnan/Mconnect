@@ -241,6 +241,13 @@ class DeckConnectionManager(
         _status.value = if (reconnectAttempt == 0) ConnectionStatus.CONNECTING else ConnectionStatus.RECONNECTING
 
         val effectiveEndpoint = deck.lastKnownEndpoint
+        if (!DiscoveredDeck.isValidEndpoint(effectiveEndpoint)) {
+            val msg = "Invalid host endpoint '$effectiveEndpoint'; waiting for LAN discovery"
+            Log.w(TAG, msg)
+            _lastErrorMessage.value = msg
+            handleDisconnect(null)
+            return
+        }
 
         val wsUrl = if (effectiveEndpoint.startsWith("wss://")) {
             effectiveEndpoint
@@ -252,9 +259,17 @@ class DeckConnectionManager(
 
         Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt, pairing: $isPairingSession)")
 
-        val request = Request.Builder()
-            .url(wsUrl)
-            .build()
+        val request = try {
+            Request.Builder()
+                .url(wsUrl)
+                .build()
+        } catch (e: IllegalArgumentException) {
+            val msg = "Malformed WebSocket URL '$wsUrl': ${e.message}"
+            Log.w(TAG, msg, e)
+            _lastErrorMessage.value = msg
+            handleDisconnect(null)
+            return
+        }
 
         val oldSocket = activeWebSocket
         activeWebSocket = null

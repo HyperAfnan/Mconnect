@@ -1,11 +1,112 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-19 14:15:16 IST (Verified Existing Pairing & Reconnected Live Session ✅)
+2026-12-22 16:20:00 IST (Context-Based Notification Sync Plan Formulated — Awaiting Approval 📋)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 📋 Session 2026-12-22 (35) [16:20 IST] — Context-Based Notification Sync Implementation Plan 📋
+
+**Objective:**
+Formulate a strictly scoped implementation plan for context-based notification sync: suppress Android WhatsApp desktop notifications (`com.whatsapp`) on Linux when ZapFast is open on the laptop.
+
+**Findings & Decisions:**
+- Desktop runs **Niri** (`$NIRI_SOCKET` already inherited by `deckd.service`), returning `"app_id": "zapfast"`, `"title": "ZapFast"`, `"pid": 252131` via Unix socket IPC (`"Windows"\n`).
+- ZapFast runs as an AppImage (`/home/afnan/AppImages/zapfast.appimage`), so `/proc/<pid>/comm` is `AppRun` — Niri IPC must be primary, with `/proc` `argv[0]` basename fallback only if the socket is unavailable.
+- Design is daemon-side only (`linux/deckd`): zero Android changes, zero wire-breaking changes, zero new crates, zero polling (queried on demand when a notification matches a `[[notifications.context_rules]]` entry).
+- Plan published to artifact `context_notification_sync_plan.md`. No source files modified yet.
+
+**Next Steps:**
+- Confirm open choices with the user (neutral empty default in code vs built-in default rule; confirm `"open"` vs `"focused"` behavior).
+- Implement `linux/deckd/src/actions/context.rs`, wire into `config.rs`, `actions/notifications.rs`, `actions/mod.rs`, `main.rs`, update docs (`protocol/v1.md`, `docs/features/notifications.md`), run `cargo test`, deploy, and verify live with ZapFast open/closed.
+
+---
+
+## 🐛 Session 2026-12-22 (34) [16:15 IST] — IPv6 Link-Local mDNS Crash Fixed & Live Auto-Connect Verified ✅
+
+**Root Cause:**
+- After `deckd` mDNS auto-refresh came back online (`16:00:26`), Android's deprecated `NsdManager.resolveService()` resolved `archlinux` to an IPv6 link-local address with a scope ID (`fe80::8a8:4fff:fe95:7846%wlan0`).
+- `DiscoveredDeck.endpoint` formatted it unbracketed as `fe80::...%wlan0:8765`, `AutoConnectCoordinator` persisted it to `lastKnownEndpoint`, and `OkHttp`'s `Request.Builder().url(wsUrl)` crashed with `IllegalArgumentException: Invalid URL port: ":8a8:4fff:fe95:7846%wlan0:8765"` on every launch.
+
+**Changes Implemented:**
+1. **`android/app/src/main/java/dev/desx/model/DiscoveredDeck.kt`:**
+   - Added `pickBestHostAddress(addresses)` (prefers non-loopback `Inet4Address`, rejects link-local IPv6 and `%` scope IDs).
+   - Added `formatEndpoint(rawHost, port)` (brackets global IPv6 literals, returns `null` for link-local/`%`/invalid ports) and `isValidEndpoint(endpoint)`.
+2. **`android/app/src/main/java/dev/desx/discovery/DeckDiscoveryService.kt`:**
+   - On API 34+, uses `NsdManager.registerServiceInfoCallback` (`updatedInfo.hostAddresses`) with a reusable single-thread executor and clean unregistration in `stopDiscovery()`.
+   - On API < 34, filters `resolvedInfo.host` via `pickBestHostAddress()`.
+   - Filters UDP discovery sender addresses with `pickBestHostAddress()` / `formatEndpoint()`.
+3. **`android/app/src/main/java/dev/desx/connection/AutoConnectCoordinator.kt`:**
+   - Validates `freshEndpoint` before updating `lastKnownEndpoint` or connecting, and skips direct reconnect when stored endpoint is invalid.
+4. **`android/app/src/main/java/dev/desx/pairing/PairingManager.kt`:**
+   - Self-heals malformed `lastKnownEndpoint` values in `loadCachedDecks()` by resetting them to `""` without deleting the user's pairing token.
+   - Rejects invalid endpoints in `updatePairedDeck()`.
+5. **`android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`:**
+   - Validates `effectiveEndpoint` and wraps `Request.Builder().url(wsUrl).build()` in `try/catch (IllegalArgumentException)` so malformed URLs fail gracefully instead of crashing.
+6. **Unit Tests (`android/app/src/test/java/dev/desx/model/DiscoveredDeckTest.kt`):**
+   - Covers link-local/scope-ID rejection, IPv4 formatting, global IPv6 bracketing, `isValidEndpoint()`, and `pickBestHostAddress()` IPv4 preference.
+
+**Verification & Live Deployment:**
+- `JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest assembleRelease`: **BUILD SUCCESSFUL** (all tests & `lintVitalRelease` pass).
+- Signed APK installed on `LBN75TE6ZXMFDAYD` (`adb install -r packaging/app-release-signed.apk` -> `Success`).
+- Live logcat verified the full self-healing + auto-connect chain with zero crashes:
+  - `ReconnectWorker: Triggering background reconnect`
+  - `AutoConnectCoord: Skipping direct reconnect: stored endpoint '' is invalid; awaiting discovery`
+  - `DeckDiscovery: UDP discovery detected deck: archlinux at 192.168.29.224:8765`
+  - `AutoConnectCoord: Updating stored endpoint for archlinux from  to 192.168.29.224:8765`
+  - `DeckConnection: Authenticated with archlinux`
+- `/run/user/1000/deckd-state.json` confirms `"connected": true`, `"connected_count": 1`, `"paired_devices_count": 1`, `"ip": "192.168.29.40"`.
+- Phone UI verified live on Control Deck (PID `10521`).
+
+---
+
+## 🔄 Session 2026-12-22 (33) [16:02 IST] — Reliable Wireless Auto-Connect & Battery Optimization UI Implemented ✅
+
+**Objective:**
+Commit prior uncommitted pairing/TLS fixes (`ede2602`), then implement the approved wireless auto-connect plan across `linux/deckd` and `android/app`.
+
+**Prior Changes Committed:**
+- Committed Sessions 27–32 changes (ECDSA P-256 TLS migration, scanner freeze fix, legacy deck purge, WSS enforcement, `deckd pair` approval/cleanup/fingerprint IPC, JUnit setup, `HANDOFF.md`) as commit `ede2602`.
+
+**Changes Implemented:**
+1. **Linux Daemon (`linux/deckd/src/discovery.rs`):**
+   - Enabled `ServiceInfo::enable_addr_auto()` and `daemon.set_ip_check_interval(5)` so `mdns-sd` refreshes advertised addresses automatically on host IP/Wi-Fi changes.
+   - Added `deckd-mdns-monitor` thread listening on `daemon.monitor()` to refresh service registration on `DaemonEvent::IpAdd` (debounced 1s) and log `IpDel` / `Error`.
+   - Added `parse_proc_net_route_broadcasts()` + `udp_broadcast_targets()` (zero new crates, zero subprocesses) so UDP presence beacons go to both `255.255.255.255:8765` and active LAN subnet broadcast addresses (skipping `lo`, `docker*`, `br-*`, `virbr*`, `veth*`).
+   - Added unit test `test_parse_proc_net_route_broadcasts` and asserted `is_addr_auto()` in `test_advertiser_lifecycle`.
+2. **Android Discovery (`android/app/src/main/java/dev/desx/discovery/DeckDiscoveryService.kt`):**
+   - Bound UDP discovery socket to `InetSocketAddress(DEFAULT_UDP_DISCOVERY_PORT)` (`8765`) with fallback to ephemeral port `0` on `BindException` so `deckd`'s 30s presence beacons are received.
+   - Guarded `startMdnsDiscovery()` against duplicate `discoverServices` registrations and added `clearDiscoveredDecks()`.
+3. **Android Direct Auto-Connect (`AutoConnectCoordinator.kt`, `DeckSession.kt`):**
+   - Added debounced `onWifiAvailable()` (`2000ms`), `onWifiLost()` (clears stale discovered decks), and `attemptDirectReconnect(graceDelayMs)` fallback to stored `PairedDeck.lastKnownEndpoint` after a discovery burst grace window (`1500ms` default, `0ms` on worker/service restart).
+   - Fixed Kotlin recursive type inference between `networkMonitor` and `autoConnectCoordinator` in `DeckSession.kt` with explicit property types.
+   - Scheduled `ReconnectWorker` from `DeckSession.connect()` when `!isPairing`.
+4. **Android Background Persistence (`libs.versions.toml`, `build.gradle.kts`, `AndroidManifest.xml`, `DeckService.kt`, `BootReceiver.kt`, `ReconnectWorker.kt`, `DesxApp.kt`):**
+   - Added `androidx.work:work-runtime-ktx:2.9.1`.
+   - Added `RECEIVE_BOOT_COMPLETED` and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` permissions and registered `BootReceiver` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`).
+   - Added `ReconnectWorker` (periodic 15-min + immediate one-time work constrained to `NetworkType.CONNECTED`).
+   - Updated `DeckService` to return `START_STICKY` when not user-disconnected, trigger direct reconnect on `intent == null` restart, and stop itself on `DISCONNECTED` only on intentional disconnect or zero paired decks.
+   - Scheduled `ReconnectWorker` in `DesxApp.onCreate()` when paired decks exist.
+5. **Battery Optimization UI (`BatteryOptimizationCard.kt`, `ToolsAndDevicesTab.kt`, `DeckScreen.kt`, `MainActivity.kt`):**
+   - Added compact M3 warning `BatteryOptimizationCard` at the top of `ToolsAndDevicesTab` (shown only when `!PowerManager.isIgnoringBatteryOptimizations(packageName)`).
+   - Refreshes exemption state in `MainActivity.onResume()`, with `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` intent and fallback to `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`.
+
+**Verification & Deployment:**
+- Rust tests: **59 / 59 passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Rust release build deployed to `~/.local/bin/deckd`; `deckd.service` active (`addr_auto=true ip_check_secs=5`, UDP beacon active).
+- Live `avahi-browse -r -t _deck._tcp` verified `archlinux` advertising at `192.168.29.224:8765` on `wlan0`.
+- Android unit tests: **BUILD SUCCESSFUL** (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk android/gradlew -p android testDebugUnitTest`).
+- Android release build & `lintVitalRelease`: **BUILD SUCCESSFUL**.
+- Signed APK verified (v2 & v3 schemes) at `packaging/app-release-signed.apk`.
+- **Note:** `adb devices -l` returned empty — APK is ready to install once the phone (`LBN75TE6ZXMFDAYD`) is connected over USB.
+
+**Next Steps:**
+- Plug in `LBN75TE6ZXMFDAYD` and run `adb install -r packaging/app-release-signed.apk`.
+- Tap **Disable** on the **Background Auto-Connect** card in the app once, then verify Wi-Fi toggle reconnection, boot/worker trigger, and intentional disconnect behavior.
+
+---
 
 ## 🔗 Session 2026-12-19 (32) [14:15 IST] — Verified Existing Pairing & Reconnected Live Session ✅
 

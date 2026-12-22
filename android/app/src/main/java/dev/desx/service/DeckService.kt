@@ -135,9 +135,24 @@ class DeckService : Service() {
                 return START_NOT_STICKY
             }
 
-            else -> promoteForeground(mic = session.isMicLive.value)
+            null -> {
+                promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
+                if (!session.connectionManager.isUserDisconnected &&
+                    session.pairingManager.getPairedDecks().isNotEmpty()
+                ) {
+                    session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
+                }
+            }
+
+            else -> promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
         }
-        return START_NOT_STICKY
+        return if (session.connectionManager.isUserDisconnected ||
+            session.pairingManager.getPairedDecks().isEmpty()
+        ) {
+            START_NOT_STICKY
+        } else {
+            START_STICKY
+        }
     }
 
     private data class SessionState(
@@ -160,7 +175,12 @@ class DeckService : Service() {
                 .distinctUntilChanged()
                 .collect { state ->
                     promoteForeground(state.mic, state.cam)
-                    if (state.status == ConnectionStatus.DISCONNECTED && !state.mic && !state.cam) {
+                    val shouldStop = state.status == ConnectionStatus.DISCONNECTED &&
+                        !state.mic &&
+                        !state.cam &&
+                        (session.connectionManager.isUserDisconnected ||
+                            session.pairingManager.getPairedDecks().isEmpty())
+                    if (shouldStop) {
                         stopSelf()
                     }
                 }

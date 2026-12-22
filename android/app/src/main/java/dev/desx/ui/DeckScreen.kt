@@ -80,6 +80,8 @@ fun DeckScreen(
     onToggleClipboardSync: () -> Unit = {},
     onPushClipboard: () -> Unit = {},
     onPullClipboard: () -> Unit = {},
+    isBatteryOptimizationExempt: Boolean = true,
+    onDisableBatteryOptimization: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
@@ -222,6 +224,8 @@ fun DeckScreen(
                     onToggleObsVirtualCam = onToggleObsVirtualCam,
                     onToggleObsWindow = onToggleObsWindow,
                     onToggleObsSource = onToggleObsSource,
+                    isBatteryOptimizationExempt = isBatteryOptimizationExempt,
+                    onDisableBatteryOptimization = onDisableBatteryOptimization,
                     onShowSnackbar = { msg ->
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar(msg)
