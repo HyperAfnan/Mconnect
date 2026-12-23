@@ -9,8 +9,10 @@ import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
 import dev.desx.discovery.NetworkConnectivityMonitor
 import dev.desx.model.DeckLayoutManager
+import dev.desx.model.ScreenShareStartParams
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
+import dev.desx.screen.ScreenSharePrefs
 import dev.desx.service.DeckService
 import dev.desx.service.ReconnectWorker
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +40,7 @@ class DeckSession(context: Context) {
     val discoveryService = DeckDiscoveryService(appContext, scope)
     val clipboardSyncManager = ClipboardSyncManager(appContext, connectionManager, scope)
     val wirelessAdbManager = WirelessAdbManager(appContext)
+    val screenSharePrefs = ScreenSharePrefs(appContext)
 
     private val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(
         appContext,
@@ -134,7 +137,14 @@ class DeckSession(context: Context) {
         }
     }
 
-    fun startScreenShare(onOutcome: (Boolean, String) -> Unit) {
+    fun pairWirelessAdb(pairingCode: String, onOutcome: (Boolean, String) -> Unit) {
+        connectionManager.sendAdbWirelessPair(pairingCode, onOutcome)
+    }
+
+    fun startScreenShare(
+        params: ScreenShareStartParams = screenSharePrefs.currentParams(),
+        onOutcome: (Boolean, String) -> Unit
+    ) {
         scope.launch {
             if (wirelessAdbManager.hasWriteSecureSettings() && !wirelessAdbManager.isWirelessDebuggingEnabled()) {
                 val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
@@ -142,7 +152,7 @@ class DeckSession(context: Context) {
                     delay(350)
                 }
             }
-            connectionManager.startScreenShare(onOutcome)
+            connectionManager.startScreenShare(params, onOutcome)
         }
     }
 

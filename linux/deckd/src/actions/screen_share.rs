@@ -54,6 +54,40 @@ pub struct ScreenShareOptions {
     pub stay_awake: bool,
     pub turn_screen_off: bool,
     pub view_only: bool,
+    pub new_display: bool,
+    pub new_display_spec: Option<String>,
+}
+
+/// Validates `<width>x<height>` or `<width>x<height>/<dpi>` for `scrcpy --new-display`.
+pub fn validate_display_spec(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let (dims, dpi_opt) = match trimmed.split_once('/') {
+        Some((d, dpi)) => (d, Some(dpi)),
+        None => (trimmed, None),
+    };
+    let (w_str, h_str) = dims
+        .split_once('x')
+        .ok_or_else(|| format!("Invalid display spec '{trimmed}' (expected WxH or WxH/DPI)"))?;
+    let w: u32 = w_str
+        .parse()
+        .map_err(|_| format!("Invalid display width in '{trimmed}'"))?;
+    let h: u32 = h_str
+        .parse()
+        .map_err(|_| format!("Invalid display height in '{trimmed}'"))?;
+    if !(360..=3840).contains(&w) || !(360..=3840).contains(&h) {
+        return Err(format!("Display dimensions out of range in '{trimmed}' (360..=3840)"));
+    }
+    if let Some(dpi_str) = dpi_opt {
+        let dpi: u32 = dpi_str
+            .parse()
+            .map_err(|_| format!("Invalid display DPI in '{trimmed}'"))?;
+        if !(72..=640).contains(&dpi) {
+            return Err(format!("Display DPI out of range in '{trimmed}' (72..=640)"));
+        }
+        Ok(format!("{w}x{h}/{dpi}"))
+    } else {
+        Ok(format!("{w}x{h}"))
+    }
 }
 
 impl ScreenShareOptions {
@@ -110,6 +144,19 @@ impl ScreenShareOptions {
             .get("view_only")
             .and_then(|v| v.as_bool())
             .unwrap_or(cfg.view_only);
+        let new_display = params
+            .get("new_display")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(cfg.new_display);
+        let raw_spec = params
+            .get("new_display_spec")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .or_else(|| cfg.new_display_spec.clone());
+        let new_display_spec = match raw_spec {
+            Some(s) if !s.trim().is_empty() => Some(validate_display_spec(&s)?),
+            _ => None,
+        };
 
         Ok(Self {
             max_size,
@@ -119,6 +166,8 @@ impl ScreenShareOptions {
             stay_awake,
             turn_screen_off,
             view_only,
+            new_display,
+            new_display_spec,
         })
     }
 }
@@ -147,7 +196,13 @@ pub fn build_scrcpy_args(serial: &str, title: &str, opts: &ScreenShareOptions) -
         "--window-title".to_string(),
         title.to_string(),
     ];
-    if opts.max_size > 0 {
+    if opts.new_display {
+        if let Some(ref spec) = opts.new_display_spec {
+            args.push(format!("--new-display={spec}"));
+        } else {
+            args.push("--new-display".to_string());
+        }
+    } else if opts.max_size > 0 {
         args.push("-m".to_string());
         args.push(opts.max_size.to_string());
     }
@@ -563,6 +618,8 @@ mod tests {
             stay_awake: true,
             turn_screen_off: true,
             view_only: true,
+            new_display: false,
+            new_display_spec: None,
         };
         let args = build_scrcpy_args("192.168.29.40:46247", "MConnect — Phone", &opts);
         assert_eq!(
@@ -593,13 +650,26 @@ mod tests {
             stay_awake: false,
             turn_screen_off: false,
             view_only: false,
+            new_display: true,
+            new_display_spec: Some("1920x1080/320".to_string()),
         };
         let native_args = build_scrcpy_args("adb-SER._adb-tls-connect._tcp", "MConnect Screen", &native_opts);
         assert!(!native_args.contains(&"-m".to_string()));
+        assert!(native_args.contains(&"--new-display=1920x1080/320".to_string()));
         assert!(!native_args.contains(&"--no-audio".to_string()));
         assert!(!native_args.contains(&"-w".to_string()));
         assert!(!native_args.contains(&"-S".to_string()));
         assert!(!native_args.contains(&"-n".to_string()));
+    }
+
+    #[test]
+    fn test_validate_display_spec() {
+        assert_eq!(validate_display_spec("1920x1080").unwrap(), "1920x1080");
+        assert_eq!(validate_display_spec("1920x1080/320").unwrap(), "1920x1080/320");
+        assert!(validate_display_spec("100x1080").is_err());
+        assert!(validate_display_spec("1920x1080/999").is_err());
+        assert!(validate_display_spec("1920x1080;rm").is_err());
+        assert!(validate_display_spec("bad").is_err());
     }
 
     #[tokio::test]

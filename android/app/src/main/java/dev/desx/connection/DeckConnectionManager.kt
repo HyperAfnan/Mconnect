@@ -799,12 +799,26 @@ class DeckConnectionManager(
         sendCommand("adb_wireless_report", json.encodeToJsonElement(payload).jsonObject)
     }
 
-    fun startScreenShare(onOutcome: ((Boolean, String) -> Unit)? = null) {
+    fun sendAdbWirelessPair(pairingCode: String, onOutcome: ((Boolean, String) -> Unit)? = null) {
         if (_status.value != ConnectionStatus.CONNECTED) {
             onOutcome?.invoke(false, "Not connected to desktop")
             return
         }
-        sendCommand("screen_share_start", buildJsonObject {}) { result ->
+        val payload = AdbWirelessPairPayload(pairingCode = pairingCode.trim())
+        sendCommand("adb_wireless_pair", json.encodeToJsonElement(payload).jsonObject) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun startScreenShare(
+        params: ScreenShareStartParams = ScreenShareStartParams(),
+        onOutcome: ((Boolean, String) -> Unit)? = null
+    ) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("screen_share_start", json.encodeToJsonElement(params).jsonObject) { result ->
             onOutcome?.invoke(result.success, result.message)
         }
     }

@@ -98,6 +98,15 @@ pub async fn execute_action_for_peer(
             serde_json::to_string(&state).map_err(|e| format!("Failed to serialize state: {e}"))
         }
         "adb_wireless_report" => wireless_adb::handle_report(params).await,
+        "adb_wireless_pair" => {
+            let ip = peer_ip.ok_or_else(|| "Wireless ADB pairing requires an authenticated peer IP".to_string())?;
+            let code = params
+                .get("pairing_code")
+                .or_else(|| params.get("params").and_then(|p| p.get("pairing_code")))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing 'pairing_code' parameter".to_string())?;
+            wireless_adb::pair_for_peer(ip, code).await
+        }
         "screen_share_start" => {
             let ip = peer_ip.ok_or_else(|| "Screen sharing requires an authenticated peer IP".to_string())?;
             screen_share::start_for_peer(ip, params, false).await

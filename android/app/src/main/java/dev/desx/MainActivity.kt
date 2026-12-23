@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                     val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
                     val adbWirelessState by connectionManager.adbWirelessState.collectAsStateWithLifecycle()
                     val screenShareState by connectionManager.screenShareState.collectAsStateWithLifecycle()
+                    val screenShareParams by session.screenSharePrefs.params.collectAsStateWithLifecycle()
                     val hasAdbPermission by session.wirelessAdbManager.hasPermission.collectAsStateWithLifecycle()
                     val isAdbEnabledOnDevice by session.wirelessAdbManager.isEnabledOnDevice.collectAsStateWithLifecycle()
                     val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
@@ -417,6 +418,7 @@ class MainActivity : ComponentActivity() {
                                 onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
                                 adbWirelessState = adbWirelessState,
                                 screenShareState = screenShareState,
+                                screenShareParams = screenShareParams,
                                 hasAdbPermission = hasAdbPermission,
                                 isAdbEnabledOnDevice = isAdbEnabledOnDevice,
                                 onConnectWirelessAdb = {
@@ -437,8 +439,19 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                 },
+                                onPairWirelessAdb = { code ->
+                                    session.pairWirelessAdb(code) { success, message ->
+                                        runOnUiThread {
+                                            Toast.makeText(
+                                                this@MainActivity,
+                                                if (success) message else message.ifBlank { "Pairing failed" },
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                },
                                 onStartScreenShare = {
-                                    session.startScreenShare { success, message ->
+                                    session.startScreenShare(screenShareParams) { success, message ->
                                         runOnUiThread {
                                             if (!success && message.isNotBlank()) {
                                                 Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
@@ -454,6 +467,16 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
                                     }
+                                },
+                                onSelectScreenPreset = { preset -> session.screenSharePrefs.selectPreset(preset) },
+                                onUpdateScreenFlags = { audio, stayAwake, turnScreenOff, viewOnly, newDisplay ->
+                                    session.screenSharePrefs.updateFlags(
+                                        audio = audio,
+                                        stayAwake = stayAwake,
+                                        turnScreenOff = turnScreenOff,
+                                        viewOnly = viewOnly,
+                                        newDisplay = newDisplay
+                                    )
                                 },
                                 onOpenDeveloperOptions = { session.wirelessAdbManager.openDeveloperOptions() },
                                 onDisconnect = {

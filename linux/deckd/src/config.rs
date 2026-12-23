@@ -222,6 +222,10 @@ pub struct ScreenShareConfig {
     pub turn_screen_off: bool,
     #[serde(default)]
     pub view_only: bool,
+    #[serde(default)]
+    pub new_display: bool,
+    #[serde(default)]
+    pub new_display_spec: Option<String>,
 }
 
 fn default_screen_share_enabled() -> bool {
@@ -259,6 +263,8 @@ impl Default for ScreenShareConfig {
             stay_awake: default_screen_share_stay_awake(),
             turn_screen_off: false,
             view_only: false,
+            new_display: false,
+            new_display_spec: None,
         }
     }
 }

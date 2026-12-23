@@ -120,6 +120,12 @@ enum ScreenAction {
         /// View-only mode (disable mouse/keyboard input)
         #[arg(long)]
         view_only: bool,
+        /// Create an independent virtual display window via scrcpy --new-display
+        #[arg(long)]
+        new_display: bool,
+        /// Optional virtual display spec (<width>x<height> or <width>x<height>/<dpi>)
+        #[arg(long)]
+        display_spec: Option<String>,
     },
     /// Stop the active wireless screen-sharing session
     Stop,
@@ -137,6 +143,14 @@ enum AdbAction {
     Connect,
     /// Disconnect wireless adb and ask the phone to turn off Wireless Debugging
     Disconnect,
+    /// Pair once with the 6-digit Wireless Debugging pairing code (auto-discovers port)
+    Pair {
+        /// 6-digit pairing code shown on the phone (omit to read from stdin/prompt)
+        code: Option<String>,
+        /// Read the 6-digit pairing code from stdin (keeps it out of process args/history)
+        #[arg(long)]
+        stdin: bool,
+    },
     /// Show wireless adb status
     Status {
         /// Show raw JSON output
@@ -594,6 +608,27 @@ async fn main() -> ExitCode {
                 let (ipc_cmd, print_json) = match action {
                     AdbAction::Connect => (serde_json::json!({ "action": "adb_connect" }), false),
                     AdbAction::Disconnect => (serde_json::json!({ "action": "adb_disconnect" }), false),
+                    AdbAction::Pair { code, stdin } => {
+                        let resolved_code = if let Some(c) = code {
+                            c
+                        } else {
+                            if !stdin {
+                                use std::io::Write;
+                                print!("Enter 6-digit Wireless Debugging pairing code: ");
+                                let _ = std::io::stdout().flush();
+                            }
+                            let mut line = String::new();
+                            if let Err(e) = std::io::stdin().read_line(&mut line) {
+                                eprintln!("Failed to read pairing code: {e}");
+                                return ExitCode::FAILURE;
+                            }
+                            line.trim().to_string()
+                        };
+                        (
+                            serde_json::json!({ "action": "adb_pair", "pairing_code": resolved_code }),
+                            false,
+                        )
+                    }
                     AdbAction::Status { json } => (serde_json::json!({ "action": "adb_status" }), json),
                 };
                 match send_control_command(ipc_cmd).await {
@@ -635,6 +670,8 @@ async fn main() -> ExitCode {
                         turn_screen_off,
                         stay_awake,
                         view_only,
+                        new_display,
+                        display_spec,
                     } => {
                         let mut params = serde_json::Map::new();
                         if let Some(v) = max_size {
@@ -657,6 +694,12 @@ async fn main() -> ExitCode {
                         }
                         if view_only {
                             params.insert("view_only".to_string(), serde_json::json!(true));
+                        }
+                        if new_display || display_spec.is_some() {
+                            params.insert("new_display".to_string(), serde_json::json!(true));
+                        }
+                        if let Some(spec) = display_spec {
+                            params.insert("new_display_spec".to_string(), serde_json::json!(spec));
                         }
                         (
                             serde_json::json!({ "action": "screen_start", "params": params }),

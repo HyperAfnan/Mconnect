@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import qs.Common
 import qs.Widgets
 import qs.DCommon.Widgets
@@ -129,6 +130,7 @@ Rectangle {
             readonly property bool isBusy: MConnectService.adbState === "enabling"
                 || MConnectService.adbState === "discovering"
                 || MConnectService.adbState === "connecting"
+                || MConnectService.adbState === "pairing"
             readonly property bool isWarn: MConnectService.adbState === "permission_required"
                 || MConnectService.adbState === "pair_required"
             readonly property bool isErr: MConnectService.adbState === "error"
@@ -242,6 +244,52 @@ Rectangle {
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
+
+                RowLayout {
+                    visible: MConnectService.connected && MConnectService.adbState === "pair_required"
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    TextField {
+                        id: adbPairInput
+                        placeholderText: "6-digit code"
+                        maximumLength: 6
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        font.pixelSize: Theme.fontSizeSmall - 1
+                        Layout.fillWidth: true
+                        implicitHeight: 28
+                        topPadding: 4
+                        bottomPadding: 4
+                    }
+
+                    Rectangle {
+                        radius: 4
+                        enabled: /^\d{6}$/.test(adbPairInput.text) && !adbRow.isBusy
+                        opacity: enabled ? 1.0 : 0.45
+                        color: Theme.withAlpha(Theme.warning, 0.22)
+                        implicitWidth: adbPairBtnText.implicitWidth + 14
+                        implicitHeight: 26
+
+                        StyledText {
+                            id: adbPairBtnText
+                            anchors.centerIn: parent
+                            text: "Pair"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Bold
+                            color: Theme.warning
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            enabled: parent.enabled
+                            onClicked: {
+                                MConnectService.pairWirelessAdb(adbPairInput.text);
+                                adbPairInput.text = "";
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -258,6 +306,7 @@ Rectangle {
             readonly property bool isBusy: MConnectService.screenShareState === "connecting"
                 || MConnectService.screenShareState === "stopping"
             readonly property bool isErr: MConnectService.screenShareState === "error"
+            property bool showOptions: false
 
             ColumnLayout {
                 id: screenCol
@@ -318,6 +367,29 @@ Rectangle {
                     }
 
                     Rectangle {
+                        visible: !MConnectService.screenShareActive && MConnectService.connected
+                        radius: 4
+                        color: screenRow.showOptions
+                            ? Theme.withAlpha(Theme.primary, 0.2)
+                            : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
+                        implicitWidth: 22
+                        implicitHeight: 22
+
+                        DIcon {
+                            anchors.centerIn: parent
+                            name: "tune"
+                            size: 14
+                            color: screenRow.showOptions ? Theme.primary : Theme.surfaceVariantText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: screenRow.showOptions = !screenRow.showOptions
+                        }
+                    }
+
+                    Rectangle {
                         visible: MConnectService.connected || MConnectService.screenShareActive
                         enabled: !screenRow.isBusy
                         radius: 4
@@ -359,6 +431,86 @@ Rectangle {
                     color: Theme.surfaceVariantText
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                }
+
+                RowLayout {
+                    visible: screenRow.showOptions && !MConnectService.screenShareActive
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Repeater {
+                        model: [
+                            { key: "smooth", label: "720p" },
+                            { key: "balanced", label: "1280" },
+                            { key: "native", label: "Native" }
+                        ]
+                        delegate: Rectangle {
+                            radius: 4
+                            color: MConnectService.screenPreset === modelData.key
+                                ? Theme.withAlpha(Theme.primary, 0.24)
+                                : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
+                            implicitWidth: presetLbl.implicitWidth + 10
+                            implicitHeight: 20
+
+                            StyledText {
+                                id: presetLbl
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.pixelSize: Theme.fontSizeSmall - 2
+                                color: MConnectService.screenPreset === modelData.key ? Theme.primary : Theme.surfaceVariantText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: MConnectService.screenPreset = modelData.key
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+                }
+
+                RowLayout {
+                    visible: screenRow.showOptions && !MConnectService.screenShareActive
+                    Layout.fillWidth: true
+                    spacing: 4
+
+                    Repeater {
+                        model: [
+                            { key: "audio", label: "Audio", active: MConnectService.screenAudio },
+                            { key: "off", label: "Screen Off", active: MConnectService.screenTurnOff },
+                            { key: "virtual", label: "Virtual", active: MConnectService.screenNewDisplay }
+                        ]
+                        delegate: Rectangle {
+                            radius: 4
+                            color: modelData.active
+                                ? Theme.withAlpha(Theme.success, 0.2)
+                                : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
+                            implicitWidth: optLbl.implicitWidth + 10
+                            implicitHeight: 20
+
+                            StyledText {
+                                id: optLbl
+                                anchors.centerIn: parent
+                                text: modelData.label
+                                font.pixelSize: Theme.fontSizeSmall - 2
+                                color: modelData.active ? Theme.success : Theme.surfaceVariantText
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (modelData.key === "audio") MConnectService.screenAudio = !MConnectService.screenAudio;
+                                    else if (modelData.key === "off") MConnectService.screenTurnOff = !MConnectService.screenTurnOff;
+                                    else if (modelData.key === "virtual") MConnectService.screenNewDisplay = !MConnectService.screenNewDisplay;
+                                }
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
                 }
             }
         }

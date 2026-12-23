@@ -13,7 +13,9 @@ use tokio::sync::{broadcast, Mutex, Notify};
 use tracing::{debug, info, warn};
 
 const ADB_TLS_CONNECT_SERVICE: &str = "_adb-tls-connect._tcp.local.";
+const ADB_TLS_PAIRING_SERVICE: &str = "_adb-tls-pairing._tcp.local.";
 const MDNS_DISCOVER_TIMEOUT: Duration = Duration::from_secs(10);
+const MDNS_PAIRING_TIMEOUT: Duration = Duration::from_secs(15);
 const ADB_CMD_TIMEOUT: Duration = Duration::from_secs(10);
 const REMOTE_ENABLE_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 
@@ -103,9 +105,27 @@ pub struct MatchedAdbDevice {
     pub endpoint: String,
 }
 
-/// Parses `adb mdns services` output into a map of `<instance>._adb-tls-connect._tcp` -> resolved `SocketAddr`.
-/// Ignores pairing services (`_adb-tls-pairing._tcp`) and non-`SocketAddr` lines.
-pub fn parse_adb_mdns_services(output: &str) -> HashMap<String, SocketAddr> {
+/// Strictly validates an Android Wireless Debugging pairing code (exactly 6 ASCII digits).
+pub fn validate_pairing_code(code: &str) -> Result<&str, String> {
+    let trimmed = code.trim();
+    if trimmed.len() == 6 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(trimmed)
+    } else {
+        Err("Pairing code must be exactly 6 digits".to_string())
+    }
+}
+
+/// Redacts occurrences of a pairing code from command output or error strings.
+fn redact_pairing_code(text: &str, code: &str) -> String {
+    if code.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(code, "******")
+    }
+}
+
+/// Parses `adb mdns services` output for a specific service type (`_adb-tls-connect._tcp` or `_adb-tls-pairing._tcp`).
+fn parse_adb_mdns_services_for_type(output: &str, wanted_type: &str) -> HashMap<String, SocketAddr> {
     let mut map = HashMap::new();
     for line in output.lines() {
         let trimmed = line.trim();
@@ -116,7 +136,7 @@ pub fn parse_adb_mdns_services(output: &str) -> HashMap<String, SocketAddr> {
         let Some(instance) = parts.next() else { continue };
         let Some(service_type) = parts.next() else { continue };
         let Some(addr_str) = parts.next() else { continue };
-        if service_type != "_adb-tls-connect._tcp" {
+        if service_type != wanted_type {
             continue;
         }
         if let Ok(addr) = addr_str.parse::<SocketAddr>() {
@@ -125,6 +145,21 @@ pub fn parse_adb_mdns_services(output: &str) -> HashMap<String, SocketAddr> {
         }
     }
     map
+}
+
+/// Parses `adb mdns services` output into a map of `<instance>._adb-tls-connect._tcp` -> resolved `SocketAddr`.
+/// Ignores pairing services (`_adb-tls-pairing._tcp`) and non-`SocketAddr` lines.
+pub fn parse_adb_mdns_services(output: &str) -> HashMap<String, SocketAddr> {
+    parse_adb_mdns_services_for_type(output, "_adb-tls-connect._tcp")
+}
+
+/// Extracts the first `_adb-tls-pairing._tcp` port for `target_ip` from `adb mdns services` output.
+pub fn find_mdns_pairing_port_for_ip(mdns_output: &str, target_ip: IpAddr) -> Option<u16> {
+    let target = normalize_ip(target_ip);
+    parse_adb_mdns_services_for_type(mdns_output, "_adb-tls-pairing._tcp")
+        .into_values()
+        .find(|addr| normalize_ip(addr.ip()) == target && addr.port() > 0)
+        .map(|addr| addr.port())
 }
 
 /// Returns true if `adb devices` output contains at least one active mDNS TLS serial (`device` state).
@@ -311,12 +346,23 @@ async fn send_set_enabled_event(enabled: bool) -> Result<(), String> {
 }
 
 /// Checks `adb mdns services` first (instant, zero extra mDNS socket) and falls back to a
-/// short-lived, on-demand `mdns-sd` browse for `_adb-tls-connect._tcp.local.` matching `target_ip`.
-async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u16, String> {
+/// short-lived, on-demand `mdns-sd` browse for the given mDNS service type matching `target_ip`.
+async fn discover_mdns_service_port(
+    target_ip: IpAddr,
+    mdns_type: &'static str,
+    local_service: &'static str,
+    timeout: Duration,
+    not_found_msg: String,
+) -> Result<u16, String> {
     let target = normalize_ip(target_ip);
     if let Ok(mdns_out) = run_adb_command(&["mdns", "services"]).await {
-        if let Some(port) = find_mdns_tls_port_for_ip(&mdns_out, target) {
-            debug!(ip = %target, port = port, "Resolved wireless ADB TLS port via adb mdns services");
+        let found = if mdns_type == "_adb-tls-pairing._tcp" {
+            find_mdns_pairing_port_for_ip(&mdns_out, target)
+        } else {
+            find_mdns_tls_port_for_ip(&mdns_out, target)
+        };
+        if let Some(port) = found {
+            debug!(ip = %target, port = port, service = mdns_type, "Resolved wireless ADB port via adb mdns services");
             return Ok(port);
         }
     }
@@ -324,8 +370,8 @@ async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u
         let daemon = ServiceDaemon::new()
             .map_err(|e| format!("Failed to start temporary mDNS browser: {e}"))?;
         let receiver = daemon
-            .browse(ADB_TLS_CONNECT_SERVICE)
-            .map_err(|e| format!("Failed to browse {ADB_TLS_CONNECT_SERVICE}: {e}"))?;
+            .browse(local_service)
+            .map_err(|e| format!("Failed to browse {local_service}: {e}"))?;
 
         let deadline = Instant::now() + timeout;
         let mut found_port: Option<u16> = None;
@@ -344,7 +390,8 @@ async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u
                             ip = %target,
                             port = info.get_port(),
                             fullname = %info.get_fullname(),
-                            "Resolved wireless ADB TLS service"
+                            service = local_service,
+                            "Resolved wireless ADB mDNS service"
                         );
                         found_port = Some(info.get_port());
                         break;
@@ -360,17 +407,121 @@ async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u
             }
         }
 
-        let _ = daemon.stop_browse(ADB_TLS_CONNECT_SERVICE);
+        let _ = daemon.stop_browse(local_service);
         let _ = daemon.shutdown();
 
-        found_port.ok_or_else(|| {
-            format!(
-                "Wireless Debugging service not found for {target}. Ensure Wireless Debugging is turned on and both devices are on the same Wi-Fi."
-            )
-        })
+        found_port.ok_or(not_found_msg)
     })
     .await
     .map_err(|e| format!("mDNS discovery task failed: {e}"))?
+}
+
+async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u16, String> {
+    let target = normalize_ip(target_ip);
+    discover_mdns_service_port(
+        target,
+        "_adb-tls-connect._tcp",
+        ADB_TLS_CONNECT_SERVICE,
+        timeout,
+        format!(
+            "Wireless Debugging service not found for {target}. Ensure Wireless Debugging is turned on and both devices are on the same Wi-Fi."
+        ),
+    )
+    .await
+}
+
+async fn discover_adb_pairing_port(target_ip: IpAddr, timeout: Duration) -> Result<u16, String> {
+    let target = normalize_ip(target_ip);
+    discover_mdns_service_port(
+        target,
+        "_adb-tls-pairing._tcp",
+        ADB_TLS_PAIRING_SERVICE,
+        timeout,
+        format!(
+            "Pairing dialog not detected for {target}. Open Developer Options → Wireless Debugging → Pair device with pairing code."
+        ),
+    )
+    .await
+}
+
+/// Pairs the host's ADB key with the authenticated phone via `_adb-tls-pairing._tcp`,
+/// then immediately connects to Wireless Debugging.
+pub async fn pair_for_peer(peer_ip: IpAddr, raw_code: &str) -> Result<String, String> {
+    let normalized = normalize_ip(peer_ip);
+    if !is_trusted_peer_ip(&normalized) {
+        return Err(format!("Refusing wireless ADB pairing with untrusted IP: {normalized}"));
+    }
+    let code = validate_pairing_code(raw_code)?.to_string();
+
+    publish_state(WirelessAdbState {
+        enabled: true,
+        connected: false,
+        endpoint: None,
+        state: "pairing".to_string(),
+        message: Some("Searching for Wireless Debugging pairing dialog...".to_string()),
+    })
+    .await;
+
+    let port = match discover_adb_pairing_port(normalized, MDNS_PAIRING_TIMEOUT).await {
+        Ok(p) => p,
+        Err(err) => {
+            publish_state(WirelessAdbState {
+                enabled: true,
+                connected: false,
+                endpoint: None,
+                state: "pair_required".to_string(),
+                message: Some(err.clone()),
+            })
+            .await;
+            return Err(err);
+        }
+    };
+
+    let pair_endpoint = validate_endpoint(normalized, port)?.to_string();
+    info!(endpoint = %pair_endpoint, "Attempting wireless ADB pairing (code redacted)");
+
+    let pair_output = match run_adb_command(&["pair", &pair_endpoint, &code]).await {
+        Ok(out) => redact_pairing_code(&out, &code),
+        Err((_, out)) => {
+            let safe_err = redact_pairing_code(&out, &code);
+            let msg = if safe_err.trim().is_empty() {
+                "Wireless ADB pairing failed".to_string()
+            } else {
+                safe_err.trim().to_string()
+            };
+            publish_state(WirelessAdbState {
+                enabled: true,
+                connected: false,
+                endpoint: None,
+                state: "pair_required".to_string(),
+                message: Some(msg.clone()),
+            })
+            .await;
+            return Err(msg);
+        }
+    };
+
+    let lower = pair_output.to_lowercase();
+    if lower.contains("failed") || lower.contains("error") || !lower.contains("successfully paired") {
+        let msg = if pair_output.trim().is_empty() {
+            "Pairing failed. Check the 6-digit code and try again.".to_string()
+        } else {
+            pair_output.trim().to_string()
+        };
+        publish_state(WirelessAdbState {
+            enabled: true,
+            connected: false,
+            endpoint: None,
+            state: "pair_required".to_string(),
+            message: Some(msg.clone()),
+        })
+        .await;
+        return Err(msg);
+    }
+
+    info!(endpoint = %pair_endpoint, "Wireless ADB paired successfully; connecting");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    connect_for_peer(normalized).await
 }
 
 async fn list_connected_for_peer(peer_ip: IpAddr) -> Result<Vec<MatchedAdbDevice>, String> {
@@ -916,6 +1067,21 @@ adb-LBN75TE6ZXMFDAYD-offline\t_adb-tls-connect._tcp\t192.168.29.40:47000
                     endpoint: "192.168.29.40:46247".to_string(),
                 },
             ]
+        );
+        assert_eq!(find_mdns_pairing_port_for_ip(mdns, target), Some(39999));
+    }
+
+    #[test]
+    fn test_validate_and_redact_pairing_code() {
+        assert_eq!(validate_pairing_code("123456").unwrap(), "123456");
+        assert_eq!(validate_pairing_code(" 007420 \n").unwrap(), "007420");
+        assert!(validate_pairing_code("12345").is_err());
+        assert!(validate_pairing_code("1234567").is_err());
+        assert!(validate_pairing_code("12ab56").is_err());
+        assert!(validate_pairing_code("").is_err());
+        assert_eq!(
+            redact_pairing_code("adb pair failed for code 123456!", "123456"),
+            "adb pair failed for code ******!"
         );
     }
 

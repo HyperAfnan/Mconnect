@@ -295,6 +295,33 @@ data class AdbWirelessReportPayload(
 )
 
 @Serializable
+data class AdbWirelessPairPayload(
+    @SerialName("pairing_code")
+    val pairingCode: String
+)
+
+@Serializable
+data class ScreenShareStartParams(
+    @SerialName("max_size")
+    val maxSize: Int = 1280,
+    @SerialName("max_fps")
+    val maxFps: Int = 60,
+    @SerialName("video_bit_rate_mbps")
+    val videoBitRateMbps: Int = 8,
+    val audio: Boolean = true,
+    @SerialName("stay_awake")
+    val stayAwake: Boolean = true,
+    @SerialName("turn_screen_off")
+    val turnScreenOff: Boolean = false,
+    @SerialName("view_only")
+    val viewOnly: Boolean = false,
+    @SerialName("new_display")
+    val newDisplay: Boolean = false,
+    @SerialName("new_display_spec")
+    val newDisplaySpec: String? = null
+)
+
+@Serializable
 data class ScreenShareStateData(
     val active: Boolean = false,
     val serial: String? = null,

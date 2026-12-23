@@ -57,6 +57,10 @@ Singleton {
     readonly property string screenShareState: (screenShare && screenShare.state) ? screenShare.state : "idle"
     readonly property string screenShareEndpoint: (screenShare && screenShare.endpoint) ? screenShare.endpoint : ""
     readonly property string screenShareMessage: (screenShare && screenShare.message) ? screenShare.message : ""
+    property string screenPreset: "balanced"
+    property bool screenAudio: true
+    property bool screenTurnOff: false
+    property bool screenNewDisplay: false
     readonly property string lastClipboardSnippet: (stateData && stateData.last_clipboard_snippet) ? stateData.last_clipboard_snippet : ""
     readonly property int pairedDevicesCount: (stateData && stateData.paired_devices_count) ? stateData.paired_devices_count : 0
     readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
@@ -191,6 +195,14 @@ Singleton {
     }
 
     Process {
+        id: adbPairProc
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
         id: screenStartProc
         command: ["deckd", "screen", "start"]
         running: false
@@ -285,9 +297,29 @@ Singleton {
         }
     }
 
+    function pairWirelessAdb(code) {
+        const sanitized = (code || "").trim();
+        if (!/^\d{6}$/.test(sanitized)) return;
+        if (!adbPairProc.running) {
+            adbPairProc.command = ["deckd", "adb", "pair", sanitized];
+            adbPairProc.running = true;
+        }
+    }
+
     function startScreenShare() {
         if (!screenStartProc.running && !screenStopProc.running) {
-            screenStartProc.command = ["deckd", "screen", "start"];
+            let args = ["deckd", "screen", "start"];
+            if (root.screenPreset === "smooth") {
+                args.push("--max-size", "720", "--max-fps", "60", "--bitrate", "6");
+            } else if (root.screenPreset === "native") {
+                args.push("--max-size", "0", "--max-fps", "60", "--bitrate", "14");
+            } else {
+                args.push("--max-size", "1280", "--max-fps", "60", "--bitrate", "8");
+            }
+            if (!root.screenAudio) args.push("--no-audio");
+            if (root.screenTurnOff) args.push("--turn-screen-off");
+            if (root.screenNewDisplay) args.push("--new-display");
+            screenStartProc.command = args;
             screenStartProc.running = true;
         }
     }

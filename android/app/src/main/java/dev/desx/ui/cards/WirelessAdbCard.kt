@@ -3,38 +3,57 @@ package dev.desx.ui.cards
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeveloperMode
-import androidx.compose.material.icons.filled.ScreenShare
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.desx.adb.WirelessAdbManager
 import dev.desx.model.AdbWirelessStateData
+import dev.desx.model.ScreenShareStartParams
 import dev.desx.model.ScreenShareStateData
+import dev.desx.screen.ScreenSharePreset
 import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun WirelessAdbCard(
     adbState: AdbWirelessStateData,
     screenShareState: ScreenShareStateData = ScreenShareStateData(),
+    screenShareParams: ScreenShareStartParams = ScreenShareStartParams(),
     hasPermission: Boolean,
     isEnabledOnDevice: Boolean,
     isHostConnected: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onPairWithCode: (String) -> Unit = {},
     onStartScreenShare: () -> Unit = {},
     onStopScreenShare: () -> Unit = {},
+    onSelectPreset: (ScreenSharePreset) -> Unit = {},
+    onUpdateScreenFlags: (
+        audio: Boolean,
+        stayAwake: Boolean,
+        turnScreenOff: Boolean,
+        viewOnly: Boolean,
+        newDisplay: Boolean
+    ) -> Unit = { _, _, _, _, _ -> },
     onOpenDeveloperOptions: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -43,7 +62,11 @@ fun WirelessAdbCard(
     val successColor = MaterialTheme.extendedColorScheme.success
     val warningColor = MaterialTheme.extendedColorScheme.warning
 
-    val isBusy = adbState.state in listOf("enabling", "discovering", "connecting")
+    var pairingCode by remember { mutableStateOf("") }
+    var showPairInput by remember { mutableStateOf(false) }
+    var showScreenOptions by remember { mutableStateOf(false) }
+
+    val isBusy = adbState.state in listOf("enabling", "discovering", "connecting", "pairing")
     val isConnected = adbState.connected
     val needsSetup = !hasPermission || adbState.state == "permission_required"
     val needsPairing = adbState.state == "pair_required"
@@ -53,6 +76,7 @@ fun WirelessAdbCard(
         isBusy -> when (adbState.state) {
             "enabling" -> "Enabling..."
             "discovering" -> "Finding port..."
+            "pairing" -> "Pairing..."
             else -> "Connecting..."
         }
         needsPairing -> "Pair Required"
@@ -77,7 +101,7 @@ fun WirelessAdbCard(
         ),
         border = BorderStroke(
             width = 1.dp,
-            color = if (isConnected) successColor.copy(alpha = 0.6f)
+            color = if (isConnected || screenShareState.active) successColor.copy(alpha = 0.6f)
             else MaterialTheme.colorScheme.outlineVariant
         )
     ) {
@@ -136,6 +160,51 @@ fun WirelessAdbCard(
                         ),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
+                }
+            }
+
+            if (needsPairing || showPairInput) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Open Wireless Debugging → Pair device with pairing code, then enter the 6-digit code:",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = pairingCode,
+                                onValueChange = { input ->
+                                    pairingCode = input.filter { it.isDigit() }.take(6)
+                                },
+                                label = { Text("6-digit code") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    onPairWithCode(pairingCode)
+                                    pairingCode = ""
+                                },
+                                enabled = isHostConnected && !isBusy && pairingCode.length == 6
+                            ) {
+                                Text("Pair")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -230,7 +299,12 @@ fun WirelessAdbCard(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                         }
-                        Text(if (hasPermission) "Enable & Connect" else "Connect (if already on)")
+                        Text(if (hasPermission) "Enable & Connect" else "Connect")
+                    }
+                    if (!needsPairing) {
+                        OutlinedButton(onClick = { showPairInput = !showPairInput }) {
+                            Text(if (showPairInput) "Hide" else "Pair Code")
+                        }
                     }
                     if (!hasPermission && !needsSetup) {
                         OutlinedButton(onClick = onOpenDeveloperOptions) {
@@ -302,7 +376,7 @@ fun WirelessAdbCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Default.StopScreenShare,
+                        imageVector = Icons.AutoMirrored.Filled.StopScreenShare,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -310,26 +384,133 @@ fun WirelessAdbCard(
                     Text("Stop Sharing")
                 }
             } else {
-                Button(
-                    onClick = onStartScreenShare,
-                    enabled = isHostConnected && !isScreenBusy,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (isScreenBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
+                    Button(
+                        onClick = onStartScreenShare,
+                        enabled = isHostConnected && !isScreenBusy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isScreenBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ScreenShare,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Share Screen")
+                    }
+                    TextButton(onClick = { showScreenOptions = !showScreenOptions }) {
+                        Text("Options")
                         Icon(
-                            imageVector = Icons.Default.ScreenShare,
+                            imageVector = if (showScreenOptions) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Share Screen")
+                }
+            }
+
+            AnimatedVisibility(visible = showScreenOptions && !isScreenActive) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        ScreenSharePreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = screenShareParams.maxSize == preset.maxSize &&
+                                    screenShareParams.videoBitRateMbps == preset.bitrateMbps,
+                                onClick = { onSelectPreset(preset) },
+                                label = { Text(preset.label) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        FilterChip(
+                            selected = screenShareParams.audio,
+                            onClick = {
+                                onUpdateScreenFlags(
+                                    !screenShareParams.audio,
+                                    screenShareParams.stayAwake,
+                                    screenShareParams.turnScreenOff,
+                                    screenShareParams.viewOnly,
+                                    screenShareParams.newDisplay
+                                )
+                            },
+                            label = { Text("Audio") }
+                        )
+                        FilterChip(
+                            selected = screenShareParams.turnScreenOff,
+                            onClick = {
+                                onUpdateScreenFlags(
+                                    screenShareParams.audio,
+                                    screenShareParams.stayAwake,
+                                    !screenShareParams.turnScreenOff,
+                                    screenShareParams.viewOnly,
+                                    screenShareParams.newDisplay
+                                )
+                            },
+                            label = { Text("Screen Off") }
+                        )
+                        FilterChip(
+                            selected = screenShareParams.stayAwake,
+                            onClick = {
+                                onUpdateScreenFlags(
+                                    screenShareParams.audio,
+                                    !screenShareParams.stayAwake,
+                                    screenShareParams.turnScreenOff,
+                                    screenShareParams.viewOnly,
+                                    screenShareParams.newDisplay
+                                )
+                            },
+                            label = { Text("Stay Awake") }
+                        )
+                        FilterChip(
+                            selected = screenShareParams.viewOnly,
+                            onClick = {
+                                onUpdateScreenFlags(
+                                    screenShareParams.audio,
+                                    screenShareParams.stayAwake,
+                                    screenShareParams.turnScreenOff,
+                                    !screenShareParams.viewOnly,
+                                    screenShareParams.newDisplay
+                                )
+                            },
+                            label = { Text("View Only") }
+                        )
+                        FilterChip(
+                            selected = screenShareParams.newDisplay,
+                            onClick = {
+                                onUpdateScreenFlags(
+                                    screenShareParams.audio,
+                                    screenShareParams.stayAwake,
+                                    screenShareParams.turnScreenOff,
+                                    screenShareParams.viewOnly,
+                                    !screenShareParams.newDisplay
+                                )
+                            },
+                            label = { Text("Virtual Display") }
+                        )
+                    }
                 }
             }
         }

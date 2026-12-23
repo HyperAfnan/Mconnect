@@ -453,6 +453,16 @@ impl DeckServer {
                                                 let st = crate::actions::wireless_adb::get_state(peer_ip).await;
                                                 serde_json::json!({ "status": "ok", "wireless_adb": st })
                                             }
+                                            "adb_pair" => {
+                                                let code = parsed.get("pairing_code").and_then(|c| c.as_str()).unwrap_or("");
+                                                match crate::runtime_state::get_connected_client_ip() {
+                                                    Some(ip) => match crate::actions::wireless_adb::pair_for_peer(ip, code).await {
+                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                    },
+                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                                                }
+                                            }
                                             "screen_start" => {
                                                 let params = parsed.get("params").unwrap_or(&serde_json::Value::Null);
                                                 match crate::runtime_state::get_connected_client_ip() {

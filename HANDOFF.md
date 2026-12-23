@@ -1,11 +1,49 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-23 12:48:00 IST (Block 2 Wireless Screen Sharing Implemented, Deployed & APK Signed ✅)
+2026-12-23 12:56:00 IST (Block 3 Complete: Pairing Helper, Quality Presets, Virtual Display & Quick Settings Tile ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## ✨ Session 2026-12-23 (44) [12:56 IST] — Block 3 (`3A`–`3D`) Implemented, Deployed & APK Signed ✅
+
+**Objective:**
+Implement `block3_screen_share_polish_plan.md` covering:
+- **3A:** First-time Wireless Debugging pairing-code helper (`_adb-tls-pairing._tcp`).
+- **3B:** Screen-share quality presets, mode toggles, and virtual display (`scrcpy --new-display`).
+- **3C:** Android Quick Settings tile (`ScreenShareTileService`).
+- **3D:** `Icons.AutoMirrored.Filled.*` cleanup in `WirelessAdbCard.kt`.
+
+**Changes Implemented:**
+1. **Protocol (`protocol/v1.md`):**
+   - Added `adb_wireless_pair` command (6-digit code only, never logged) and extended `screen_share_start` with optional `new_display` / `new_display_spec`.
+2. **Linux Daemon (`linux/deckd`):**
+   - `src/actions/wireless_adb.rs`: Added `validate_pairing_code()`, `redact_pairing_code()`, `find_mdns_pairing_port_for_ip()`, generic `discover_mdns_service_port()` (`adb mdns services` first, temporary `mdns-sd` fallback), and `pair_for_peer()` (pairs and auto-connects, redacting code from all outputs/logs). Added unit test `test_validate_and_redact_pairing_code`.
+   - `src/config.rs` & `src/actions/screen_share.rs`: Added `new_display` / `new_display_spec` config fields, strict `validate_display_spec()` (`WxH` or `WxH/DPI`, dims `360..=3840`, dpi `72..=640`), and `--new-display[=<spec>]` handling in `build_scrcpy_args()`. Added unit test `test_validate_display_spec`.
+   - `src/actions/mod.rs`, `src/server.rs`, `src/main.rs`: Wired `adb_wireless_pair`, IPC `"adb_pair"`, `deckd adb pair [CODE] [--stdin]`, and `--new-display` / `--display-spec` on `deckd screen start`.
+3. **Android App (`android/`):**
+   - Added `AdbWirelessPairPayload` & `ScreenShareStartParams` in `Protocol.kt` + unit test in `ScreenShareProtocolTest.kt`.
+   - Added `ScreenSharePrefs.kt` (persists `SMOOTH`/`BALANCED`/`SHARP` preset + `Audio`, `Screen Off`, `Stay Awake`, `View Only`, `Virtual Display` flags) and `ScreenShareTileService.kt` (+ `ic_tile_screen_share.xml`, `tile_screen_share` string, manifest entry).
+   - Updated `DeckConnectionManager.kt`, `DeckSession.kt`, `WirelessAdbCard.kt` (inline 6-digit pairing input, collapsible **Options** chips, `Icons.AutoMirrored.Filled.ScreenShare` / `StopScreenShare`), `ToolsAndDevicesTab.kt`, `DeckScreen.kt`, and `MainActivity.kt`.
+4. **Dux Control Center (`dux-plugin/`):**
+   - Added `pairWirelessAdb(code)`, preset/mode properties, and flag-building `startScreenShare()` in `services/MConnectService.qml`.
+   - Added inline 6-digit pairing input (when `pair_required`) and expandable preset/toggle chips (`720p`/`1280`/`Native`, `Audio`, `Screen Off`, `Virtual`) in `components/HardwareStatusCard.qml`.
+
+**Verification & Deployment:**
+- Rust tests: **79 / 79 passing** (`0.23s`).
+- Rust release build: **0 warnings**, deployed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- `deckd check` passed; `deckd adb status` → `disconnected`; `deckd screen status` → `idle`; idle RSS **10,380 KB (~10.1 MB)**.
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, `assembleRelease` **BUILD SUCCESSFUL** (`1m 9s`, **0 Kotlin warnings**).
+- Signed & verified APK at `packaging/app-release-signed.apk`.
+
+**Next Steps:**
+- Install `packaging/app-release-signed.apk` on phone (`adb install -r packaging/app-release-signed.apk`) and add the **Screen Share** Quick Settings tile in Android shade.
+- Live test presets (`Smooth`/`Balanced`/`Native`), `Screen Off`, `Virtual Display` (`--new-display`), Quick Settings tile, and pairing-code helper (plus reload DMS shell if cached).
+- Commit Block 3 when ready.
+
+---
 
 ## 📺 Session 2026-12-23 (43) [12:48 IST] — Block 2 Wireless Screen Sharing (`scrcpy 5.1`) Implemented & Deployed ✅
 

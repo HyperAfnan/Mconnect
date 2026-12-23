@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.model.*
+import dev.desx.screen.ScreenSharePreset
 import dev.desx.ui.cards.ToolsAndDevicesTab
 import dev.desx.ui.components.DeckHeader
 import dev.desx.ui.macro.MacroDeckTab
@@ -84,12 +85,16 @@ fun DeckScreen(
     onDisableBatteryOptimization: () -> Unit = {},
     adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
     screenShareState: ScreenShareStateData = ScreenShareStateData(),
+    screenShareParams: ScreenShareStartParams = ScreenShareStartParams(),
     hasAdbPermission: Boolean = false,
     isAdbEnabledOnDevice: Boolean = false,
     onConnectWirelessAdb: () -> Unit = {},
     onDisconnectWirelessAdb: () -> Unit = {},
+    onPairWirelessAdb: (String) -> Unit = {},
     onStartScreenShare: () -> Unit = {},
     onStopScreenShare: () -> Unit = {},
+    onSelectScreenPreset: (ScreenSharePreset) -> Unit = {},
+    onUpdateScreenFlags: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onOpenDeveloperOptions: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
@@ -237,12 +242,16 @@ fun DeckScreen(
                     onDisableBatteryOptimization = onDisableBatteryOptimization,
                     adbWirelessState = adbWirelessState,
                     screenShareState = screenShareState,
+                    screenShareParams = screenShareParams,
                     hasAdbPermission = hasAdbPermission,
                     isAdbEnabledOnDevice = isAdbEnabledOnDevice,
                     onConnectWirelessAdb = onConnectWirelessAdb,
                     onDisconnectWirelessAdb = onDisconnectWirelessAdb,
+                    onPairWirelessAdb = onPairWirelessAdb,
                     onStartScreenShare = onStartScreenShare,
                     onStopScreenShare = onStopScreenShare,
+                    onSelectScreenPreset = onSelectScreenPreset,
+                    onUpdateScreenFlags = onUpdateScreenFlags,
                     onOpenDeveloperOptions = onOpenDeveloperOptions,
                     onShowSnackbar = { msg ->
                         coroutineScope.launch {

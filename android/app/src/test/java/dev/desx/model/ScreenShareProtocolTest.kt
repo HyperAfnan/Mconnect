@@ -34,4 +34,26 @@ class ScreenShareProtocolTest {
         assertFalse(parsed.active)
         assertEquals("idle", parsed.state)
     }
+
+    @Test
+    fun serializesStartParamsAndPairPayloadWithSnakeCase() {
+        val params = ScreenShareStartParams(
+            maxSize = 0,
+            maxFps = 60,
+            videoBitRateMbps = 14,
+            audio = false,
+            turnScreenOff = true,
+            newDisplay = true,
+            newDisplaySpec = "1920x1080/320"
+        )
+        val encoded = json.encodeToString(ScreenShareStartParams.serializer(), params)
+        assertTrue(encoded.contains("\"max_size\":0"))
+        assertTrue(encoded.contains("\"video_bit_rate_mbps\":14"))
+        assertTrue(encoded.contains("\"turn_screen_off\":true"))
+        assertTrue(encoded.contains("\"new_display\":true"))
+        assertTrue(encoded.contains("\"new_display_spec\":\"1920x1080/320\""))
+
+        val pair = json.encodeToString(AdbWirelessPairPayload.serializer(), AdbWirelessPairPayload("654321"))
+        assertTrue(pair.contains("\"pairing_code\":\"654321\""))
+    }
 }

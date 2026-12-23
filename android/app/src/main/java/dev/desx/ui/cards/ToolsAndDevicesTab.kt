@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.dp
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.model.*
+import dev.desx.screen.ScreenSharePreset
 
 @Composable
 fun ToolsAndDevicesTab(
@@ -65,12 +66,16 @@ fun ToolsAndDevicesTab(
     onDisableBatteryOptimization: () -> Unit = {},
     adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
     screenShareState: ScreenShareStateData = ScreenShareStateData(),
+    screenShareParams: ScreenShareStartParams = ScreenShareStartParams(),
     hasAdbPermission: Boolean = false,
     isAdbEnabledOnDevice: Boolean = false,
     onConnectWirelessAdb: () -> Unit = {},
     onDisconnectWirelessAdb: () -> Unit = {},
+    onPairWirelessAdb: (String) -> Unit = {},
     onStartScreenShare: () -> Unit = {},
     onStopScreenShare: () -> Unit = {},
+    onSelectScreenPreset: (ScreenSharePreset) -> Unit = {},
+    onUpdateScreenFlags: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
     onOpenDeveloperOptions: () -> Unit = {},
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -101,13 +106,17 @@ fun ToolsAndDevicesTab(
             WirelessAdbCard(
                 adbState = adbWirelessState,
                 screenShareState = screenShareState,
+                screenShareParams = screenShareParams,
                 hasPermission = hasAdbPermission,
                 isEnabledOnDevice = isAdbEnabledOnDevice,
                 isHostConnected = connectionStatus == ConnectionStatus.CONNECTED,
                 onConnect = onConnectWirelessAdb,
                 onDisconnect = onDisconnectWirelessAdb,
+                onPairWithCode = onPairWirelessAdb,
                 onStartScreenShare = onStartScreenShare,
                 onStopScreenShare = onStopScreenShare,
+                onSelectPreset = onSelectScreenPreset,
+                onUpdateScreenFlags = onUpdateScreenFlags,
                 onOpenDeveloperOptions = onOpenDeveloperOptions,
                 onShowSnackbar = onShowSnackbar
             )

@@ -10,6 +10,7 @@
     <string name="notification_disconnected">Disconnected</string>
     <string name="notification_disconnect">Disconnect</string>
     <string name="tile_clipboard_sync">Clipboard Sync</string>
+    <string name="tile_screen_share">Screen Share</string>
     <string name="notification_clip_toggle_on">Clip Sync: ON</string>
     <string name="notification_clip_toggle_off">Clip Sync: OFF</string>
     <string name="notification_clip_push">Push Clip</string>
