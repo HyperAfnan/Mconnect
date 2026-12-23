@@ -294,5 +294,16 @@ data class AdbWirelessReportPayload(
     val error: String? = null
 )
 
+@Serializable
+data class ScreenShareStateData(
+    val active: Boolean = false,
+    val serial: String? = null,
+    val endpoint: String? = null,
+    val pid: Long? = null,
+    val state: String = "idle",
+    val message: String? = null
+)
+
+
 
 

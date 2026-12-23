@@ -30,6 +30,8 @@ pub struct Config {
     pub notifications: NotificationConfig,
     #[serde(default)]
     pub clipboard: ClipboardConfig,
+    #[serde(default)]
+    pub screen_share: ScreenShareConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +204,65 @@ impl Default for ClipboardConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScreenShareConfig {
+    #[serde(default = "default_screen_share_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_screen_share_max_size")]
+    pub max_size: u32,
+    #[serde(default = "default_screen_share_max_fps")]
+    pub max_fps: u32,
+    #[serde(default = "default_screen_share_bitrate_mbps")]
+    pub video_bit_rate_mbps: u32,
+    #[serde(default = "default_screen_share_audio")]
+    pub audio: bool,
+    #[serde(default = "default_screen_share_stay_awake")]
+    pub stay_awake: bool,
+    #[serde(default)]
+    pub turn_screen_off: bool,
+    #[serde(default)]
+    pub view_only: bool,
+}
+
+fn default_screen_share_enabled() -> bool {
+    true
+}
+
+fn default_screen_share_max_size() -> u32 {
+    1280
+}
+
+fn default_screen_share_max_fps() -> u32 {
+    60
+}
+
+fn default_screen_share_bitrate_mbps() -> u32 {
+    8
+}
+
+fn default_screen_share_audio() -> bool {
+    true
+}
+
+fn default_screen_share_stay_awake() -> bool {
+    true
+}
+
+impl Default for ScreenShareConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_screen_share_enabled(),
+            max_size: default_screen_share_max_size(),
+            max_fps: default_screen_share_max_fps(),
+            video_bit_rate_mbps: default_screen_share_bitrate_mbps(),
+            audio: default_screen_share_audio(),
+            stay_awake: default_screen_share_stay_awake(),
+            turn_screen_off: false,
+            view_only: false,
+        }
+    }
+}
+
 impl Config {
     pub fn default_config_dir() -> Result<PathBuf, ConfigError> {
         dirs::config_dir()
@@ -319,5 +380,34 @@ desktop_app_ids = ["zapfast"]
             roundtrip.notifications.context_rules,
             with_rules.notifications.context_rules
         );
+    }
+
+    #[test]
+    fn test_screen_share_config_backward_compat_and_roundtrip() {
+        let minimal: Config = toml::from_str("").expect("Empty config uses screen_share defaults");
+        assert!(minimal.screen_share.enabled);
+        assert_eq!(minimal.screen_share.max_size, 1280);
+        assert_eq!(minimal.screen_share.max_fps, 60);
+        assert_eq!(minimal.screen_share.video_bit_rate_mbps, 8);
+        assert!(minimal.screen_share.audio);
+        assert!(minimal.screen_share.stay_awake);
+        assert!(!minimal.screen_share.turn_screen_off);
+        assert!(!minimal.screen_share.view_only);
+
+        let custom: Config = toml::from_str(
+            r#"
+[screen_share]
+max_size = 0
+max_fps = 30
+video_bit_rate_mbps = 12
+audio = false
+turn_screen_off = true
+view_only = true
+"#,
+        )
+        .expect("Custom screen_share config");
+        let serialized = toml::to_string(&custom).expect("Serialize custom config");
+        let roundtrip: Config = toml::from_str(&serialized).expect("Re-deserialize custom config");
+        assert_eq!(roundtrip.screen_share, custom.screen_share);
     }
 }

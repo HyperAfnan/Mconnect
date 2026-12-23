@@ -85,9 +85,50 @@ enum Commands {
         #[command(subcommand)]
         action: AdbAction,
     },
+    /// Launch or control wireless screen sharing via scrcpy
+    Screen {
+        #[command(subcommand)]
+        action: ScreenAction,
+    },
     /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
     #[command(hide = true)]
     ClipHook,
+}
+
+#[derive(Subcommand, Debug)]
+enum ScreenAction {
+    /// Start wireless screen sharing (connects wireless ADB if needed)
+    Start {
+        /// Maximum width/height in pixels (0 = native resolution, or 360..=4096)
+        #[arg(long)]
+        max_size: Option<u32>,
+        /// Maximum frames per second (1..=120)
+        #[arg(long)]
+        max_fps: Option<u32>,
+        /// Video bit rate in Mbps (1..=50)
+        #[arg(long)]
+        bitrate: Option<u32>,
+        /// Disable audio forwarding
+        #[arg(long)]
+        no_audio: bool,
+        /// Turn off the phone screen while sharing
+        #[arg(long)]
+        turn_screen_off: bool,
+        /// Keep the phone awake while sharing
+        #[arg(long)]
+        stay_awake: bool,
+        /// View-only mode (disable mouse/keyboard input)
+        #[arg(long)]
+        view_only: bool,
+    },
+    /// Stop the active wireless screen-sharing session
+    Stop,
+    /// Show wireless screen-sharing status
+    Status {
+        /// Show raw JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -584,6 +625,81 @@ async fn main() -> ExitCode {
                     }
                 }
             }
+            Commands::Screen { action } => {
+                let (ipc_cmd, print_json) = match action {
+                    ScreenAction::Start {
+                        max_size,
+                        max_fps,
+                        bitrate,
+                        no_audio,
+                        turn_screen_off,
+                        stay_awake,
+                        view_only,
+                    } => {
+                        let mut params = serde_json::Map::new();
+                        if let Some(v) = max_size {
+                            params.insert("max_size".to_string(), serde_json::json!(v));
+                        }
+                        if let Some(v) = max_fps {
+                            params.insert("max_fps".to_string(), serde_json::json!(v));
+                        }
+                        if let Some(v) = bitrate {
+                            params.insert("video_bit_rate_mbps".to_string(), serde_json::json!(v));
+                        }
+                        if no_audio {
+                            params.insert("audio".to_string(), serde_json::json!(false));
+                        }
+                        if turn_screen_off {
+                            params.insert("turn_screen_off".to_string(), serde_json::json!(true));
+                        }
+                        if stay_awake {
+                            params.insert("stay_awake".to_string(), serde_json::json!(true));
+                        }
+                        if view_only {
+                            params.insert("view_only".to_string(), serde_json::json!(true));
+                        }
+                        (
+                            serde_json::json!({ "action": "screen_start", "params": params }),
+                            false,
+                        )
+                    }
+                    ScreenAction::Stop => (serde_json::json!({ "action": "screen_stop" }), false),
+                    ScreenAction::Status { json } => (serde_json::json!({ "action": "screen_status" }), json),
+                };
+                match send_control_command(ipc_cmd).await {
+                    Ok(resp) => {
+                        let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+                        if print_json {
+                            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                        } else if let Some(ss) = resp.get("screen_share") {
+                            let state = ss.get("state").and_then(|v| v.as_str()).unwrap_or("unknown");
+                            let active = ss.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let serial = ss.get("serial").and_then(|v| v.as_str()).unwrap_or("none");
+                            let pid = ss
+                                .get("pid")
+                                .and_then(|v| v.as_u64())
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "none".to_string());
+                            let msg = ss.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                            println!("Screen Share: {state} (active={active}, serial={serial}, pid={pid})");
+                            if !msg.is_empty() {
+                                println!("  {msg}");
+                            }
+                        } else if let Some(msg) = resp.get("message").and_then(|v| v.as_str()) {
+                            if status == "ok" {
+                                println!("{msg}");
+                            } else {
+                                eprintln!("Screen Share error: {msg}");
+                            }
+                        }
+                        return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+                    }
+                    Err(e) => {
+                        eprintln!("Error querying daemon: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             Commands::ClipHook => unreachable!("ClipHook handled in early main fast-path"),
         }
     }
@@ -633,6 +749,7 @@ async fn main() -> ExitCode {
         Some(s) => {
             let event_tx = s.event_sender();
             actions::wireless_adb::init(event_tx.clone()).await;
+            actions::screen_share::init(event_tx.clone(), config_arc.screen_share.clone()).await;
             if config_arc.notifications.enabled {
                 actions::notifications::init(
                     &config_arc.notifications.ignored_packages,
@@ -695,6 +812,9 @@ async fn main() -> ExitCode {
             info!("Received SIGTERM, initiating graceful shutdown...");
         }
     }
+
+    // Stop active scrcpy session cleanly so no orphan window lingers
+    actions::screen_share::shutdown().await;
 
     // Abort background tasks on shutdown
     udp_responder_task.abort();

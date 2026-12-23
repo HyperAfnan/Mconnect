@@ -106,6 +106,9 @@ class DeckConnectionManager(
     private val _adbWirelessState = MutableStateFlow(AdbWirelessStateData())
     val adbWirelessState: StateFlow<AdbWirelessStateData> = _adbWirelessState.asStateFlow()
 
+    private val _screenShareState = MutableStateFlow(ScreenShareStateData())
+    val screenShareState: StateFlow<ScreenShareStateData> = _screenShareState.asStateFlow()
+
     private val _micError = MutableStateFlow<String?>(null)
     val micError: StateFlow<String?> = _micError.asStateFlow()
 
@@ -498,6 +501,13 @@ class DeckConnectionManager(
                         } catch (e: Exception) {
                             Log.w(TAG, "Failed to parse adb_wireless_set_enabled event", e)
                         }
+                    } else if (event?.eventType == "screen_share_state" && event.data != null) {
+                        try {
+                            val screenState = json.decodeFromJsonElement<ScreenShareStateData>(event.data)
+                            _screenShareState.value = screenState
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse screen_share_state event", e)
+                        }
                     }
                 }
             }
@@ -787,6 +797,37 @@ class DeckConnectionManager(
             error = error
         )
         sendCommand("adb_wireless_report", json.encodeToJsonElement(payload).jsonObject)
+    }
+
+    fun startScreenShare(onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("screen_share_start", buildJsonObject {}) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun stopScreenShare(onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("screen_share_stop", buildJsonObject {}) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun queryScreenShareState() {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        sendCommand("screen_share_get_state", null) { result ->
+            if (result.success) {
+                runCatching {
+                    _screenShareState.value = json.decodeFromString(ScreenShareStateData.serializer(), result.message)
+                }
+            }
+        }
     }
 
     fun sendClipboard(text: String, onOutcome: ((Boolean, String) -> Unit)? = null) {

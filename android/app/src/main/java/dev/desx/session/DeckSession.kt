@@ -134,6 +134,22 @@ class DeckSession(context: Context) {
         }
     }
 
+    fun startScreenShare(onOutcome: (Boolean, String) -> Unit) {
+        scope.launch {
+            if (wirelessAdbManager.hasWriteSecureSettings() && !wirelessAdbManager.isWirelessDebuggingEnabled()) {
+                val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
+                if (res.isSuccess) {
+                    delay(350)
+                }
+            }
+            connectionManager.startScreenShare(onOutcome)
+        }
+    }
+
+    fun stopScreenShare(onOutcome: (Boolean, String) -> Unit) {
+        connectionManager.stopScreenShare(onOutcome)
+    }
+
     fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {
         connectionManager.resetUserDisconnect()
         connectionManager.connect(deck, isPairing, pairingToken)

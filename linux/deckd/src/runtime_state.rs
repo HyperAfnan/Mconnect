@@ -59,6 +59,29 @@ impl Default for WirelessAdbRuntimeInfo {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenShareRuntimeInfo {
+    pub active: bool,
+    pub serial: Option<String>,
+    pub endpoint: Option<String>,
+    pub pid: Option<u32>,
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl Default for ScreenShareRuntimeInfo {
+    fn default() -> Self {
+        Self {
+            active: false,
+            serial: None,
+            endpoint: None,
+            pid: None,
+            state: "idle".to_string(),
+            message: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PendingPairingInfo {
     pub request_id: String,
@@ -87,6 +110,8 @@ pub struct DaemonRuntimeState {
     pub pending_pairing: Option<PendingPairingInfo>,
     #[serde(default)]
     pub wireless_adb: WirelessAdbRuntimeInfo,
+    #[serde(default)]
+    pub screen_share: ScreenShareRuntimeInfo,
     pub last_updated: u64,
 }
 
@@ -108,6 +133,7 @@ impl Default for DaemonRuntimeState {
             paired_devices_count: 0,
             pending_pairing: None,
             wireless_adb: WirelessAdbRuntimeInfo::default(),
+            screen_share: ScreenShareRuntimeInfo::default(),
             last_updated: now_secs(),
         }
     }
@@ -307,6 +333,18 @@ pub fn get_connected_client_ip() -> Option<std::net::IpAddr> {
     let lock = RUNTIME_STATE.lock().unwrap();
     let client = lock.client.as_ref()?;
     client.ip.parse().ok()
+}
+
+pub fn get_connected_client_name() -> Option<String> {
+    let lock = RUNTIME_STATE.lock().unwrap();
+    lock.client.as_ref().map(|c| c.device_name.clone())
+}
+
+pub fn set_screen_share_state(info: ScreenShareRuntimeInfo) {
+    let mut lock = RUNTIME_STATE.lock().unwrap();
+    lock.screen_share = info;
+    lock.last_updated = now_secs();
+    write_state_file_atomic(&lock);
 }
 
 pub fn set_clipboard_snippet(snippet: String) {

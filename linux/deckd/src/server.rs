@@ -453,6 +453,26 @@ impl DeckServer {
                                                 let st = crate::actions::wireless_adb::get_state(peer_ip).await;
                                                 serde_json::json!({ "status": "ok", "wireless_adb": st })
                                             }
+                                            "screen_start" => {
+                                                let params = parsed.get("params").unwrap_or(&serde_json::Value::Null);
+                                                match crate::runtime_state::get_connected_client_ip() {
+                                                    Some(ip) => match crate::actions::screen_share::start_for_peer(ip, params, true).await {
+                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                    },
+                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                                                }
+                                            }
+                                            "screen_stop" => {
+                                                match crate::actions::screen_share::stop().await {
+                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                }
+                                            }
+                                            "screen_status" => {
+                                                let st = crate::actions::screen_share::get_state().await;
+                                                serde_json::json!({ "status": "ok", "screen_share": st })
+                                            }
                                             _ => serde_json::json!({ "status": "unknown_action" }),
                                         };
                                         let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();
@@ -711,7 +731,7 @@ async fn handle_connection(
                                         peer_addr.ip().to_string(),
                                     );
 
-                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless"];
+                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless", "screen_share"];
                                     let welcome = WireMessage::welcome(
                                         state.identity.daemon_id,
                                         &state.config.device.resolved_name(),
@@ -775,7 +795,7 @@ async fn handle_connection(
                                         "Client authenticated successfully"
                                     );
 
-                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless"];
+                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless", "screen_share"];
                                     let welcome = WireMessage::welcome(
                                         state.identity.daemon_id,
                                         &state.config.device.resolved_name(),

@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeveloperMode
+import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.StopScreenShare
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -19,16 +21,20 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.desx.adb.WirelessAdbManager
 import dev.desx.model.AdbWirelessStateData
+import dev.desx.model.ScreenShareStateData
 import dev.desx.ui.theme.extendedColorScheme
 
 @Composable
 fun WirelessAdbCard(
     adbState: AdbWirelessStateData,
+    screenShareState: ScreenShareStateData = ScreenShareStateData(),
     hasPermission: Boolean,
     isEnabledOnDevice: Boolean,
     isHostConnected: Boolean,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onStartScreenShare: () -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
     onOpenDeveloperOptions: () -> Unit,
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -231,6 +237,99 @@ fun WirelessAdbCard(
                             Text("Dev Options")
                         }
                     }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            val isScreenBusy = screenShareState.state in listOf("connecting", "stopping")
+            val isScreenActive = screenShareState.active
+            val screenBadgeText = when {
+                isScreenActive -> "Live"
+                screenShareState.state == "connecting" -> "Starting..."
+                screenShareState.state == "stopping" -> "Stopping..."
+                screenShareState.state == "error" -> "Error"
+                else -> "Off"
+            }
+            val screenBadgeColor = when {
+                isScreenActive -> successColor
+                isScreenBusy -> warningColor
+                screenShareState.state == "error" -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Screen Share (scrcpy)",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                    Text(
+                        text = screenShareState.message
+                            ?: "Mirror your phone screen wirelessly on the desktop",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = screenBadgeColor.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = screenBadgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = screenBadgeColor
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (isScreenActive) {
+                OutlinedButton(
+                    onClick = onStopScreenShare,
+                    enabled = isHostConnected && !isScreenBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.StopScreenShare,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Stop Sharing")
+                }
+            } else {
+                Button(
+                    onClick = onStartScreenShare,
+                    enabled = isHostConnected && !isScreenBusy,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isScreenBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.ScreenShare,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share Screen")
                 }
             }
         }

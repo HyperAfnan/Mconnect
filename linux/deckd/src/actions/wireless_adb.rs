@@ -178,6 +178,7 @@ pub fn parse_all_adb_devices_with_mdns(
 }
 
 /// Extracts all active wireless `ip:port` endpoints for `target_ip` from `adb devices` output.
+#[cfg(test)]
 pub fn parse_all_adb_devices_for_ip(output: &str, target_ip: IpAddr) -> Vec<String> {
     parse_all_adb_devices_with_mdns(output, "", target_ip)
         .into_iter()
@@ -186,6 +187,7 @@ pub fn parse_all_adb_devices_for_ip(output: &str, target_ip: IpAddr) -> Vec<Stri
 }
 
 /// Extracts the first active wireless `ip:port` endpoint for `target_ip` from `adb devices` output.
+#[cfg(test)]
 pub fn parse_adb_devices_for_ip(output: &str, target_ip: IpAddr) -> Option<String> {
     parse_all_adb_devices_for_ip(output, target_ip).into_iter().next()
 }
@@ -764,6 +766,33 @@ pub async fn request_remote_enable(peer_ip: IpAddr) -> Result<String, String> {
         warn!(error = %e, "Remote wireless ADB enable failed");
     }
     result
+}
+
+/// Ensures the authenticated peer IP has an active wireless ADB connection and returns the
+/// matched `adb` serial + resolved `ip:port` endpoint.
+pub async fn ensure_connected_serial(
+    peer_ip: IpAddr,
+    allow_remote_enable: bool,
+) -> Result<MatchedAdbDevice, String> {
+    let normalized = normalize_ip(peer_ip);
+    if !is_trusted_peer_ip(&normalized) {
+        return Err(format!("Refusing wireless ADB connection to untrusted IP: {normalized}"));
+    }
+
+    if let Some(matched) = check_already_connected(normalized).await {
+        set_connected_serial(Some(matched.serial.clone())).await;
+        return Ok(matched);
+    }
+
+    if allow_remote_enable {
+        request_remote_enable(normalized).await?;
+    } else {
+        connect_for_peer(normalized).await?;
+    }
+
+    check_already_connected(normalized)
+        .await
+        .ok_or_else(|| "Wireless ADB connected but device serial could not be resolved".to_string())
 }
 
 /// Disconnects host `adb` entry for `peer_ip` and asks the phone to turn off Wireless Debugging.

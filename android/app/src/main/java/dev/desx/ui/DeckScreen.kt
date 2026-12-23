@@ -83,10 +83,13 @@ fun DeckScreen(
     isBatteryOptimizationExempt: Boolean = true,
     onDisableBatteryOptimization: () -> Unit = {},
     adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
+    screenShareState: ScreenShareStateData = ScreenShareStateData(),
     hasAdbPermission: Boolean = false,
     isAdbEnabledOnDevice: Boolean = false,
     onConnectWirelessAdb: () -> Unit = {},
     onDisconnectWirelessAdb: () -> Unit = {},
+    onStartScreenShare: () -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
     onOpenDeveloperOptions: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
@@ -233,10 +236,13 @@ fun DeckScreen(
                     isBatteryOptimizationExempt = isBatteryOptimizationExempt,
                     onDisableBatteryOptimization = onDisableBatteryOptimization,
                     adbWirelessState = adbWirelessState,
+                    screenShareState = screenShareState,
                     hasAdbPermission = hasAdbPermission,
                     isAdbEnabledOnDevice = isAdbEnabledOnDevice,
                     onConnectWirelessAdb = onConnectWirelessAdb,
                     onDisconnectWirelessAdb = onDisconnectWirelessAdb,
+                    onStartScreenShare = onStartScreenShare,
+                    onStopScreenShare = onStopScreenShare,
                     onOpenDeveloperOptions = onOpenDeveloperOptions,
                     onShowSnackbar = { msg ->
                         coroutineScope.launch {

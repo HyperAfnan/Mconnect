@@ -64,10 +64,13 @@ fun ToolsAndDevicesTab(
     isBatteryOptimizationExempt: Boolean = true,
     onDisableBatteryOptimization: () -> Unit = {},
     adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
+    screenShareState: ScreenShareStateData = ScreenShareStateData(),
     hasAdbPermission: Boolean = false,
     isAdbEnabledOnDevice: Boolean = false,
     onConnectWirelessAdb: () -> Unit = {},
     onDisconnectWirelessAdb: () -> Unit = {},
+    onStartScreenShare: () -> Unit = {},
+    onStopScreenShare: () -> Unit = {},
     onOpenDeveloperOptions: () -> Unit = {},
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -97,11 +100,14 @@ fun ToolsAndDevicesTab(
         item {
             WirelessAdbCard(
                 adbState = adbWirelessState,
+                screenShareState = screenShareState,
                 hasPermission = hasAdbPermission,
                 isEnabledOnDevice = isAdbEnabledOnDevice,
                 isHostConnected = connectionStatus == ConnectionStatus.CONNECTED,
                 onConnect = onConnectWirelessAdb,
                 onDisconnect = onDisconnectWirelessAdb,
+                onStartScreenShare = onStartScreenShare,
+                onStopScreenShare = onStopScreenShare,
                 onOpenDeveloperOptions = onOpenDeveloperOptions,
                 onShowSnackbar = onShowSnackbar
             )

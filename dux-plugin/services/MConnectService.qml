@@ -52,6 +52,11 @@ Singleton {
     readonly property string adbEndpoint: (wirelessAdb && wirelessAdb.endpoint) ? wirelessAdb.endpoint : ""
     readonly property string adbState: (wirelessAdb && wirelessAdb.state) ? wirelessAdb.state : "disconnected"
     readonly property string adbMessage: (wirelessAdb && wirelessAdb.message) ? wirelessAdb.message : ""
+    readonly property var screenShare: (stateData && stateData.screen_share) ? stateData.screen_share : null
+    readonly property bool screenShareActive: (screenShare && screenShare.active) ? true : false
+    readonly property string screenShareState: (screenShare && screenShare.state) ? screenShare.state : "idle"
+    readonly property string screenShareEndpoint: (screenShare && screenShare.endpoint) ? screenShare.endpoint : ""
+    readonly property string screenShareMessage: (screenShare && screenShare.message) ? screenShare.message : ""
     readonly property string lastClipboardSnippet: (stateData && stateData.last_clipboard_snippet) ? stateData.last_clipboard_snippet : ""
     readonly property int pairedDevicesCount: (stateData && stateData.paired_devices_count) ? stateData.paired_devices_count : 0
     readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
@@ -185,6 +190,24 @@ Singleton {
         }
     }
 
+    Process {
+        id: screenStartProc
+        command: ["deckd", "screen", "start"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
+        id: screenStopProc
+        command: ["deckd", "screen", "stop"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
     function reloadState() {
         try {
             const raw = stateWatcher.text();
@@ -259,6 +282,20 @@ Singleton {
         if (!adbConnectProc.running && !adbDisconnectProc.running) {
             adbDisconnectProc.command = ["deckd", "adb", "disconnect"];
             adbDisconnectProc.running = true;
+        }
+    }
+
+    function startScreenShare() {
+        if (!screenStartProc.running && !screenStopProc.running) {
+            screenStartProc.command = ["deckd", "screen", "start"];
+            screenStartProc.running = true;
+        }
+    }
+
+    function stopScreenShare() {
+        if (!screenStartProc.running && !screenStopProc.running) {
+            screenStopProc.command = ["deckd", "screen", "stop"];
+            screenStopProc.running = true;
         }
     }
 

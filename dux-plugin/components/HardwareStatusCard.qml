@@ -245,6 +245,124 @@ Rectangle {
             }
         }
 
+        // Screen Share Row
+        Rectangle {
+            id: screenRow
+            Layout.fillWidth: true
+            radius: Theme.cornerRadius
+            implicitHeight: screenCol.implicitHeight + (Theme.spacingS * 2)
+            color: MConnectService.screenShareActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
+            border.color: MConnectService.screenShareActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
+            border.width: 1
+
+            readonly property bool isBusy: MConnectService.screenShareState === "connecting"
+                || MConnectService.screenShareState === "stopping"
+            readonly property bool isErr: MConnectService.screenShareState === "error"
+
+            ColumnLayout {
+                id: screenCol
+                anchors.fill: parent
+                anchors.margins: Theme.spacingS
+                spacing: 4
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingS
+
+                    DIcon {
+                        name: "screen_share"
+                        size: 18
+                        color: {
+                            if (MConnectService.screenShareActive) return Theme.success;
+                            if (screenRow.isBusy) return Theme.warning;
+                            if (screenRow.isErr) return Theme.error;
+                            return Theme.surfaceVariantText;
+                        }
+                    }
+
+                    StyledText {
+                        text: "Screen Share"
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: Font.Medium
+                        color: Theme.surfaceText
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        radius: 4
+                        color: {
+                            if (MConnectService.screenShareActive) return Theme.success;
+                            if (screenRow.isBusy) return Theme.warning;
+                            if (screenRow.isErr) return Theme.error;
+                            return Theme.withAlpha(Theme.surfaceVariantText, 0.2);
+                        }
+                        implicitWidth: screenBadgeText.implicitWidth + 12
+                        implicitHeight: 20
+
+                        StyledText {
+                            id: screenBadgeText
+                            anchors.centerIn: parent
+                            text: {
+                                if (MConnectService.screenShareActive) return "LIVE";
+                                if (MConnectService.screenShareState === "connecting") return "STARTING";
+                                if (MConnectService.screenShareState === "stopping") return "STOPPING";
+                                if (screenRow.isErr) return "ERROR";
+                                return "OFF";
+                            }
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Bold
+                            color: (MConnectService.screenShareActive || screenRow.isBusy || screenRow.isErr)
+                                ? Theme.surface
+                                : Theme.surfaceVariantText
+                        }
+                    }
+
+                    Rectangle {
+                        visible: MConnectService.connected || MConnectService.screenShareActive
+                        enabled: !screenRow.isBusy
+                        radius: 4
+                        color: MConnectService.screenShareActive
+                            ? Theme.withAlpha(Theme.error, 0.16)
+                            : Theme.withAlpha(Theme.primary, 0.18)
+                        implicitWidth: screenActionText.implicitWidth + 14
+                        implicitHeight: 22
+
+                        StyledText {
+                            id: screenActionText
+                            anchors.centerIn: parent
+                            text: MConnectService.screenShareActive ? "Stop" : "Start"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Bold
+                            color: MConnectService.screenShareActive ? Theme.error : Theme.primary
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (MConnectService.screenShareActive) {
+                                    MConnectService.stopScreenShare();
+                                } else {
+                                    MConnectService.startScreenShare();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                StyledText {
+                    visible: MConnectService.screenShareActive
+                        ? MConnectService.screenShareEndpoint.length > 0
+                        : (MConnectService.screenShareMessage.length > 0 && MConnectService.screenShareState !== "idle")
+                    text: MConnectService.screenShareActive ? MConnectService.screenShareEndpoint : MConnectService.screenShareMessage
+                    font.pixelSize: Theme.fontSizeSmall - 2
+                    color: Theme.surfaceVariantText
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+            }
+        }
+
         // Clipboard Sync Card
         Rectangle {
             Layout.fillWidth: true

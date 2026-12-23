@@ -1,11 +1,63 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-23 12:38:00 IST (Wireless ADB mDNS Serial Matching Fixed & Deployed ✅)
+2026-12-23 12:48:00 IST (Block 2 Wireless Screen Sharing Implemented, Deployed & APK Signed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 📺 Session 2026-12-23 (43) [12:48 IST] — Block 2 Wireless Screen Sharing (`scrcpy 5.1`) Implemented & Deployed ✅
+
+**Objective:**
+Implement `screen_share_block2_plan.md` (Building Block 2) across `protocol/v1.md`, `linux/deckd`, `dux-plugin/`, and `android/`, reusing Block 1 (`wireless_adb.rs`) with zero new crates and zero idle polling.
+
+**Changes Implemented:**
+1. **Protocol (`protocol/v1.md`):**
+   - Added Section 14 (`screen_share` capability, commands `screen_share_start`, `screen_share_stop`, `screen_share_get_state`, event `screen_share_state`).
+2. **Linux Daemon (`linux/deckd`):**
+   - Added `ScreenShareConfig` (`#[serde(default)]`, defaults: `max_size=1280`, `max_fps=60`, `video_bit_rate_mbps=8`, `audio=true`, `stay_awake=true`, `turn_screen_off=false`, `view_only=false`) in `src/config.rs` + round-trip unit test.
+   - Added `ensure_connected_serial(peer_ip, allow_remote_enable)` in `src/actions/wireless_adb.rs` and marked unused test-only wrappers `#[cfg(test)]` (eliminating all release warnings).
+   - Added `src/actions/screen_share.rs`: typed range validation (`max_size` `0` or `360..=4096`, `max_fps` `1..=120`, `video_bit_rate_mbps` `1..=50`), sanitized `--window-title`, explicit-argv `scrcpy 5.1` spawn, bounded stderr tail capture, event-driven `child.wait()` watcher (no polling), clean `SIGTERM` (`2s` grace) → `SIGKILL` stop, single-session guard, and `shutdown()` hook. Added 5 unit tests.
+   - Added `ScreenShareRuntimeInfo`, `set_screen_share_state()`, and `get_connected_client_name()` in `src/runtime_state.rs`.
+   - Wired `screen_share_*` actions in `src/actions/mod.rs`, `"screen_share"` capability + `screen_start`/`screen_stop`/`screen_status` control-socket IPC in `src/server.rs`, and `deckd screen start|stop|status [--json]` + `init()` + `shutdown()` in `src/main.rs`.
+3. **Dux Control Center (`dux-plugin/`):**
+   - Bound `screenShare*` state and added `startScreenShare()` / `stopScreenShare()` in `services/MConnectService.qml`.
+   - Added compact **Screen Share** row with `LIVE`/`STARTING`/`STOPPING`/`ERROR`/`OFF` badge and **Start / Stop** button in `components/HardwareStatusCard.qml`.
+4. **Android App (`android/`):**
+   - Added `ScreenShareStateData` in `Protocol.kt` + `ScreenShareProtocolTest.kt`.
+   - Wired `_screenShareState`, event handler, and `startScreenShare`/`stopScreenShare`/`queryScreenShareState` in `DeckConnectionManager.kt` and `DeckSession.kt`.
+   - Added compact **Screen Share (scrcpy)** row inside `WirelessAdbCard.kt` and wired through `ToolsAndDevicesTab.kt`, `DeckScreen.kt`, and `MainActivity.kt` (`onResume()` refresh).
+
+**Verification & Deployment:**
+- Rust tests: **77 / 77 passing** (`0.21s`).
+- Rust release build: **0 warnings**, installed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- `deckd check` passed, `deckd screen status` → `idle (active=false, serial=none, pid=none)`, idle RSS **10,056 KB (~9.8 MB)**.
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, `assembleRelease` **BUILD SUCCESSFUL** (`1m 44s`).
+- Signed & verified APK at `packaging/app-release-signed.apk`.
+- Minor deprecation note: `WirelessAdbCard.kt` uses `Icons.Filled.ScreenShare` / `StopScreenShare` (can switch to `Icons.AutoMirrored.Filled.*` on next Android touch).
+
+**Next Steps:**
+- Install updated APK (`adb install -r packaging/app-release-signed.apk`) and run live smoke test with Wireless Debugging ON: `deckd screen start`, `deckd screen status`, manual window close, `deckd screen stop`, Dux Control Center, and phone **Share Screen** button.
+- Reload DMS shell if Dux Control Center plugin is cached.
+- Building Block 3: first-time pairing-code helper (`_adb-tls-pairing._tcp`) and optional quality preset/screen-off toggles in UI.
+
+---
+
+## 📺 Session 2026-12-23 (42) [12:43 IST] — Block 2 Wireless Screen Sharing (`scrcpy`) Plan 📋
+
+**Objective:**
+Draft the implementation plan for Building Block 2: managed wireless `scrcpy` screen sharing launcher across `protocol/v1.md`, `linux/deckd`, `dux-plugin/`, and `android/`, building directly on Block 1 (`d0b3809`).
+
+**Verified Host Facts:**
+- `scrcpy 5.1` (SDL `3.4.22`, libavcodec `63.24.100`) installed; flags verified (`-s`, `--window-title`, `-m`, `--max-fps`, `-b`, `--no-audio`, `-S`, `-w`, `-n`).
+- `deckd.service` inherits `WAYLAND_DISPLAY=wayland-1`, `DISPLAY=:0`, `XDG_RUNTIME_DIR=/run/user/1000`, `NIRI_SOCKET`, `DBUS_SESSION_BUS_ADDRESS`.
+- Plan published to artifact `screen_share_block2_plan.md`. No source files modified yet.
+
+**Next Steps:**
+- Get user approval on `screen_share_block2_plan.md`, then implement and verify.
+
+---
 
 ## 📶 Session 2026-12-23 (41) [12:38 IST] — Wireless ADB mDNS Serial Matching Fixed & Deployed ✅
 
