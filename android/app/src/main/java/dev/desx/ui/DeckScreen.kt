@@ -82,6 +82,12 @@ fun DeckScreen(
     onPullClipboard: () -> Unit = {},
     isBatteryOptimizationExempt: Boolean = true,
     onDisableBatteryOptimization: () -> Unit = {},
+    adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
+    hasAdbPermission: Boolean = false,
+    isAdbEnabledOnDevice: Boolean = false,
+    onConnectWirelessAdb: () -> Unit = {},
+    onDisconnectWirelessAdb: () -> Unit = {},
+    onOpenDeveloperOptions: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
@@ -226,6 +232,12 @@ fun DeckScreen(
                     onToggleObsSource = onToggleObsSource,
                     isBatteryOptimizationExempt = isBatteryOptimizationExempt,
                     onDisableBatteryOptimization = onDisableBatteryOptimization,
+                    adbWirelessState = adbWirelessState,
+                    hasAdbPermission = hasAdbPermission,
+                    isAdbEnabledOnDevice = isAdbEnabledOnDevice,
+                    onConnectWirelessAdb = onConnectWirelessAdb,
+                    onDisconnectWirelessAdb = onDisconnectWirelessAdb,
+                    onOpenDeveloperOptions = onOpenDeveloperOptions,
                     onShowSnackbar = { msg ->
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar(msg)

@@ -103,6 +103,9 @@ class DeckConnectionManager(
     private val _audioRoutingState = MutableStateFlow(AudioRoutingStateData())
     val audioRoutingState: StateFlow<AudioRoutingStateData> = _audioRoutingState.asStateFlow()
 
+    private val _adbWirelessState = MutableStateFlow(AdbWirelessStateData())
+    val adbWirelessState: StateFlow<AdbWirelessStateData> = _adbWirelessState.asStateFlow()
+
     private val _micError = MutableStateFlow<String?>(null)
     val micError: StateFlow<String?> = _micError.asStateFlow()
 
@@ -481,6 +484,20 @@ class DeckConnectionManager(
                         } catch (e: Exception) {
                             Log.w(TAG, "Failed to parse clipboard_update event", e)
                         }
+                    } else if (event?.eventType == "adb_wireless_state" && event.data != null) {
+                        try {
+                            val adbState = json.decodeFromJsonElement<AdbWirelessStateData>(event.data)
+                            _adbWirelessState.value = adbState
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse adb_wireless_state event", e)
+                        }
+                    } else if (event?.eventType == "adb_wireless_set_enabled" && event.data != null) {
+                        try {
+                            val req = json.decodeFromJsonElement<AdbWirelessSetEnabledEventData>(event.data)
+                            onAdbWirelessSetEnabledListener?.invoke(req.enabled)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse adb_wireless_set_enabled event", e)
+                        }
                     }
                 }
             }
@@ -729,6 +746,48 @@ class DeckConnectionManager(
     }
 
     var onClipboardUpdateListener: ((ClipboardUpdateEventData) -> Unit)? = null
+    var onAdbWirelessSetEnabledListener: ((Boolean) -> Unit)? = null
+
+    fun sendAdbWirelessConnect(onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("adb_wireless_connect", buildJsonObject {}) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun sendAdbWirelessDisconnect(onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("adb_wireless_disconnect", buildJsonObject {}) { result ->
+            onOutcome?.invoke(result.success, result.message)
+        }
+    }
+
+    fun queryAdbWirelessState() {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        sendCommand("adb_wireless_get_state", null) { result ->
+            if (result.success) {
+                runCatching {
+                    _adbWirelessState.value = json.decodeFromString(AdbWirelessStateData.serializer(), result.message)
+                }
+            }
+        }
+    }
+
+    fun sendAdbWirelessReport(enabled: Boolean, permissionGranted: Boolean, error: String? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        val payload = AdbWirelessReportPayload(
+            enabled = enabled,
+            permissionGranted = permissionGranted,
+            error = error
+        )
+        sendCommand("adb_wireless_report", json.encodeToJsonElement(payload).jsonObject)
+    }
 
     fun sendClipboard(text: String, onOutcome: ((Boolean, String) -> Unit)? = null) {
         if (_status.value != ConnectionStatus.CONNECTED) {

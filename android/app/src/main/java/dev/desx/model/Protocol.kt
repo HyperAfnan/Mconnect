@@ -272,4 +272,27 @@ data class ClipboardGetResult(
     val timestamp: Long = 0L
 )
 
+@Serializable
+data class AdbWirelessStateData(
+    val enabled: Boolean = false,
+    val connected: Boolean = false,
+    val endpoint: String? = null,
+    val state: String = "disconnected",
+    val message: String? = null
+)
+
+@Serializable
+data class AdbWirelessSetEnabledEventData(
+    val enabled: Boolean = false
+)
+
+@Serializable
+data class AdbWirelessReportPayload(
+    val enabled: Boolean,
+    @SerialName("permission_granted")
+    val permissionGranted: Boolean,
+    val error: String? = null
+)
+
+
 

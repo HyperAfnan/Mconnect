@@ -1,11 +1,102 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-22 17:27:55 IST (Interactive Accept/Reject Pairing Notification & Control Center Card Implemented & Deployed ✅)
+2026-12-23 12:38:00 IST (Wireless ADB mDNS Serial Matching Fixed & Deployed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 📶 Session 2026-12-23 (41) [12:38 IST] — Wireless ADB mDNS Serial Matching Fixed & Deployed ✅
+
+**Root Cause:**
+- When `adb` auto-connects over mDNS, `adb devices` prints `<instance>._adb-tls-connect._tcp` (e.g., `adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp`) instead of `ip:port`.
+- `wireless_adb.rs` only matched `serial.parse::<SocketAddr>()`, causing false `disconnected` reports, potential duplicate `adb connect` transports, and skipped disconnects for mDNS-auto-connected sessions.
+- Also noted during live hardware inspection on `realme RMX3868` (Android 16): `persist.sys.permission.enable=true` blocks `adb shell pm grant dev.desx android.permission.WRITE_SECURE_SETTINGS` until **Disable permission monitoring** (or **Disable system optimization**) is enabled in Developer Options (+ reboot if needed). Direct connect/disconnect already succeeded live (`192.168.29.40:37183`, `192.168.29.40:46247`).
+
+**Changes Implemented:**
+1. **`linux/deckd/src/actions/wireless_adb.rs`:**
+   - Added `MatchedAdbDevice { serial, endpoint }`, `parse_adb_mdns_services()` (ignoring `_adb-tls-pairing._tcp`), `has_mdns_tls_device_serial()`, `parse_all_adb_devices_with_mdns()`, and `find_mdns_tls_port_for_ip()`.
+   - Updated `discover_adb_tls_port()` to check `adb mdns services` **first** (instant, zero extra mDNS socket) before falling back to the temporary `mdns-sd` browser.
+   - Tracked internal `connected_serial` in `WirelessAdbController` so `get_state()`, `connect_for_peer()`, and `disconnect_for_peer()` handle both `ip:port` and `adb-..._adb-tls-connect._tcp` serials cleanly without duplicate transports or broken disconnects.
+   - Added `test_parse_adb_mdns_services_and_matching_serial` unit test.
+2. **`linux/deckd/src/actions/mod.rs`:**
+   - Marked legacy `execute_action()` wrapper `#[cfg(test)]` to silence its `dead_code` warning.
+
+**Verification & Deployment:**
+- Rust tests: **71 / 71 passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Release binary built, installed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- `deckd check` passed, `deckd adb status` -> `disconnected (connected=false, endpoint=none)`.
+- Idle RSS measured at **9,956 KB (~9.7 MB)**.
+- Minor warning note: `parse_all_adb_devices_for_ip` / `parse_adb_devices_for_ip` in `wireless_adb.rs` emit `dead_code` warnings in non-test builds (can be marked `#[cfg(test)]` on next edit).
+
+**Next Steps:**
+- Move to Building Block 2/3 (`scrcpy` wireless screen sharing launcher using connected `serial`, and optional first-time pairing-code helper for `_adb-tls-pairing._tcp`).
+- Optionally re-test `pm grant` on `RMX3868` after toggling **Disable permission monitoring** / **Disable system optimization** and rebooting.
+
+---
+
+## 📶 Session 2026-12-22 (40) [18:27 IST] — Core Wireless Debugging Implemented & Daemon Deployed ✅
+
+**Objective:**
+Implement `wireless_adb_core_plan.md` (Building Block 1 toward wireless screen sharing via `/usr/bin/scrcpy`). Per user request, **live Android hardware checks were deferred** because the phone is busy — APK is built, signed, and ready to install without touching the device.
+
+**Changes Implemented:**
+1. **Protocol (`protocol/v1.md`):**
+   - Added Section 13 (`adb_wireless` capability, commands `adb_wireless_connect`, `adb_wireless_disconnect`, `adb_wireless_get_state`, `adb_wireless_report`, events `adb_wireless_set_enabled`, `adb_wireless_state`).
+2. **Linux Daemon (`linux/deckd`):**
+   - Added `src/actions/wireless_adb.rs`: on-demand short-lived `mdns-sd` browser for `_adb-tls-connect._tcp.local.` (zero idle polling/RAM), strict peer-IP binding + IPv4-mapped IPv6 normalization, explicit-argv `adb` execution with `10s` timeouts, error classification (`pair_required`, connection refused, etc.), fail-fast `handle_report()` notification, and transient-only `reconcile_client_disconnect()`. Added 5 unit tests.
+   - Wired `execute_action_for_peer()` in `src/actions/mod.rs` (rejects peer-scoped ADB actions when `peer_ip` is `None`).
+   - Added `WirelessAdbRuntimeInfo`, `set_wireless_adb_state()`, and `get_connected_client_ip()` in `src/runtime_state.rs`.
+   - Wired `"adb_wireless"` capability, `peer_addr.ip()` forwarding, `reconcile_client_disconnect()`, and control-socket IPC actions (`adb_connect`, `adb_disconnect`, `adb_status`) in `src/server.rs`.
+   - Added `actions::wireless_adb::init(...)` and `deckd adb connect|disconnect|status [--json]` CLI subcommand in `src/main.rs`.
+3. **Android App (`android/`):**
+   - Declared `WRITE_SECURE_SETTINGS` (`tools:ignore="ProtectedPermissions"`) in `AndroidManifest.xml`.
+   - Added `AdbWirelessStateData`, `AdbWirelessSetEnabledEventData`, and `AdbWirelessReportPayload` in `Protocol.kt` plus `WirelessAdbProtocolTest.kt`.
+   - Added `WirelessAdbManager.kt` (permission check, `Settings.Global.adb_wifi_enabled` read/write, Developer Options launcher, copyable grant command constant).
+   - Wired `adbWirelessState`, event handlers, and command helpers in `DeckConnectionManager.kt`, and background-safe remote toggle + local enable/connect orchestration in `DeckSession.kt`.
+   - Added `WirelessAdbCard.kt` (status badge, endpoint/message, Enable & Connect / Disconnect buttons, copyable one-time USB grant hint + Dev Options button) and wired into `ToolsAndDevicesTab.kt`, `DeckScreen.kt`, and `MainActivity.kt` (`onResume()` refresh).
+4. **Dux Control Center (`dux-plugin/`):**
+   - Bound `wireless_adb` runtime state and added `connectWirelessAdb()` / `disconnectWirelessAdb()` in `services/MConnectService.qml`.
+   - Added compact **Wireless ADB** status + Connect/Disconnect row in `components/HardwareStatusCard.qml`.
+
+**Verification & Build Status:**
+- Rust unit tests: **70 / 70 passing** (`cargo test --manifest-path linux/deckd/Cargo.toml`).
+- Rust release build: succeeded (`1` minor `dead_code` warning on legacy wrapper `execute_action`), deployed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- Daemon check & idle RSS: `deckd check` passed, `deckd adb status` -> `disconnected (connected=false, endpoint=none)`, idle RSS **10,384 KB (~10.1 MB)**.
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, and `assembleRelease` **BUILD SUCCESSFUL** in `1m 27s`.
+- Signed APK verified at `packaging/app-release-signed.apk` (**not installed yet** — device untouched per user note).
+
+**Known Note / Minor Cleanup:**
+- `execute_action()` in `linux/deckd/src/actions/mod.rs` emits a `dead_code` warning in non-test builds (kept for unit tests; can add `#[cfg(test)]` or `#[allow(dead_code)]` next edit).
+
+**Next Steps (when phone is free):**
+1. Install APK: `adb install -r packaging/app-release-signed.apk`.
+2. Test missing-permission fallback (card shows grant command + Dev Options; `deckd adb connect` returns `permission_required` quickly).
+3. Grant once: `adb shell pm grant dev.desx android.permission.WRITE_SECURE_SETTINGS`.
+4. Verify Realme UI / Android 16 allows `Settings.Global.putInt("adb_wifi_enabled", 1)` and test phone-side + remote (`deckd adb connect` / Dux Control Center) connect & disconnect with USB unplugged.
+5. Reload DMS shell if Dux Control Center plugin is cached.
+6. Building Block 2/3: first-time pairing code helper (`_adb-tls-pairing._tcp.local.`) and `scrcpy` wireless screen sharing launcher.
+
+---
+
+## 📶 Session 2026-12-22 (39) [18:21 IST] — Core Wireless Debugging Implementation Plan 📋
+
+**Objective:**
+Draft a minimal, strictly scoped implementation plan for **Core Wireless Debugging** (enabling and connecting Android Wireless Debugging both from the phone and remotely from the laptop) as Building Block 1 toward wireless screen sharing (`/usr/bin/scrcpy` confirmed installed on host).
+
+**Findings & Decisions:**
+- Connected phone `realme RMX3868` (`LBN75TE6ZXMFDAYD`) runs **Android 16 (API 36)** (`adb_wifi_enabled=0`, `adb_enabled=1`); `/usr/bin/adb` and `/usr/bin/scrcpy` are already installed.
+- `linux/deckd` already includes `mdns-sd = "0.13"` — no new crates needed. Short-lived on-demand mDNS browse of `_adb-tls-connect._tcp.local.` keeps idle polling/RAM at zero.
+- Target IP is always derived from the authenticated WebSocket peer (`peer_addr.ip()`, normalized from IPv4-mapped IPv6); no arbitrary shell/ADB args over the wire.
+- Added fail-fast `adb_wireless_report` command so missing `WRITE_SECURE_SETTINGS` or OEM toggle denials return `permission_required` immediately instead of waiting for mDNS timeout.
+- Plan published to artifact `wireless_adb_core_plan.md`. No source files modified yet.
+
+**Next Steps:**
+- Get user sign-off on `wireless_adb_core_plan.md`, then implement across `protocol/v1.md`, `linux/deckd`, `android/`, and `dux-plugin/`.
+- Verify live on `LBN75TE6ZXMFDAYD` (including Realme UI Android 16 behavior with `WRITE_SECURE_SETTINGS`).
+
+---
 
 ## 🔔 Session 2026-12-22 (38) [17:27 IST] — Interactive Pairing Notification & Control Center Accept/Reject UI ✅
 

@@ -80,9 +80,28 @@ enum Commands {
         #[arg(long)]
         revoke: Option<String>,
     },
+    /// Manage Android Wireless Debugging over the authenticated connection
+    Adb {
+        #[command(subcommand)]
+        action: AdbAction,
+    },
     /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
     #[command(hide = true)]
     ClipHook,
+}
+
+#[derive(Subcommand, Debug)]
+enum AdbAction {
+    /// Ask the connected phone to enable Wireless Debugging and connect adb
+    Connect,
+    /// Disconnect wireless adb and ask the phone to turn off Wireless Debugging
+    Disconnect,
+    /// Show wireless adb status
+    Status {
+        /// Show raw JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn init_logging(default_level: &str) {
@@ -530,6 +549,41 @@ async fn main() -> ExitCode {
                 println!("=========================================");
                 return ExitCode::SUCCESS;
             }
+            Commands::Adb { action } => {
+                let (ipc_cmd, print_json) = match action {
+                    AdbAction::Connect => (serde_json::json!({ "action": "adb_connect" }), false),
+                    AdbAction::Disconnect => (serde_json::json!({ "action": "adb_disconnect" }), false),
+                    AdbAction::Status { json } => (serde_json::json!({ "action": "adb_status" }), json),
+                };
+                match send_control_command(ipc_cmd).await {
+                    Ok(resp) => {
+                        let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+                        if print_json {
+                            println!("{}", serde_json::to_string_pretty(&resp).unwrap());
+                        } else if let Some(adb_state) = resp.get("wireless_adb") {
+                            let state = adb_state.get("state").and_then(|v| v.as_str()).unwrap_or("unknown");
+                            let connected = adb_state.get("connected").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let endpoint = adb_state.get("endpoint").and_then(|v| v.as_str()).unwrap_or("none");
+                            let msg = adb_state.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                            println!("Wireless ADB: {state} (connected={connected}, endpoint={endpoint})");
+                            if !msg.is_empty() {
+                                println!("  {msg}");
+                            }
+                        } else if let Some(msg) = resp.get("message").and_then(|v| v.as_str()) {
+                            if status == "ok" {
+                                println!("{msg}");
+                            } else {
+                                eprintln!("Wireless ADB error: {msg}");
+                            }
+                        }
+                        return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+                    }
+                    Err(e) => {
+                        eprintln!("Error querying daemon: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
             Commands::ClipHook => unreachable!("ClipHook handled in early main fast-path"),
         }
     }
@@ -578,6 +632,7 @@ async fn main() -> ExitCode {
     let (server_task, metrics_task, audio_router_task, clipboard_task) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
+            actions::wireless_adb::init(event_tx.clone()).await;
             if config_arc.notifications.enabled {
                 actions::notifications::init(
                     &config_arc.notifications.ignored_packages,

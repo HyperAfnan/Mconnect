@@ -2,6 +2,7 @@ package dev.desx.session
 
 import android.content.Context
 import android.util.Log
+import dev.desx.adb.WirelessAdbManager
 import dev.desx.clipboard.ClipboardSyncManager
 import dev.desx.connection.AutoConnectCoordinator
 import dev.desx.connection.DeckConnectionManager
@@ -15,7 +16,9 @@ import dev.desx.service.ReconnectWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Application-scoped owner of the deck connection, discovery engine, and audio stack.
@@ -34,6 +37,7 @@ class DeckSession(context: Context) {
     val connectionManager = DeckConnectionManager(appContext, pairingManager, scope)
     val discoveryService = DeckDiscoveryService(appContext, scope)
     val clipboardSyncManager = ClipboardSyncManager(appContext, connectionManager, scope)
+    val wirelessAdbManager = WirelessAdbManager(appContext)
 
     private val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(
         appContext,
@@ -64,6 +68,69 @@ class DeckSession(context: Context) {
         autoConnectCoordinator.start()
         connectionManager.onClipboardUpdateListener = { update ->
             clipboardSyncManager.onDesktopClipboardReceived(update.text, update.timestamp)
+        }
+        connectionManager.onAdbWirelessSetEnabledListener = { enabled ->
+            handleRemoteWirelessAdbToggle(enabled)
+        }
+    }
+
+    private fun handleRemoteWirelessAdbToggle(enabled: Boolean) {
+        scope.launch {
+            if (!wirelessAdbManager.hasWriteSecureSettings()) {
+                if (enabled) {
+                    connectionManager.sendAdbWirelessReport(
+                        enabled = false,
+                        permissionGranted = false,
+                        error = "Grant WRITE_SECURE_SETTINGS once via USB: ${WirelessAdbManager.GRANT_PERMISSION_COMMAND}"
+                    )
+                }
+                return@launch
+            }
+            val result = wirelessAdbManager.setWirelessDebuggingEnabled(enabled)
+            if (result.isSuccess) {
+                if (enabled) {
+                    delay(350)
+                }
+                connectionManager.sendAdbWirelessReport(
+                    enabled = enabled,
+                    permissionGranted = true
+                )
+            } else {
+                connectionManager.sendAdbWirelessReport(
+                    enabled = wirelessAdbManager.isWirelessDebuggingEnabled(),
+                    permissionGranted = wirelessAdbManager.hasWriteSecureSettings(),
+                    error = result.exceptionOrNull()?.message ?: "Failed to toggle Wireless Debugging"
+                )
+            }
+        }
+    }
+
+    fun enableAndConnectWirelessAdb(onOutcome: (Boolean, String) -> Unit) {
+        scope.launch {
+            if (wirelessAdbManager.hasWriteSecureSettings()) {
+                val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
+                if (res.isFailure) {
+                    val msg = res.exceptionOrNull()?.message ?: "Failed to enable Wireless Debugging"
+                    connectionManager.sendAdbWirelessReport(
+                        enabled = wirelessAdbManager.isWirelessDebuggingEnabled(),
+                        permissionGranted = wirelessAdbManager.hasWriteSecureSettings(),
+                        error = msg
+                    )
+                    onOutcome(false, msg)
+                    return@launch
+                }
+                delay(350)
+            }
+            connectionManager.sendAdbWirelessConnect(onOutcome)
+        }
+    }
+
+    fun disconnectWirelessAdb(onOutcome: (Boolean, String) -> Unit) {
+        connectionManager.sendAdbWirelessDisconnect { success, message ->
+            if (wirelessAdbManager.hasWriteSecureSettings()) {
+                wirelessAdbManager.setWirelessDebuggingEnabled(false)
+            }
+            onOutcome(success, message)
         }
     }
 

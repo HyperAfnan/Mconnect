@@ -63,6 +63,12 @@ fun ToolsAndDevicesTab(
     onToggleObsSource: (String, Long, Boolean, (Boolean, String) -> Unit) -> Unit,
     isBatteryOptimizationExempt: Boolean = true,
     onDisableBatteryOptimization: () -> Unit = {},
+    adbWirelessState: AdbWirelessStateData = AdbWirelessStateData(),
+    hasAdbPermission: Boolean = false,
+    isAdbEnabledOnDevice: Boolean = false,
+    onConnectWirelessAdb: () -> Unit = {},
+    onDisconnectWirelessAdb: () -> Unit = {},
+    onOpenDeveloperOptions: () -> Unit = {},
     onShowSnackbar: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -85,6 +91,19 @@ fun ToolsAndDevicesTab(
                 audioRoutingState = audioRoutingState,
                 onToggleAutoRoute = onToggleAutoAudioRoute,
                 onRouteNow = onRouteAudioNow
+            )
+        }
+
+        item {
+            WirelessAdbCard(
+                adbState = adbWirelessState,
+                hasPermission = hasAdbPermission,
+                isEnabledOnDevice = isAdbEnabledOnDevice,
+                isHostConnected = connectionStatus == ConnectionStatus.CONNECTED,
+                onConnect = onConnectWirelessAdb,
+                onDisconnect = onDisconnectWirelessAdb,
+                onOpenDeveloperOptions = onOpenDeveloperOptions,
+                onShowSnackbar = onShowSnackbar
             )
         }
 

@@ -422,6 +422,37 @@ impl DeckServer {
                                             "get_fingerprint" => {
                                                 serde_json::json!({ "status": "ok", "fingerprint": state_ref.cert_fingerprint })
                                             }
+                                            "adb_connect" => {
+                                                match crate::runtime_state::get_connected_client_ip() {
+                                                    Some(ip) => match crate::actions::wireless_adb::request_remote_enable(ip).await {
+                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                    },
+                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                                                }
+                                            }
+                                            "adb_disconnect" => {
+                                                match crate::runtime_state::get_connected_client_ip() {
+                                                    Some(ip) => match crate::actions::wireless_adb::request_remote_disable(ip).await {
+                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                    },
+                                                    None => {
+                                                        let st = crate::actions::wireless_adb::get_state(None).await;
+                                                        if let Some(ep) = st.endpoint.as_deref() {
+                                                            if let Ok(addr) = ep.parse::<SocketAddr>() {
+                                                                let _ = crate::actions::wireless_adb::disconnect_for_peer(addr.ip()).await;
+                                                            }
+                                                        }
+                                                        serde_json::json!({ "status": "ok", "message": "Wireless ADB disconnected" })
+                                                    }
+                                                }
+                                            }
+                                            "adb_status" => {
+                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                                                let st = crate::actions::wireless_adb::get_state(peer_ip).await;
+                                                serde_json::json!({ "status": "ok", "wireless_adb": st })
+                                            }
                                             _ => serde_json::json!({ "status": "unknown_action" }),
                                         };
                                         let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();
@@ -680,7 +711,7 @@ async fn handle_connection(
                                         peer_addr.ip().to_string(),
                                     );
 
-                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics"];
+                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless"];
                                     let welcome = WireMessage::welcome(
                                         state.identity.daemon_id,
                                         &state.config.device.resolved_name(),
@@ -744,7 +775,7 @@ async fn handle_connection(
                                         "Client authenticated successfully"
                                     );
 
-                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics"];
+                                    let capabilities = vec!["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless"];
                                     let welcome = WireMessage::welcome(
                                         state.identity.daemon_id,
                                         &state.config.device.resolved_name(),
@@ -780,7 +811,7 @@ async fn handle_connection(
                                     .and_then(|p| p.get("params"))
                                     .unwrap_or_else(|| wire.payload.as_ref().unwrap_or(&default_params));
 
-                                let (success, message) = match crate::actions::execute_action(action, params).await {
+                                let (success, message) = match crate::actions::execute_action_for_peer(action, params, Some(peer_addr.ip())).await {
                                     Ok(msg) => (true, msg),
                                     Err(err) => (false, err),
                                 };
@@ -819,6 +850,7 @@ async fn handle_connection(
         crate::actions::discord::reconcile_client_disconnect().await;
         crate::actions::camera::reconcile_client_disconnect().await;
         crate::actions::notifications::reconcile_client_disconnect().await;
+        crate::actions::wireless_adb::reconcile_client_disconnect().await;
         crate::runtime_state::set_client_disconnected();
     }
 

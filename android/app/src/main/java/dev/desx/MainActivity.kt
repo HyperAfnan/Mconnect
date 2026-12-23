@@ -130,6 +130,9 @@ class MainActivity : ComponentActivity() {
                     val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
                     val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
                     val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
+                    val adbWirelessState by connectionManager.adbWirelessState.collectAsStateWithLifecycle()
+                    val hasAdbPermission by session.wirelessAdbManager.hasPermission.collectAsStateWithLifecycle()
+                    val isAdbEnabledOnDevice by session.wirelessAdbManager.isEnabledOnDevice.collectAsStateWithLifecycle()
                     val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
                     var isNotifAccessGranted by remember {
                         mutableStateOf(DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity))
@@ -411,6 +414,28 @@ class MainActivity : ComponentActivity() {
                                 onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },
                                 isBatteryOptimizationExempt = isBatteryOptimizationExempt,
                                 onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
+                                adbWirelessState = adbWirelessState,
+                                hasAdbPermission = hasAdbPermission,
+                                isAdbEnabledOnDevice = isAdbEnabledOnDevice,
+                                onConnectWirelessAdb = {
+                                    session.enableAndConnectWirelessAdb { success, message ->
+                                        runOnUiThread {
+                                            if (!success && message.isNotBlank()) {
+                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onDisconnectWirelessAdb = {
+                                    session.disconnectWirelessAdb { success, message ->
+                                        runOnUiThread {
+                                            if (!success && message.isNotBlank()) {
+                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onOpenDeveloperOptions = { session.wirelessAdbManager.openDeveloperOptions() },
                                 onDisconnect = {
                                     session.disconnect()
                                     currentScreen = ScreenState.DISCOVERY
@@ -445,6 +470,10 @@ class MainActivity : ComponentActivity() {
         isBatteryOptimizationExempt = checkBatteryOptimizationExempt()
         if (::session.isInitialized) {
             session.clipboardSyncManager.attachForegroundListener()
+            session.wirelessAdbManager.refreshState()
+            if (connectionManager.status.value == ConnectionStatus.CONNECTED) {
+                connectionManager.queryAdbWirelessState()
+            }
         }
     }
 

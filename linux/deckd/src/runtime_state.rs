@@ -38,6 +38,27 @@ pub struct AudioRuntimeInfo {
     pub headphone_active: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WirelessAdbRuntimeInfo {
+    pub enabled: bool,
+    pub connected: bool,
+    pub endpoint: Option<String>,
+    pub state: String,
+    pub message: Option<String>,
+}
+
+impl Default for WirelessAdbRuntimeInfo {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            connected: false,
+            endpoint: None,
+            state: "disconnected".to_string(),
+            message: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PendingPairingInfo {
     pub request_id: String,
@@ -64,6 +85,8 @@ pub struct DaemonRuntimeState {
     pub paired_devices_count: usize,
     #[serde(default)]
     pub pending_pairing: Option<PendingPairingInfo>,
+    #[serde(default)]
+    pub wireless_adb: WirelessAdbRuntimeInfo,
     pub last_updated: u64,
 }
 
@@ -84,6 +107,7 @@ impl Default for DaemonRuntimeState {
             last_clipboard_snippet: None,
             paired_devices_count: 0,
             pending_pairing: None,
+            wireless_adb: WirelessAdbRuntimeInfo::default(),
             last_updated: now_secs(),
         }
     }
@@ -270,6 +294,19 @@ pub fn set_pending_pairing(pending: Option<PendingPairingInfo>) {
 pub fn get_pending_pairing() -> Option<PendingPairingInfo> {
     let lock = RUNTIME_STATE.lock().unwrap();
     lock.pending_pairing.clone()
+}
+
+pub fn set_wireless_adb_state(info: WirelessAdbRuntimeInfo) {
+    let mut lock = RUNTIME_STATE.lock().unwrap();
+    lock.wireless_adb = info;
+    lock.last_updated = now_secs();
+    write_state_file_atomic(&lock);
+}
+
+pub fn get_connected_client_ip() -> Option<std::net::IpAddr> {
+    let lock = RUNTIME_STATE.lock().unwrap();
+    let client = lock.client.as_ref()?;
+    client.ip.parse().ok()
 }
 
 pub fn set_clipboard_snippet(snippet: String) {

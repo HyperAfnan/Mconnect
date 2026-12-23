@@ -10,10 +10,21 @@ pub mod metrics;
 pub mod notifications;
 pub mod obs;
 pub mod processes;
+pub mod wireless_adb;
 
+use std::net::IpAddr;
 use tracing::{info, warn};
 
+#[cfg(test)]
 pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<String, String> {
+    execute_action_for_peer(action, params, None).await
+}
+
+pub async fn execute_action_for_peer(
+    action: &str,
+    params: &serde_json::Value,
+    peer_ip: Option<IpAddr>,
+) -> Result<String, String> {
     info!(action = %action, "Dispatching system action");
 
     match action {
@@ -73,6 +84,19 @@ pub async fn execute_action(action: &str, params: &serde_json::Value) -> Result<
         "notification_remove" => notifications::remove_notification(params).await,
         "clipboard_set" => clipboard::set_clipboard(params).await,
         "clipboard_get" => clipboard::get_clipboard().await,
+        "adb_wireless_connect" => {
+            let ip = peer_ip.ok_or_else(|| "Wireless ADB requires an authenticated peer IP".to_string())?;
+            wireless_adb::connect_for_peer(ip).await
+        }
+        "adb_wireless_disconnect" => {
+            let ip = peer_ip.ok_or_else(|| "Wireless ADB requires an authenticated peer IP".to_string())?;
+            wireless_adb::disconnect_for_peer(ip).await
+        }
+        "adb_wireless_get_state" => {
+            let state = wireless_adb::get_state(peer_ip).await;
+            serde_json::to_string(&state).map_err(|e| format!("Failed to serialize state: {e}"))
+        }
+        "adb_wireless_report" => wireless_adb::handle_report(params).await,
         unknown => {
             warn!(action = %unknown, "Unknown or disallowed action received");
             Err(format!("Action '{}' is not recognized or not allowlisted", unknown))

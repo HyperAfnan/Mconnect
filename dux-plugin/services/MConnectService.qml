@@ -46,6 +46,12 @@ Singleton {
 
     readonly property bool micActive: (stateData && stateData.audio && stateData.audio.mic_active) ? true : false
     readonly property bool headphoneActive: (stateData && stateData.audio && stateData.audio.headphone_active) ? true : false
+    readonly property var wirelessAdb: (stateData && stateData.wireless_adb) ? stateData.wireless_adb : null
+    readonly property bool adbEnabled: (wirelessAdb && wirelessAdb.enabled) ? true : false
+    readonly property bool adbConnected: (wirelessAdb && wirelessAdb.connected) ? true : false
+    readonly property string adbEndpoint: (wirelessAdb && wirelessAdb.endpoint) ? wirelessAdb.endpoint : ""
+    readonly property string adbState: (wirelessAdb && wirelessAdb.state) ? wirelessAdb.state : "disconnected"
+    readonly property string adbMessage: (wirelessAdb && wirelessAdb.message) ? wirelessAdb.message : ""
     readonly property string lastClipboardSnippet: (stateData && stateData.last_clipboard_snippet) ? stateData.last_clipboard_snippet : ""
     readonly property int pairedDevicesCount: (stateData && stateData.paired_devices_count) ? stateData.paired_devices_count : 0
     readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
@@ -161,6 +167,24 @@ Singleton {
         }
     }
 
+    Process {
+        id: adbConnectProc
+        command: ["deckd", "adb", "connect"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
+        id: adbDisconnectProc
+        command: ["deckd", "adb", "disconnect"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
     function reloadState() {
         try {
             const raw = stateWatcher.text();
@@ -222,6 +246,20 @@ Singleton {
 
     function restartDaemon() {
         restartProc.running = true;
+    }
+
+    function connectWirelessAdb() {
+        if (!adbConnectProc.running && !adbDisconnectProc.running) {
+            adbConnectProc.command = ["deckd", "adb", "connect"];
+            adbConnectProc.running = true;
+        }
+    }
+
+    function disconnectWirelessAdb() {
+        if (!adbConnectProc.running && !adbDisconnectProc.running) {
+            adbDisconnectProc.command = ["deckd", "adb", "disconnect"];
+            adbDisconnectProc.running = true;
+        }
     }
 
     Component.onCompleted: {
