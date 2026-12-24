@@ -33,7 +33,7 @@ One page per user-facing capability. Each page follows the same structure: overv
 ## Related Documentation
 
 - [`../architecture.md`](../architecture.md) — Subsystem connectivity and data paths
-- [`../protocol.md`](../protocol.md) — Protocol commands, events, and error codes
+- [`../../protocol/v1.md`](../../protocol/v1.md) — Protocol commands, events, and error codes
 - [`../daemon.md`](../daemon.md) — Linux daemon internals and runtime state publishing
 - [`../android-app.md`](../android-app.md) — Android application architecture and Material 3 design system
 - [`../dux-plugin.md`](../dux-plugin.md) — Dux Modular Shell plugin architecture and Control Center integration

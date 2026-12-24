@@ -145,7 +145,7 @@ adb logcat -s DeckDiscovery DeckConnection
 
 ## Related
 
-- [`protocol.md`](./protocol.md)
+- [`../protocol/v1.md`](../protocol/v1.md)
 - [`security.md`](./security.md)
 - [`android-app.md`](./android-app.md)
 - [`daemon.md`](./daemon.md)

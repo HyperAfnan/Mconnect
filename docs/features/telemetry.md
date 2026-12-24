@@ -70,5 +70,5 @@ free -m
 ## Related
 
 - [`process-manager.md`](./process-manager.md)
-- [`../protocol.md`](../protocol.md)
+- [`../../protocol/v1.md`](../../protocol/v1.md)
 - [`../architecture.md`](../architecture.md)

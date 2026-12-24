@@ -165,5 +165,5 @@ sequenceDiagram
 - [`daemon.md`](./daemon.md) — Rust daemon internals and CLI reference
 - [`android-app.md`](./android-app.md) — Mobile client architecture, lifecycle, and M3 design
 - [`dux-plugin.md`](./dux-plugin.md) — Dux Modular Shell plugin, DankBar, and Control Center
-- [`protocol.md`](./protocol.md) — Canonical wire protocol specification
+- [`../protocol/v1.md`](../protocol/v1.md) — Canonical wire protocol specification
 - [`audio.md`](./audio.md) — Low-latency audio and microphone pipeline

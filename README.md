@@ -71,7 +71,7 @@ Start at [`docs/README.md`](docs/README.md) for the full index and reading paths
 | Understand the system | [`docs/architecture.md`](docs/architecture.md) |
 | Work on the daemon / app | [`docs/daemon.md`](docs/daemon.md), [`docs/android-app.md`](docs/android-app.md) |
 | Understand the mic and recording pipeline | [`docs/audio.md`](docs/audio.md) |
-| Write another client | [`docs/protocol.md`](docs/protocol.md) and [`protocol/v1.md`](protocol/v1.md) |
+| Write another client | [`protocol/v1.md`](protocol/v1.md) |
 | Know what is not implemented / secure yet | [`docs/limitations.md`](docs/limitations.md), [`docs/security.md`](docs/security.md) |
 
 ---

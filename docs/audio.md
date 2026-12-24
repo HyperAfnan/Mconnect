@@ -193,4 +193,4 @@ These shape the current design and are why the code looks the way it does:
 - [`decisions/0003`](./decisions/0003-single-mutex-jitter-buffer.md)
 - [`decisions/0005`](./decisions/0005-chunked-recording-sync.md)
 - [`features/discord-recording.md`](./features/discord-recording.md)
-- [`protocol.md`](./protocol.md)
+- [`../protocol/v1.md`](../protocol/v1.md)

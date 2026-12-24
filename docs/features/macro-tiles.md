@@ -41,7 +41,7 @@ sequenceDiagram
 
 - Every command gets a client-generated id and a 10-second timeout.
 - A duplicate or unknown action is rejected by the daemon, not executed.
-- There is no arbitrary shell execution path; see [`../protocol.md`](../protocol.md) for the full catalogue.
+- There is no arbitrary shell execution path; see [`../../protocol/v1.md`](../../protocol/v1.md) for the full catalogue.
 
 ## State and persistence
 
@@ -62,6 +62,6 @@ sequenceDiagram
 
 ## Related
 
-- [`../protocol.md`](../protocol.md)
+- [`../../protocol/v1.md`](../../protocol/v1.md)
 - [`../daemon.md`](../daemon.md)
 - [`../troubleshooting.md`](../troubleshooting.md)

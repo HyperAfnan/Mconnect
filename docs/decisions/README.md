@@ -36,7 +36,7 @@ if a decision changes, add a new ADR that supersedes the old one rather than edi
 | [0003](./0003-single-mutex-jitter-buffer.md) | Single-mutex jitter buffer | Accepted |
 | [0004](./0004-vc-state-reconciliation.md) | Daemon-owned Discord VC reconciliation with a grace period | Accepted |
 | [0005](./0005-chunked-recording-sync.md) | Chunked call recording synced to the phone for stitching | Accepted |
-| [0006](./0006-plaintext-websocket-pending-tls.md) | Plaintext WebSocket transport, TLS pending | Accepted (tracked risk) |
+| 0006 | Plaintext WebSocket transport, TLS pending | Superseded by TLS implementation (removed; see git history) |
 
 ## Related
 

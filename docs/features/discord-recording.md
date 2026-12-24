@@ -105,4 +105,4 @@ ffprobe -hide_banner /path/to/Discord_Call_*.opus
 - [`../audio.md`](../audio.md)
 - [`../decisions/0004-vc-state-reconciliation.md`](../decisions/0004-vc-state-reconciliation.md)
 - [`../decisions/0005-chunked-recording-sync.md`](../decisions/0005-chunked-recording-sync.md)
-- [`../protocol.md`](../protocol.md)
+- [`../../protocol/v1.md`](../../protocol/v1.md)

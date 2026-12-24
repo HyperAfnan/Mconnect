@@ -127,7 +127,6 @@ cd android
 1. **Strict Action Allowlisting:** Never expose arbitrary shell command execution over the wire. Actions must be strictly mapped to safe, validated handler functions in `actions/`.
 2. **Protocol Schema Synchronization:** Any wire protocol modification requires updating all 4 locations:
    - `protocol/v1.md` (Normative specification)
-   - `docs/protocol.md` (Catalogue documentation)
    - `linux/deckd/src/protocol.rs` and `actions/mod.rs` (Daemon structs)
    - `android/app/src/main/java/dev/desx/model/Protocol.kt` (Android models)
 3. **Zero-Polling Policy:** The desktop shell and UI components must never poll files or sockets in a timer loop. Use kernel inotify events (`Quickshell.Io.FileView`) and D-Bus signals.

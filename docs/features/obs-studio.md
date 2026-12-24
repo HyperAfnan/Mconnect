@@ -83,5 +83,5 @@ journalctl --user -u deckd -f | grep -i obs
 ## Related
 
 - [`../daemon.md`](../daemon.md)
-- [`../protocol.md`](../protocol.md)
+- [`../../protocol/v1.md`](../../protocol/v1.md)
 - [`../limitations.md`](../limitations.md)

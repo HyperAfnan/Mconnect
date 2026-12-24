@@ -24,7 +24,7 @@ This page serves as the master index for all project documentation.
 | [`daemon.md`](./daemon.md) | Contributors, operators | `deckd` internals, CLI subcommands (`--json`), config, workers, atomic state publishing |
 | [`android-app.md`](./android-app.md) | Android developers | Compose M3 architecture, dynamic theming, `DeckService` FGS, audio pipeline, permissions |
 | [`dux-plugin.md`](./dux-plugin.md) | Desktop users, shell developers | Dux Modular Shell plugin, zero-polling inotify integration, DankBar pills, Control Center |
-| [`protocol.md`](./protocol.md) | Integrators | Command & event catalogue, JSON RPC envelopes, binary audio frames, error codes |
+| [`../protocol/v1.md`](../protocol/v1.md) | Integrators | Normative wire protocol, commands, events, binary frames, error codes |
 | [`connectivity.md`](./connectivity.md) | Contributors, operators | mDNS discovery, UDP beacons, cryptographic pairing session, authentication |
 | [`audio.md`](./audio.md) | Contributors, operators | 48kHz Opus capture, adaptive jitter buffer, PipeWire sink/source remap, call recording |
 | [`features/`](./features/README.md) | Users, contributors | Detailed guides for Camera, Clipboard, Audio Routing, Discord, Macro Tiles, Telemetry, etc. |
@@ -37,7 +37,7 @@ This page serves as the master index for all project documentation.
 | [`decisions/`](./decisions/README.md) | Contributors | Architecture Decision Records (ADRs) |
 | [`plan.md`](./plan.md) | — | Historical roadmap and engineering milestones |
 
-> **Normative Note:** `protocol/v1.md` at the repository root is the normative authority for wire message formats. `docs/protocol.md` provides explanatory catalogues; in any conflict, `protocol/v1.md` governs.
+> **Normative Note:** [`protocol/v1.md`](../protocol/v1.md) at the repository root is the single normative authority for wire message formats.
 
 ---
 
@@ -56,7 +56,7 @@ This page serves as the master index for all project documentation.
   [`dux-plugin.md`](./dux-plugin.md) → [`daemon.md`](./daemon.md) → [`../dux-plugin/README.md`](../dux-plugin/README.md)
 
 - **External Integrators & Third-Party Clients:**
-  [`protocol.md`](./protocol.md) → [`../protocol/v1.md`](../protocol/v1.md) → [`connectivity.md`](./connectivity.md)
+  [`../protocol/v1.md`](../protocol/v1.md) → [`connectivity.md`](./connectivity.md)
 
 ---
 

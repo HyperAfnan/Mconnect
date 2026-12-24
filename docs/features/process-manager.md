@@ -65,4 +65,4 @@ journalctl --user -u deckd -f | grep -i terminating
 
 - [`telemetry.md`](./telemetry.md)
 - [`../security.md`](../security.md)
-- [`../protocol.md`](../protocol.md)
+- [`../../protocol/v1.md`](../../protocol/v1.md)
