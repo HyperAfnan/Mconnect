@@ -1,6 +1,6 @@
 [Unit]
 Description=MConnect Linux Control Deck Daemon
-After=default.target network.target pipewire.service
+After=graphical-session.target network.target pipewire.service
 Wants=pipewire.service
 StartLimitIntervalSec=0
 
@@ -13,5 +13,5 @@ Environment=RUST_LOG=info
 Slice=app.slice
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 

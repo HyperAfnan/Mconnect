@@ -238,6 +238,7 @@ class DeckDiscoveryService(
                             socket.receive(packet)
 
                             val text = String(packet.data, packet.offset, packet.length, Charsets.UTF_8)
+                            if (!text.contains("\"announce\"")) continue
                             try {
                                 val announce = json.decodeFromString<DiscoveryAnnouncePayload>(text)
                                 if (announce.type == "announce") {
@@ -257,7 +258,7 @@ class DeckDiscoveryService(
                                     }
                                 }
                             } catch (e: Exception) {
-                                Log.d(TAG, "Ignored non-announcement UDP datagram: ${e.message}")
+                                Log.v(TAG, "Ignored non-announcement UDP datagram: ${e.message}")
                             }
                         } catch (e: java.net.SocketTimeoutException) {
                             // Expected read timeout; loop continues

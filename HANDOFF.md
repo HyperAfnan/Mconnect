@@ -1,11 +1,50 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-24 18:25:25 IST (Stale Docs, Leftover Screenshots & Old APKs Removed + HANDOFF Trimmed ✅)
+2026-12-25 00:25:00 IST (Screen Share Display Env, stderr Logging, ADB Dedup & Paired Count Fixed & Deployed ✅)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 📺 Session 2026-12-25 (53) [00:25 IST] — Screen Share Display Env, stderr, ADB Dedup & Paired Count Fixed ✅
+
+**Current State:**
+- Remote screen sharing, wireless ADB deduplication, and `paired_devices_count` updates are fixed, deployed, and verified live on `deckd.service` (PID `74814`, idle RSS **10,668 KB / ~10.4 MB**).
+- Signed Android APK updated at `packaging/app-release-signed.apk` and **installed** on `realme RMX3868` via Wireless ADB (`adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp`).
+
+**Recent Changes:**
+1. **Systemd ordering (`packaging/deckd.service` & `~/.config/systemd/user/deckd.service`):** Switched `After=` and `WantedBy=` to `graphical-session.target` (reenabled symlink under `graphical-session.target.wants/`). Fixes the 5-second login race where `deckd` started before Wayland/X11 vars were exported.
+2. **Dynamic display env + full `stderr` logging (`linux/deckd/src/actions/screen_share.rs`):**
+   - Added `parse_systemd_env()`, `detect_display_sockets()`, and `resolve_display_env()` checking live `WAYLAND_DISPLAY` / `DISPLAY` sockets, falling back to `systemctl --user show-environment` (`2s` timeout) and Unix socket scanning (`$XDG_RUNTIME_DIR/wayland-*` excluding `*.lock`, `/tmp/.X11-unix/X*`). Fails fast with a clear error if no display exists.
+   - Raised `MAX_STDERR_LINES` from `6` to `12`, added `select_scrcpy_error()` (prefers first `ERROR:` line, then last `WARN:`, avoiding the SDL → `adb start-server` cascade), and logged full `stderr_tail` via `stderr = %tail.join(" | ")`.
+   - Added 3 unit tests (`test_parse_systemd_env_filters_allowlisted_keys`, `test_detect_display_sockets_skips_lock_and_finds_sockets`, `test_select_scrcpy_error_prefers_first_error_line`).
+3. **ADB transport deduplication (`linux/deckd/src/actions/wireless_adb.rs`):**
+   - Sorted `parse_all_adb_devices_with_mdns()` to prefer `._adb-tls-connect._tcp` serials over direct `ip:port`.
+   - Added `500ms` grace re-check before `adb connect` so host `adb`'s mDNS auto-connect is reused.
+   - Added `select_primary_and_redundant_serials()` and disconnected redundant direct `ip:port` transports after connect when an mDNS serial exists (while `disconnect_for_peer()` still cleans up all matching serials).
+   - Added unit test `test_select_primary_and_redundant_prefers_mdns_serial`.
+4. **Immediate paired count (`linux/deckd/src/server.rs`):** Called `runtime_state::update_paired_count(paired_count)` right after saving an approved pairing.
+5. **UDP log noise (`android/app/src/main/java/dev/desx/discovery/DeckDiscoveryService.kt`):** Skipped non-`"announce"` datagrams before JSON decoding and lowered parse-error logging from `Log.d` to `Log.v`.
+
+**Verification & Deployment:**
+- `cargo test --manifest-path linux/deckd/Cargo.toml`: **84 passed; 0 failed** (`0.30s`).
+- `cargo build --release --manifest-path linux/deckd/Cargo.toml`: **0 warnings**, deployed to `~/.local/bin/deckd`, `deckd.service` reenabled under `graphical-session.target` and restarted (PID `74814`, RSS **10,668 KB / ~10.4 MB**).
+- `/proc/74814/environ` verified to contain `WAYLAND_DISPLAY=wayland-1`, `DISPLAY=:0`, `NIRI_SOCKET`, `XDG_SESSION_TYPE=wayland`, `XDG_CURRENT_DESKTOP=niri`.
+- Live test: `deckd screen start` connected cleanly, logged `Disconnected redundant direct wireless ADB transport serial=192.168.29.40:36465 kept=adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp`, `adb devices -l` showed **1** transport, `deckd screen status` showed `active=true` (`pid=75076`), `deckd-state.json` showed `paired_devices_count: 1`, and `deckd screen stop` cleanly stopped `scrcpy` and disabled Wireless Debugging.
+- `android/gradlew -p android testDebugUnitTest assembleRelease` (Java 21): **BUILD SUCCESSFUL** (`3m 59s`), signed & verified at `packaging/app-release-signed.apk`.
+
+**Decisions & Rationales:**
+- Handled ADB dedup inside `wireless_adb.rs` instead of setting `ADB_MDNS_AUTO_CONNECT=0` so host CLI / Android Studio `adb` behavior stays intact.
+- Kept `XDF_CURRENT_DESKTOP=COSMIC` in `/etc/environment:5` as an out-of-scope manual host tweak (`sudo`).
+
+**Known Issues & Blockers:**
+- Pre-existing Gradle warning: deprecated `dhcpInfo` in `DeckDiscoveryService.kt:334`.
+
+**Next Steps:**
+1. Remove the stale `/etc/environment:5` typo (`XDF_CURRENT_DESKTOP=COSMIC`) manually with `sudo` (no passwordless sudo available; do not replace it with `XDG_CURRENT_DESKTOP=niri` since Niri exports that per session).
+
+---
 
 ## 🧹 Session 2026-12-24 (52) [18:25 IST] — Repo Cleanup (Groups 2, 3, 4) ✅
 

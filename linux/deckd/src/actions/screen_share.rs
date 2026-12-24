@@ -5,13 +5,14 @@ use crate::runtime_state;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{broadcast, oneshot, Mutex};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 const MAX_SIZE_MIN: u32 = 360;
 const MAX_SIZE_MAX: u32 = 4096;
@@ -20,7 +21,16 @@ const MAX_FPS_MAX: u32 = 120;
 const BITRATE_MBPS_MIN: u32 = 1;
 const BITRATE_MBPS_MAX: u32 = 50;
 const STOP_GRACE_PERIOD: Duration = Duration::from_secs(2);
-const MAX_STDERR_LINES: usize = 6;
+const MAX_STDERR_LINES: usize = 12;
+const SYSTEMD_ENV_TIMEOUT: Duration = Duration::from_secs(2);
+const DISPLAY_ENV_KEYS: &[&str] = &[
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "NIRI_SOCKET",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_RUNTIME_DIR",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ScreenShareState {
@@ -226,6 +236,203 @@ pub fn build_scrcpy_args(serial: &str, title: &str, opts: &ScreenShareOptions) -
     args
 }
 
+/// Filters `systemctl --user show-environment` output to allowlisted display keys with non-empty values.
+pub fn parse_systemd_env(output: &str) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+    for line in output.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        if !value.is_empty() && DISPLAY_ENV_KEYS.contains(&key) {
+            vars.push((key.to_string(), value.to_string()));
+        }
+    }
+    vars
+}
+
+#[cfg(unix)]
+fn is_unix_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(path)
+        .map(|m| m.file_type().is_socket())
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_unix_socket(_path: &Path) -> bool {
+    false
+}
+
+/// Scans `runtime_dir` for `wayland-*` sockets and `x11_dir` for `X<digits>` sockets.
+pub fn detect_display_sockets(runtime_dir: Option<&Path>, x11_dir: &Path) -> Vec<(String, String)> {
+    let mut vars = Vec::new();
+
+    if let Some(dir) = runtime_dir {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut wayland_names: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    if name.starts_with("wayland-")
+                        && !name.ends_with(".lock")
+                        && is_unix_socket(&e.path())
+                    {
+                        Some(name)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            wayland_names.sort();
+            if let Some(name) = wayland_names.into_iter().next() {
+                vars.push(("WAYLAND_DISPLAY".to_string(), name));
+                vars.push(("XDG_RUNTIME_DIR".to_string(), dir.display().to_string()));
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(x11_dir) {
+        let mut x_displays: Vec<(u32, String)> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let num_str = name.strip_prefix('X')?;
+                if num_str.is_empty() || !num_str.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                if !is_unix_socket(&e.path()) {
+                    return None;
+                }
+                let num = num_str.parse::<u32>().ok()?;
+                Some((num, format!(":{num_str}")))
+            })
+            .collect();
+        x_displays.sort_by_key(|(num, _)| *num);
+        if let Some((_, display)) = x_displays.into_iter().next() {
+            vars.push(("DISPLAY".to_string(), display));
+        }
+    }
+
+    vars
+}
+
+fn current_env_has_live_wayland(runtime_dir: Option<&Path>) -> bool {
+    let Ok(val) = std::env::var("WAYLAND_DISPLAY") else {
+        return false;
+    };
+    if val.trim().is_empty() {
+        return false;
+    }
+    match runtime_dir {
+        Some(dir) => is_unix_socket(&dir.join(val.trim())),
+        None => true,
+    }
+}
+
+fn current_env_has_live_x11() -> bool {
+    let Ok(val) = std::env::var("DISPLAY") else {
+        return false;
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix(':') {
+        let display_num = rest.split('.').next().unwrap_or("");
+        if !display_num.is_empty() && display_num.chars().all(|c| c.is_ascii_digit()) {
+            return is_unix_socket(&PathBuf::from(format!("/tmp/.X11-unix/X{display_num}")));
+        }
+    }
+    true
+}
+
+/// Resolves live display environment variables for `scrcpy`, falling back to
+/// `systemctl --user show-environment` and Unix socket scanning when `deckd`
+/// started before the graphical session or after a compositor restart.
+async fn resolve_display_env() -> Result<Vec<(String, String)>, String> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let has_wayland = current_env_has_live_wayland(runtime_dir.as_deref());
+    let has_x11 = current_env_has_live_x11();
+
+    if has_wayland && has_x11 {
+        return Ok(Vec::new());
+    }
+
+    let mut overrides: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+
+    // Query `systemctl --user show-environment` with a short timeout
+    let systemd_out = tokio::time::timeout(
+        SYSTEMD_ENV_TIMEOUT,
+        Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await;
+
+    if let Ok(Ok(output)) = systemd_out {
+        if output.status.success() {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            for (k, v) in parse_systemd_env(&stdout) {
+                overrides.entry(k).or_insert(v);
+            }
+        }
+    }
+
+    let effective_runtime = overrides
+        .get("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| runtime_dir.clone());
+
+    let resolved_wayland = has_wayland || overrides.contains_key("WAYLAND_DISPLAY");
+    let resolved_x11 = has_x11 || overrides.contains_key("DISPLAY");
+
+    if !resolved_wayland && !resolved_x11 {
+        let detected = detect_display_sockets(effective_runtime.as_deref(), Path::new("/tmp/.X11-unix"));
+        for (k, v) in detected {
+            overrides.entry(k).or_insert(v);
+        }
+    }
+
+    let final_has_wayland = has_wayland || overrides.contains_key("WAYLAND_DISPLAY");
+    let final_has_x11 = has_x11 || overrides.contains_key("DISPLAY");
+    if !final_has_wayland && !final_has_x11 {
+        return Err(
+            "No Wayland or X11 display available for scrcpy (is a graphical session running?)"
+                .to_string(),
+        );
+    }
+
+    let result: Vec<(String, String)> = overrides.into_iter().collect();
+    if !result.is_empty() {
+        let keys: Vec<&str> = result.iter().map(|(k, _)| k.as_str()).collect();
+        debug!(keys = ?keys, "Resolved display environment overrides for scrcpy");
+    }
+    Ok(result)
+}
+
+/// Picks the most informative error line from `scrcpy` stderr.
+/// Prefers the first `ERROR:` line (avoids misleading cascades like SDL -> adb start-server),
+/// then the last `WARN:` line (e.g. `WARN: Device disconnected`), then the last line.
+pub fn select_scrcpy_error(lines: &[String], exit_status: Option<&str>) -> String {
+    if let Some(err) = lines.iter().find(|l| l.starts_with("ERROR:")) {
+        return err.clone();
+    }
+    if let Some(warn_line) = lines.iter().rev().find(|l| l.starts_with("WARN:")) {
+        return warn_line.clone();
+    }
+    if let Some(last) = lines.last() {
+        return last.clone();
+    }
+    match exit_status {
+        Some(status) => format!("scrcpy exited unexpectedly ({status})"),
+        None => "scrcpy exited unexpectedly".to_string(),
+    }
+}
+
 struct ScreenShareController {
     state: ScreenShareState,
     config: ScreenShareConfig,
@@ -354,12 +561,29 @@ pub async fn start_for_peer(
         }
     };
 
+    let display_env = match resolve_display_env().await {
+        Ok(env) => env,
+        Err(err) => {
+            publish_state(ScreenShareState {
+                active: false,
+                serial: Some(matched.serial),
+                endpoint: Some(matched.endpoint),
+                pid: None,
+                state: "error".to_string(),
+                message: Some(err.clone()),
+            })
+            .await;
+            return Err(err);
+        }
+    };
+
     let client_name = runtime_state::get_connected_client_name();
     let title = sanitize_window_title(client_name.as_deref());
     let args = build_scrcpy_args(&matched.serial, &title, &opts);
 
     let mut cmd = Command::new("scrcpy");
     cmd.args(&args)
+        .envs(display_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -473,15 +697,14 @@ pub async fn start_for_peer(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
-        let err_snippet = if !stopped_by_user && !exit_status.map(|s| s.success()).unwrap_or(false) {
+        let (err_snippet, full_stderr) = if !stopped_by_user && !exit_status.map(|s| s.success()).unwrap_or(false) {
             let tail = stderr_tail.lock().await;
-            if tail.is_empty() {
-                exit_status.map(|s| format!("scrcpy exited unexpectedly ({s})"))
-            } else {
-                Some(tail.last().cloned().unwrap_or_default())
-            }
+            let status_str = exit_status.map(|s| s.to_string());
+            let selected = select_scrcpy_error(&tail, status_str.as_deref());
+            let joined = tail.join(" | ");
+            (Some(selected), joined)
         } else {
-            None
+            (None, String::new())
         };
 
         {
@@ -491,7 +714,12 @@ pub async fn start_for_peer(
         }
 
         if let Some(err_msg) = err_snippet {
-            warn!(serial = %watch_serial, error = %err_msg, "scrcpy session ended with error");
+            warn!(
+                serial = %watch_serial,
+                error = %err_msg,
+                stderr = %full_stderr,
+                "scrcpy session ended with error"
+            );
             publish_state(ScreenShareState {
                 active: false,
                 serial: None,
@@ -754,5 +982,90 @@ mod tests {
         let res = crate::actions::execute_action("screen_share_start", &serde_json::Value::Null).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("authenticated peer IP"));
+    }
+
+    #[test]
+    fn test_parse_systemd_env_filters_allowlisted_keys() {
+        let raw = "\
+HOME=/home/afnan
+WAYLAND_DISPLAY=wayland-1
+DISPLAY=:0
+NIRI_SOCKET=/run/user/1000/niri.wayland-1.sock
+XDG_SESSION_TYPE=wayland
+XDG_CURRENT_DESKTOP=niri
+XDG_RUNTIME_DIR=/run/user/1000
+EMPTY_VAL=
+API_SECRET=super=secret
+XDF_CURRENT_DESKTOP=COSMIC
+";
+        let parsed = parse_systemd_env(raw);
+        assert_eq!(
+            parsed,
+            vec![
+                ("WAYLAND_DISPLAY".to_string(), "wayland-1".to_string()),
+                ("DISPLAY".to_string(), ":0".to_string()),
+                ("NIRI_SOCKET".to_string(), "/run/user/1000/niri.wayland-1.sock".to_string()),
+                ("XDG_SESSION_TYPE".to_string(), "wayland".to_string()),
+                ("XDG_CURRENT_DESKTOP".to_string(), "niri".to_string()),
+                ("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_detect_display_sockets_skips_lock_and_finds_sockets() {
+        use std::os::unix::net::UnixListener;
+
+        let base = std::env::temp_dir().join(format!("deckd-disp-test-{}", uuid::Uuid::new_v4()));
+        let rt = base.join("rt");
+        let x11 = base.join("x11");
+        std::fs::create_dir_all(&rt).unwrap();
+        std::fs::create_dir_all(&x11).unwrap();
+
+        std::fs::write(rt.join("wayland-1.lock"), b"123").unwrap();
+        std::fs::write(x11.join("Xbad"), b"nope").unwrap();
+        let _wl = UnixListener::bind(rt.join("wayland-1")).unwrap();
+        let _x0 = UnixListener::bind(x11.join("X0")).unwrap();
+
+        let vars = detect_display_sockets(Some(&rt), &x11);
+        assert_eq!(
+            vars,
+            vec![
+                ("WAYLAND_DISPLAY".to_string(), "wayland-1".to_string()),
+                ("XDG_RUNTIME_DIR".to_string(), rt.display().to_string()),
+                ("DISPLAY".to_string(), ":0".to_string()),
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_select_scrcpy_error_prefers_first_error_line() {
+        let cascade = vec![
+            "scrcpy 5.1 <https://github.com/Genymobile/scrcpy>".to_string(),
+            "ERROR: Could not initialize SDL video: No available video device".to_string(),
+            "ERROR: \"adb start-server\" exited unexpectedly".to_string(),
+            "ERROR: Could not start adb server".to_string(),
+        ];
+        assert_eq!(
+            select_scrcpy_error(&cascade, Some("exit status: 1")),
+            "ERROR: Could not initialize SDL video: No available video device"
+        );
+
+        let warn_only = vec![
+            "INFO: device connected".to_string(),
+            "WARN: Device disconnected".to_string(),
+        ];
+        assert_eq!(
+            select_scrcpy_error(&warn_only, Some("exit status: 1")),
+            "WARN: Device disconnected"
+        );
+
+        assert_eq!(
+            select_scrcpy_error(&[], Some("exit status: 2")),
+            "scrcpy exited unexpectedly (exit status: 2)"
+        );
     }
 }

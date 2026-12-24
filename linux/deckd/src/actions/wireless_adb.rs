@@ -209,7 +209,37 @@ pub fn parse_all_adb_devices_with_mdns(
             }
         }
     }
+    // Prefer mDNS auto-connected serials (`<instance>._adb-tls-connect._tcp`) over direct `ip:port`
+    matches.sort_by_key(|d| {
+        if d.serial.ends_with("._adb-tls-connect._tcp") {
+            0
+        } else {
+            1
+        }
+    });
     matches
+}
+
+/// Picks the preferred primary transport (mDNS-first) and returns any redundant direct `ip:port`
+/// serials that point to the same device when an mDNS transport is already active.
+pub fn select_primary_and_redundant_serials(
+    matches: &[MatchedAdbDevice],
+) -> Option<(&MatchedAdbDevice, Vec<String>)> {
+    let primary = matches
+        .iter()
+        .find(|d| d.serial.ends_with("._adb-tls-connect._tcp"))
+        .or_else(|| matches.first())?;
+    let has_mdns = primary.serial.ends_with("._adb-tls-connect._tcp");
+    let redundant = if has_mdns {
+        matches
+            .iter()
+            .filter(|d| d.serial != primary.serial && d.serial.parse::<SocketAddr>().is_ok())
+            .map(|d| d.serial.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some((primary, redundant))
 }
 
 /// Extracts all active wireless `ip:port` endpoints for `target_ip` from `adb devices` output.
@@ -641,6 +671,24 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
         }
     };
 
+    // Give host adb server a brief moment to finish its own mDNS auto-connect
+    // so we reuse that single transport instead of opening a duplicate `ip:port` one.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    if let Some(matched) = check_already_connected(normalized).await {
+        set_connected_serial(Some(matched.serial)).await;
+        let msg = format!("Connected to {}", matched.endpoint);
+        info!(endpoint = %matched.endpoint, "Reused mDNS auto-connected wireless ADB transport");
+        publish_state(WirelessAdbState {
+            enabled: true,
+            connected: true,
+            endpoint: Some(matched.endpoint),
+            state: "connected".to_string(),
+            message: Some(msg.clone()),
+        })
+        .await;
+        return Ok(msg);
+    }
+
     let endpoint = validate_endpoint(normalized, port)?.to_string();
 
     publish_state(WirelessAdbState {
@@ -688,8 +736,9 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
         return Err(err_msg);
     }
 
-    let verified = match check_already_connected(normalized).await {
-        Some(matched) => matched,
+    let all_matches = list_connected_for_peer(normalized).await.unwrap_or_default();
+    let (verified, redundant_serials) = match select_primary_and_redundant_serials(&all_matches) {
+        Some((primary, redundant)) => (primary.clone(), redundant),
         None => {
             let (err_state, err_msg) = classify_adb_connect_error(&connect_output);
             publish_state(WirelessAdbState {
@@ -703,6 +752,11 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
             return Err(err_msg);
         }
     };
+
+    for dup in redundant_serials {
+        let _ = run_adb_command(&["disconnect", &dup]).await;
+        info!(serial = %dup, kept = %verified.serial, "Disconnected redundant direct wireless ADB transport");
+    }
 
     set_connected_serial(Some(verified.serial.clone())).await;
     let msg = format!("Connected to {}", verified.endpoint);
@@ -1175,5 +1229,37 @@ adb-LBN75TE6ZXMFDAYD-offline\t_adb-tls-connect._tcp\t192.168.29.40:47000
 
         let res2 = crate::actions::execute_action("adb_wireless_disconnect", &serde_json::Value::Null).await;
         assert!(res2.is_err());
+    }
+
+    #[test]
+    fn test_select_primary_and_redundant_prefers_mdns_serial() {
+        let mdns_dev = MatchedAdbDevice {
+            serial: "adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp".to_string(),
+            endpoint: "192.168.29.40:39545".to_string(),
+        };
+        let ip_dev = MatchedAdbDevice {
+            serial: "192.168.29.40:39545".to_string(),
+            endpoint: "192.168.29.40:39545".to_string(),
+        };
+
+        // Even when ip:port appears first, mDNS wins and ip:port is marked redundant
+        let both = [ip_dev.clone(), mdns_dev.clone()];
+        let (primary, redundant) = select_primary_and_redundant_serials(&both).unwrap();
+        assert_eq!(primary.serial, mdns_dev.serial);
+        assert_eq!(redundant, vec![ip_dev.serial.clone()]);
+
+        // Single ip:port entry keeps it with nothing marked redundant
+        let only_ip = [ip_dev.clone()];
+        let (primary_only_ip, redundant_only_ip) = select_primary_and_redundant_serials(&only_ip).unwrap();
+        assert_eq!(primary_only_ip.serial, ip_dev.serial);
+        assert!(redundant_only_ip.is_empty());
+
+        // Single mDNS entry keeps it with nothing marked redundant
+        let only_mdns = [mdns_dev.clone()];
+        let (primary_only_mdns, redundant_only_mdns) = select_primary_and_redundant_serials(&only_mdns).unwrap();
+        assert_eq!(primary_only_mdns.serial, mdns_dev.serial);
+        assert!(redundant_only_mdns.is_empty());
+
+        assert!(select_primary_and_redundant_serials(&[]).is_none());
     }
 }

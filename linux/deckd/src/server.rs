@@ -802,12 +802,15 @@ async fn run_ws_session(
                                     trusted_lock.add_or_update(device);
                                     let trusted_path = state.config_dir.join(TrustedDevices::FILE_NAME);
                                     let _ = trusted_lock.save(&trusted_path);
+                                    let paired_count = trusted_lock.devices.len();
                                     if let Ok(meta) = std::fs::metadata(&trusted_path) {
                                         if let Ok(mtime) = meta.modified() {
                                             let mut last_mtime_lock = state.last_trusted_mtime.lock().await;
                                             *last_mtime_lock = Some(mtime);
                                         }
                                     }
+                                    drop(trusted_lock);
+                                    crate::runtime_state::update_paired_count(paired_count);
 
                                     info!(
                                         device = %payload.device_name,
