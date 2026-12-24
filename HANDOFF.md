@@ -1,11 +1,37 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-23 12:56:00 IST (Block 3 Complete: Pairing Helper, Quality Presets, Virtual Display & Quick Settings Tile ✅)
+2026-12-24 16:54:00 IST (`deckd screen off` Added & Deployed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔒 Session 2026-12-24 (45) [16:54 IST] — `deckd screen off` Added & Deployed ✅
+
+**Objective:**
+Add `deckd screen off` CLI command (local daemon IPC only) to stop any active `scrcpy` screen share session and send `adb -s <serial> shell input keyevent 26` to turn off the phone screen.
+
+**Changes Implemented:**
+1. **`linux/deckd/src/actions/wireless_adb.rs`:**
+   - Added `validate_adb_serial()`, `resolve_connected_device(peer_ip)`, and `send_power_key(serial)` (explicit argv `["-s", serial, "shell", "input", "keyevent", "26"]` with timeout).
+   - Added unit test `test_validate_adb_serial`.
+2. **`linux/deckd/src/actions/screen_share.rs`:**
+   - Added `stop_and_power_off(peer_ip)`: stops `scrcpy` first (avoiding `-w`/stay-awake races), resolves connected wireless serial (works with both `ip:port` and `adb-..._adb-tls-connect._tcp`, even if screen share wasn't active), and sends `keyevent 26`.
+3. **`linux/deckd/src/server.rs` & `src/main.rs`:**
+   - Wired `"screen_off"` handler on `deckd-control.sock` and `ScreenAction::Off` (`deckd screen off`).
+   - No wire protocol changes (`protocol/v1.md` unchanged since this is host-local CLI/IPC only).
+
+**Verification & Deployment:**
+- Rust tests: **80 / 80 passing** (`0.20s`).
+- Release build: **0 warnings**, installed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- Verified `deckd screen --help` lists `off`, `deckd screen status` → `idle`, idle RSS **10,136 KB (~9.9 MB)**.
+
+**Next Steps:**
+- Live test `deckd screen off` with an active wireless screen-share session (and note: if `keyevent 26` ever wakes an already-off phone, consider switching to `keyevent 223` / `KEYCODE_SLEEP`).
+- Commit when ready.
+
+---
 
 ## ✨ Session 2026-12-23 (44) [12:56 IST] — Block 3 (`3A`–`3D`) Implemented, Deployed & APK Signed ✅
 

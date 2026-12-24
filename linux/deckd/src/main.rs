@@ -129,6 +129,8 @@ enum ScreenAction {
     },
     /// Stop the active wireless screen-sharing session
     Stop,
+    /// Stop screen sharing and send keyevent 26 (power) to turn off the phone screen
+    Off,
     /// Show wireless screen-sharing status
     Status {
         /// Show raw JSON output
@@ -707,6 +709,7 @@ async fn main() -> ExitCode {
                         )
                     }
                     ScreenAction::Stop => (serde_json::json!({ "action": "screen_stop" }), false),
+                    ScreenAction::Off => (serde_json::json!({ "action": "screen_off" }), false),
                     ScreenAction::Status { json } => (serde_json::json!({ "action": "screen_status" }), json),
                 };
                 match send_control_command(ipc_cmd).await {

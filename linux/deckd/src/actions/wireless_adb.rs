@@ -946,6 +946,59 @@ pub async fn ensure_connected_serial(
         .ok_or_else(|| "Wireless ADB connected but device serial could not be resolved".to_string())
 }
 
+/// Validates an `adb -s <serial>` argument (non-empty, no leading `-`, no whitespace or control chars).
+pub fn validate_adb_serial(serial: &str) -> Result<&str, String> {
+    let trimmed = serial.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("Invalid ADB device serial".to_string());
+    }
+    Ok(trimmed)
+}
+
+/// Returns a currently connected wireless ADB device for `peer_ip` (or the cached wireless serial).
+pub async fn resolve_connected_device(peer_ip: Option<IpAddr>) -> Result<MatchedAdbDevice, String> {
+    if let Some(ip) = peer_ip {
+        let normalized = normalize_ip(ip);
+        if let Some(matched) = check_already_connected(normalized).await {
+            set_connected_serial(Some(matched.serial.clone())).await;
+            return Ok(matched);
+        }
+    }
+
+    let (cached_serial, cached_endpoint) = {
+        let ctrl = CONTROLLER.lock().await;
+        (ctrl.connected_serial.clone(), ctrl.state.endpoint.clone())
+    };
+    if let Some(serial) = cached_serial {
+        if let Ok(out) = run_adb_command(&["devices"]).await {
+            let still_active = out.lines().any(|line| {
+                let mut parts = line.trim().split_whitespace();
+                parts.next() == Some(serial.as_str()) && parts.next() == Some("device")
+            });
+            if still_active {
+                let endpoint = cached_endpoint.unwrap_or_else(|| serial.clone());
+                return Ok(MatchedAdbDevice { serial, endpoint });
+            }
+        }
+    }
+
+    Err("No connected wireless ADB device found".to_string())
+}
+
+/// Sends `input keyevent 26` (KEYCODE_POWER) to the specified connected ADB serial.
+pub async fn send_power_key(serial: &str) -> Result<(), String> {
+    let valid_serial = validate_adb_serial(serial)?;
+    run_adb_command(&["-s", valid_serial, "shell", "input", "keyevent", "26"])
+        .await
+        .map(|_| {
+            info!(serial = %valid_serial, "Sent power keyevent (26) to device");
+        })
+        .map_err(|(_, e)| format!("Failed to send power keyevent to {valid_serial}: {}", e.trim()))
+}
+
 /// Disconnects host `adb` entry for `peer_ip` and asks the phone to turn off Wireless Debugging.
 pub async fn request_remote_disable(peer_ip: IpAddr) -> Result<String, String> {
     let msg = disconnect_for_peer(peer_ip).await?;
@@ -1083,6 +1136,18 @@ adb-LBN75TE6ZXMFDAYD-offline\t_adb-tls-connect._tcp\t192.168.29.40:47000
             redact_pairing_code("adb pair failed for code 123456!", "123456"),
             "adb pair failed for code ******!"
         );
+    }
+
+    #[test]
+    fn test_validate_adb_serial() {
+        assert_eq!(validate_adb_serial("192.168.29.40:46247").unwrap(), "192.168.29.40:46247");
+        assert_eq!(
+            validate_adb_serial("adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp").unwrap(),
+            "adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp"
+        );
+        assert!(validate_adb_serial("").is_err());
+        assert!(validate_adb_serial("-d").is_err());
+        assert!(validate_adb_serial("192.168.29.40:46247 shell").is_err());
     }
 
     #[test]

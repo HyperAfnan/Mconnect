@@ -479,6 +479,13 @@ impl DeckServer {
                                                     Err(err) => serde_json::json!({ "status": "error", "message": err }),
                                                 }
                                             }
+                                            "screen_off" => {
+                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                                                match crate::actions::screen_share::stop_and_power_off(peer_ip).await {
+                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                }
+                                            }
                                             "screen_status" => {
                                                 let st = crate::actions::screen_share::get_state().await;
                                                 serde_json::json!({ "status": "ok", "screen_share": st })

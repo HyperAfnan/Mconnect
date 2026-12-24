@@ -546,6 +546,47 @@ pub async fn stop() -> Result<String, String> {
     Ok("Screen sharing stopped".to_string())
 }
 
+/// Stops any active `scrcpy` session and sends `adb -s <serial> shell input keyevent 26` to turn off the phone screen.
+pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, String> {
+    let (was_active, active_serial, active_endpoint) = {
+        let ctrl = CONTROLLER.lock().await;
+        (
+            ctrl.state.active || ctrl.stop_tx.is_some(),
+            ctrl.state.serial.clone(),
+            ctrl.state.endpoint.clone(),
+        )
+    };
+
+    if was_active {
+        let _ = stop().await;
+    }
+
+    let (serial, label) = match wireless_adb::resolve_connected_device(peer_ip).await {
+        Ok(matched) => (matched.serial, matched.endpoint),
+        Err(err) => match active_serial {
+            Some(s) => {
+                let lbl = active_endpoint.unwrap_or_else(|| s.clone());
+                (s, lbl)
+            }
+            None => {
+                return Err(if was_active {
+                    format!("Screen sharing stopped, but failed to turn off screen: {err}")
+                } else {
+                    err
+                });
+            }
+        },
+    };
+
+    wireless_adb::send_power_key(&serial).await?;
+
+    if was_active {
+        Ok(format!("Screen sharing stopped and keyevent 26 sent to {label}"))
+    } else {
+        Ok(format!("Screen sharing was not active; keyevent 26 sent to {label}"))
+    }
+}
+
 pub async fn shutdown() {
     let _ = stop().await;
 }
