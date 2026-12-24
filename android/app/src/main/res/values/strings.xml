@@ -11,7 +11,18 @@
     <string name="notification_disconnect">Disconnect</string>
     <string name="tile_clipboard_sync">Clipboard Sync</string>
     <string name="tile_screen_share">Screen Share</string>
+    <string name="tile_wireless_adb">Wireless ADB</string>
+    <string name="tile_phone_mic">Phone Mic</string>
+    <string name="tile_mic_record">Mic Record</string>
+    <string name="tile_virtual_camera">Virtual Camera</string>
     <string name="notification_clip_toggle_on">Clip Sync: ON</string>
     <string name="notification_clip_toggle_off">Clip Sync: OFF</string>
     <string name="notification_clip_push">Push Clip</string>
+    <string name="widget_description">Quick controls for screen share, wireless ADB, mic, recording, and camera</string>
+    <string name="widget_status_desc">Connection status</string>
+    <string name="widget_action_share">Share</string>
+    <string name="widget_action_adb">ADB</string>
+    <string name="widget_action_mic">Mic</string>
+    <string name="widget_action_record">Record</string>
+    <string name="widget_action_camera">Camera</string>
 </resources>

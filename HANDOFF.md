@@ -1,11 +1,89 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-24 16:58:00 IST (`deckd screen stop/off` Now Disable Wireless Debugging ✅)
+2026-12-24 17:13:00 IST (All 5 Action Quick Settings Tiles Built & Signed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔳 Session 2026-12-24 (49) [17:13 IST] — 4 Remaining Quick Settings Tiles Added & APK Signed ✅
+
+**Objective:**
+Match the 5 home screen widget actions with Android Quick Settings tiles (alongside existing `ClipboardTileService` and `ScreenShareTileService`).
+
+**Changes Implemented:**
+1. **New `TileService` classes (reusing `ic_widget_*.xml` icons):**
+   - `android/app/src/main/java/dev/desx/adb/WirelessAdbTileService.kt` (`Wireless ADB`)
+   - `android/app/src/main/java/dev/desx/audio/PhoneMicTileService.kt` (`Phone Mic`, headless via `DeckService.setMic` with `MainActivity` permission fallback)
+   - `android/app/src/main/java/dev/desx/audio/MicRecordTileService.kt` (`Mic Record`, `discord_record_toggle`)
+   - `android/app/src/main/java/dev/desx/camera/VirtualCameraTileService.kt` (`Virtual Camera`, headless via `DeckService.setCamera` with `MainActivity` permission fallback)
+2. **`AndroidManifest.xml` & `res/values/strings.xml`:**
+   - Registered all 4 tile services with `BIND_QUICK_SETTINGS_TILE` and added tile labels.
+
+**Verification & Build Status:**
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, `assembleRelease` **BUILD SUCCESSFUL** (`29s`, **0 warnings**).
+- Signed & verified APK at `packaging/app-release-signed.apk`.
+
+**Next Steps:**
+- Install `packaging/app-release-signed.apk`, add desired Quick Settings tiles in Android shade, and test headlessly alongside the home screen widget.
+- Commit widget + headless `DeckService` + Quick Settings tiles when ready.
+
+---
+
+## 🎛️ Session 2026-12-24 (48) [17:10 IST] — Headless Widget Toggles for Mic & Camera Built & Signed ✅
+
+**Objective:**
+Allow **Mic** and **Camera** widget taps to toggle silently in the background without opening `MainActivity` (matching **Screen Share**, **ADB**, and **Record**), falling back to `MainActivity` only if runtime permission is missing or Android 14–16 refuses `startForeground` promotion.
+
+**Changes Implemented:**
+1. **`android/app/src/main/java/dev/desx/service/DeckService.kt`:**
+   - Added minimal headless `ServiceLifecycleOwner` (`LifecycleRegistry`, `RESUMED` while camera active, `CREATED` when inactive, `DESTROYED` on teardown) since `PhoneCameraStreamer` renders directly to a `MediaCodec` `inputSurface` with no `PreviewView`.
+   - Added `ACTION_CAMERA_ON` / `ACTION_CAMERA_OFF` and `DeckService.setCamera(context, enabled)`.
+   - Preserved both `mic` and `cam` foreground-service flags across `ACTION_MIC_ON/OFF` and `ACTION_CAMERA_ON/OFF` (fixes dropping `camera` FGS type when toggling mic while streaming camera).
+   - Falls back cleanly to `MainActivity` (`EXTRA_WIDGET_ACTION`) only if `promoteForeground()` is rejected by the OS.
+2. **`android/app/src/main/java/dev/desx/widget/DeckActionsWidgetProvider.kt` & `AndroidManifest.xml`:**
+   - Switched **Mic** (`ACTION_TOGGLE_MIC`) and **Camera** (`ACTION_TOGGLE_CAMERA`) to silent `BroadcastReceiver` intents (opening `MainActivity` only when `RECORD_AUDIO` / `CAMERA` permission is not granted).
+
+**Verification & Build Status:**
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, `assembleRelease` **BUILD SUCCESSFUL** (`34s`, **0 warnings**).
+- Signed & verified APK at `packaging/app-release-signed.apk`.
+
+**Next Steps:**
+- Install updated APK (`adb -s <serial> install -r packaging/app-release-signed.apk`) and test all 5 widget toggles headlessly on Realme UI / Android 16 (verify whether `promoteForeground(mic/cam)` succeeds silently or triggers the `MainActivity` fallback).
+- Commit when ready.
+
+---
+
+## 🧩 Session 2026-12-24 (47) [17:05 IST] — Android Home Screen Actions Widget Built & Signed ✅
+
+**Objective:**
+Add a native Android home screen widget (zero new dependencies, zero polling) with quick toggles for **Screen Share**, **Wireless Debugging**, **Mic**, **Mic Recording** (`discord_record_toggle`), and **Camera**.
+
+**Changes Implemented:**
+1. **Resources (`android/app/src/main/res/`):**
+   - Drawables matching M3 dark theme (`Color.kt`): `bg_widget_container.xml`, `bg_widget_tile_idle.xml`, `bg_widget_tile_active.xml`, `bg_widget_tile_danger.xml`, `bg_widget_dot_online.xml`, `bg_widget_dot_offline.xml`, plus vector icons `ic_widget_adb.xml`, `ic_widget_mic.xml`, `ic_widget_record.xml`, `ic_widget_camera.xml` (reusing `ic_tile_screen_share.xml`).
+   - Layout `layout/widget_mconnect_actions.xml` (header with connection dot/host + 5 equal-width tactile action tiles, `minHeight="48dp"`).
+   - Metadata `xml/widget_mconnect_actions_info.xml` (`4x1` resizable, `updatePeriodMillis="0"`).
+   - Strings added in `values/strings.xml`.
+2. **Provider & Reactive Updater (`android/app/src/main/java/dev/desx/widget/DeckActionsWidgetProvider.kt`):**
+   - Background-safe actions (**Screen Share**, **ADB**, **Record**, **Mic stop**, **Camera stop**) execute silently via broadcast without opening the app.
+   - Starting **Mic** or **Camera** routes through `MainActivity` (`EXTRA_WIDGET_ACTION`) so runtime permissions, Android 14–16 FGS rules, and CameraX `LifecycleOwner` always succeed.
+   - `startObserving()` combines session `StateFlow`s and short-circuits immediately when zero widgets are placed.
+3. **Wiring (`AndroidManifest.xml`, `DesxApp.kt`, `MainActivity.kt`):**
+   - Registered `DeckActionsWidgetProvider` receiver and set `MainActivity` `launchMode="singleTop"`.
+   - Started widget observer in `DesxApp.onCreate()`.
+   - Added `captureWidgetAction()` / `onNewIntent()` / `LaunchedEffect(pendingWidgetAction)` in `MainActivity.kt`.
+
+**Verification & Build Status:**
+- Android tests & build: `testDebugUnitTest`, `lintVitalRelease`, `assembleRelease` **BUILD SUCCESSFUL** (`1m 30s`, **0 warnings**).
+- Signed & verified APK at `packaging/app-release-signed.apk` (not installed yet — let user install or ask to install).
+
+**Next Steps:**
+- Install `packaging/app-release-signed.apk` onto phone (`adb -s <serial> install -r packaging/app-release-signed.apk`), add the **MConnect** widget on the home screen, and verify all 5 buttons + live state sync.
+- Commit when ready.
+
+---
 
 ## 🔌 Session 2026-12-24 (46) [16:58 IST] — Auto-Disable Wireless Debugging on `screen stop` / `screen off` ✅
 

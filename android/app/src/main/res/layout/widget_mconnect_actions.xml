@@ -1,0 +1,224 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_widget_container"
+    android:orientation="vertical"
+    android:paddingLeft="12dp"
+    android:paddingTop="10dp"
+    android:paddingRight="12dp"
+    android:paddingBottom="10dp">
+
+    <!-- Header Row -->
+    <LinearLayout
+        android:id="@+id/widget_header"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingBottom="8dp">
+
+        <ImageView
+            android:id="@+id/widget_status_dot"
+            android:layout_width="8dp"
+            android:layout_height="8dp"
+            android:contentDescription="@string/widget_status_desc"
+            android:src="@drawable/bg_widget_dot_offline" />
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/app_name"
+            android:textColor="#FFE6E0E9"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_subtitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/notification_disconnected"
+            android:textColor="#FFCAC4D0"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- 5 Action Buttons Row -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <!-- 1. Screen Share -->
+        <LinearLayout
+            android:id="@+id/btn_widget_screen_share"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_widget_tile_idle"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/icon_widget_screen_share"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/widget_action_share"
+                android:src="@drawable/ic_tile_screen_share" />
+
+            <TextView
+                android:id="@+id/label_widget_screen_share"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_action_share"
+                android:textColor="#FFE6E0E9"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 2. Wireless ADB -->
+        <LinearLayout
+            android:id="@+id/btn_widget_adb"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_widget_tile_idle"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/icon_widget_adb"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/widget_action_adb"
+                android:src="@drawable/ic_widget_adb" />
+
+            <TextView
+                android:id="@+id/label_widget_adb"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_action_adb"
+                android:textColor="#FFE6E0E9"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 3. Phone Mic -->
+        <LinearLayout
+            android:id="@+id/btn_widget_mic"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_widget_tile_idle"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/icon_widget_mic"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/widget_action_mic"
+                android:src="@drawable/ic_widget_mic" />
+
+            <TextView
+                android:id="@+id/label_widget_mic"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_action_mic"
+                android:textColor="#FFE6E0E9"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 4. Mic Recording -->
+        <LinearLayout
+            android:id="@+id/btn_widget_record"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_marginEnd="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_widget_tile_idle"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/icon_widget_record"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/widget_action_record"
+                android:src="@drawable/ic_widget_record" />
+
+            <TextView
+                android:id="@+id/label_widget_record"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_action_record"
+                android:textColor="#FFE6E0E9"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- 5. Virtual Camera -->
+        <LinearLayout
+            android:id="@+id/btn_widget_camera"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_widget_tile_idle"
+            android:gravity="center"
+            android:minHeight="48dp"
+            android:orientation="vertical"
+            android:padding="4dp">
+
+            <ImageView
+                android:id="@+id/icon_widget_camera"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="@string/widget_action_camera"
+                android:src="@drawable/ic_widget_camera" />
+
+            <TextView
+                android:id="@+id/label_widget_camera"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_action_camera"
+                android:textColor="#FFE6E0E9"
+                android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

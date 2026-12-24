@@ -15,11 +15,15 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import dev.desx.DesxApp
 import dev.desx.MainActivity
 import dev.desx.R
 import dev.desx.connection.ConnectionStatus
 import dev.desx.session.DeckSession
+import dev.desx.widget.DeckActionsWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -45,6 +49,8 @@ class DeckService : Service() {
         const val ACTION_START = "dev.desx.action.START"
         const val ACTION_MIC_ON = "dev.desx.action.MIC_ON"
         const val ACTION_MIC_OFF = "dev.desx.action.MIC_OFF"
+        const val ACTION_CAMERA_ON = "dev.desx.action.CAMERA_ON"
+        const val ACTION_CAMERA_OFF = "dev.desx.action.CAMERA_OFF"
         const val ACTION_TOGGLE_CLIPBOARD = "dev.desx.action.TOGGLE_CLIPBOARD"
         const val ACTION_PUSH_CLIPBOARD = "dev.desx.action.PUSH_CLIPBOARD"
         const val ACTION_DISCONNECT = "dev.desx.action.DISCONNECT"
@@ -80,6 +86,16 @@ class DeckService : Service() {
             }.onFailure { Log.w(TAG, "Mic service start refused", it) }
         }
 
+        fun setCamera(context: Context, enabled: Boolean) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, DeckService::class.java)
+                        .setAction(if (enabled) ACTION_CAMERA_ON else ACTION_CAMERA_OFF)
+                )
+            }.onFailure { Log.w(TAG, "Camera service start refused", it) }
+        }
+
         fun stop(context: Context) {
             context.stopService(Intent(context, DeckService::class.java))
         }
@@ -88,6 +104,35 @@ class DeckService : Service() {
     private lateinit var session: DeckSession
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /** Minimal LifecycleOwner allowing CameraX to stream headlessly from the widget without opening an Activity. */
+    private class ServiceLifecycleOwner : LifecycleOwner {
+        private val registry = LifecycleRegistry(this).apply {
+            currentState = Lifecycle.State.CREATED
+        }
+        override val lifecycle: Lifecycle get() = registry
+
+        fun setActive(active: Boolean) {
+            if (registry.currentState == Lifecycle.State.DESTROYED) return
+            registry.currentState = if (active) Lifecycle.State.RESUMED else Lifecycle.State.CREATED
+        }
+
+        fun destroy() {
+            registry.currentState = Lifecycle.State.DESTROYED
+        }
+    }
+
+    private val cameraLifecycle = ServiceLifecycleOwner()
+
+    private fun launchMainActivityForWidget(widgetAction: String) {
+        runCatching {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(DeckActionsWidgetProvider.EXTRA_WIDGET_ACTION, widgetAction)
+            }
+            startActivity(intent)
+        }.onFailure { Log.w(TAG, "Failed to launch MainActivity fallback for $widgetAction", it) }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -99,23 +144,47 @@ class DeckService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_MIC_ON -> {
-                if (!promoteForeground(mic = true)) {
-                    Log.w(TAG, "OS refused microphone foreground type; not starting capture")
-                    session.reportMicError("Microphone foreground service unavailable")
+                val camActive = session.isCameraLive.value
+                if (!promoteForeground(mic = true, cam = camActive)) {
+                    Log.w(TAG, "OS refused microphone foreground type; falling back to MainActivity")
                     session.forceStopMic()
-                    serviceScope.launch { promoteForeground(mic = false) }
+                    launchMainActivityForWidget(DeckActionsWidgetProvider.ACTIVITY_ACTION_MIC_ON)
                     return START_NOT_STICKY
                 }
                 session.startMic { ok, _ ->
                     if (!ok) {
-                        serviceScope.launch { promoteForeground(mic = false) }
+                        serviceScope.launch { promoteForeground(mic = false, cam = session.isCameraLive.value) }
                     }
                 }
             }
 
             ACTION_MIC_OFF -> {
                 session.applyMicOff()
-                promoteForeground(mic = false)
+                promoteForeground(mic = false, cam = session.isCameraLive.value)
+            }
+
+            ACTION_CAMERA_ON -> {
+                val micActive = session.isMicLive.value
+                if (!promoteForeground(mic = micActive, cam = true)) {
+                    Log.w(TAG, "OS refused camera foreground type; falling back to MainActivity")
+                    launchMainActivityForWidget(DeckActionsWidgetProvider.ACTIVITY_ACTION_CAMERA_ON)
+                    return START_NOT_STICKY
+                }
+                cameraLifecycle.setActive(true)
+                session.connectionManager.startCamera(cameraLifecycle) { ok, _ ->
+                    if (!ok) {
+                        serviceScope.launch {
+                            cameraLifecycle.setActive(false)
+                            promoteForeground(mic = session.isMicLive.value, cam = false)
+                        }
+                    }
+                }
+            }
+
+            ACTION_CAMERA_OFF -> {
+                session.connectionManager.stopCamera()
+                cameraLifecycle.setActive(false)
+                promoteForeground(mic = session.isMicLive.value, cam = false)
             }
 
             ACTION_TOGGLE_CLIPBOARD -> {
@@ -300,6 +369,7 @@ class DeckService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        cameraLifecycle.destroy()
         session.forceStopMic()
         session.forceStopCamera()
         releaseWakeLock()

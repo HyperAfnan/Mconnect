@@ -38,6 +38,7 @@ import dev.desx.notifications.NotificationFilterManager
 import dev.desx.ui.sheets.NotificationFilterSheet
 import dev.desx.ui.theme.DeckDarkBg
 import dev.desx.ui.theme.DesxTheme
+import dev.desx.widget.DeckActionsWidgetProvider
 
 enum class ScreenState {
     DISCOVERY,
@@ -53,6 +54,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionManager: DeckConnectionManager
     private lateinit var layoutManager: DeckLayoutManager
     private var isBatteryOptimizationExempt by mutableStateOf(true)
+    private var pendingWidgetAction by mutableStateOf<String?>(null)
+
+    private fun captureWidgetAction(incoming: Intent?) {
+        val action = incoming?.getStringExtra(DeckActionsWidgetProvider.EXTRA_WIDGET_ACTION) ?: return
+        incoming.removeExtra(DeckActionsWidgetProvider.EXTRA_WIDGET_ACTION)
+        pendingWidgetAction = action
+    }
 
     private fun checkBatteryOptimizationExempt(): Boolean {
         val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
@@ -83,6 +91,7 @@ class MainActivity : ComponentActivity() {
         pairingManager = session.pairingManager
         connectionManager = session.connectionManager
         layoutManager = session.layoutManager
+        captureWidgetAction(intent)
 
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
@@ -171,6 +180,32 @@ class MainActivity : ComponentActivity() {
                             DeckService.setMic(this@MainActivity, true)
                         } else {
                             Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    LaunchedEffect(pendingWidgetAction) {
+                        val action = pendingWidgetAction ?: return@LaunchedEffect
+                        pendingWidgetAction = null
+                        if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
+                            Toast.makeText(this@MainActivity, "Connecting to desktop…", Toast.LENGTH_SHORT).show()
+                            session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
+                            return@LaunchedEffect
+                        }
+                        when (action) {
+                            DeckActionsWidgetProvider.ACTIVITY_ACTION_MIC_ON -> {
+                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    DeckService.setMic(this@MainActivity, true)
+                                } else {
+                                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                            DeckActionsWidgetProvider.ACTIVITY_ACTION_CAMERA_ON -> {
+                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                    connectionManager.startCamera(this@MainActivity)
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            }
                         }
                     }
 
@@ -500,6 +535,12 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureWidgetAction(intent)
     }
 
     override fun onStart() {

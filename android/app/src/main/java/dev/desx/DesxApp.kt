@@ -4,6 +4,7 @@ import android.app.Application
 import dev.desx.service.DeckService
 import dev.desx.service.ReconnectWorker
 import dev.desx.session.DeckSession
+import dev.desx.widget.DeckActionsWidgetProvider
 
 class DesxApp : Application() {
 
@@ -15,6 +16,7 @@ class DesxApp : Application() {
         instance = this
         session = DeckSession(this)
         DeckService.createChannel(this)
+        DeckActionsWidgetProvider.startObserving(this, session)
         if (session.pairingManager.getPairedDecks().isNotEmpty()) {
             ReconnectWorker.schedule(this)
         }

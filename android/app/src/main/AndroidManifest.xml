@@ -37,6 +37,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.MConnect">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -91,6 +92,66 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".adb.WirelessAdbTileService"
+            android:icon="@drawable/ic_widget_adb"
+            android:label="@string/tile_wireless_adb"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".audio.PhoneMicTileService"
+            android:icon="@drawable/ic_widget_mic"
+            android:label="@string/tile_phone_mic"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".audio.MicRecordTileService"
+            android:icon="@drawable/ic_widget_record"
+            android:label="@string/tile_mic_record"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".camera.VirtualCameraTileService"
+            android:icon="@drawable/ic_widget_camera"
+            android:label="@string/tile_virtual_camera"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".widget.DeckActionsWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="dev.desx.widget.TOGGLE_SCREEN_SHARE" />
+                <action android:name="dev.desx.widget.TOGGLE_ADB" />
+                <action android:name="dev.desx.widget.TOGGLE_MIC" />
+                <action android:name="dev.desx.widget.TOGGLE_RECORD" />
+                <action android:name="dev.desx.widget.TOGGLE_CAMERA" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_mconnect_actions_info" />
+        </receiver>
     </application>
 
 </manifest>
