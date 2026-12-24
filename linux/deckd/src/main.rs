@@ -90,9 +90,24 @@ enum Commands {
         #[command(subcommand)]
         action: ScreenAction,
     },
+    /// Toggle phone mic, mic/VC recording, or virtual camera
+    Toggle {
+        #[command(subcommand)]
+        target: ToggleTarget,
+    },
     /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
     #[command(hide = true)]
     ClipHook,
+}
+
+#[derive(Subcommand, Debug)]
+enum ToggleTarget {
+    /// Toggle phone microphone streaming
+    Mic,
+    /// Toggle desktop VC / mic recording
+    Record,
+    /// Toggle phone virtual camera streaming
+    Camera,
 }
 
 #[derive(Subcommand, Debug)]
@@ -736,6 +751,30 @@ async fn main() -> ExitCode {
                                 println!("{msg}");
                             } else {
                                 eprintln!("Screen Share error: {msg}");
+                            }
+                        }
+                        return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+                    }
+                    Err(e) => {
+                        eprintln!("Error querying daemon: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            Commands::Toggle { target } => {
+                let action = match target {
+                    ToggleTarget::Mic => "mic_toggle",
+                    ToggleTarget::Record => "record_toggle",
+                    ToggleTarget::Camera => "camera_toggle",
+                };
+                match send_control_command(serde_json::json!({ "action": action })).await {
+                    Ok(resp) => {
+                        let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+                        if let Some(msg) = resp.get("message").and_then(|v| v.as_str()) {
+                            if status == "ok" {
+                                println!("{msg}");
+                            } else {
+                                eprintln!("Toggle error: {msg}");
                             }
                         }
                         return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };

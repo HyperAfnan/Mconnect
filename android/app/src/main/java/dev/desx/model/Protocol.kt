@@ -287,6 +287,11 @@ data class AdbWirelessSetEnabledEventData(
 )
 
 @Serializable
+data class RemoteToggleEventData(
+    val enabled: Boolean = false
+)
+
+@Serializable
 data class AdbWirelessReportPayload(
     val enabled: Boolean,
     @SerialName("permission_granted")

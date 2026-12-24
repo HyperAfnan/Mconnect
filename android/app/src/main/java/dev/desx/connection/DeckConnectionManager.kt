@@ -508,6 +508,20 @@ class DeckConnectionManager(
                         } catch (e: Exception) {
                             Log.w(TAG, "Failed to parse screen_share_state event", e)
                         }
+                    } else if (event?.eventType == "mic_set_enabled" && event.data != null) {
+                        try {
+                            val req = json.decodeFromJsonElement<RemoteToggleEventData>(event.data)
+                            onMicSetEnabledListener?.invoke(req.enabled)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse mic_set_enabled event", e)
+                        }
+                    } else if (event?.eventType == "camera_set_enabled" && event.data != null) {
+                        try {
+                            val req = json.decodeFromJsonElement<RemoteToggleEventData>(event.data)
+                            onCameraSetEnabledListener?.invoke(req.enabled)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse camera_set_enabled event", e)
+                        }
                     }
                 }
             }
@@ -757,6 +771,8 @@ class DeckConnectionManager(
 
     var onClipboardUpdateListener: ((ClipboardUpdateEventData) -> Unit)? = null
     var onAdbWirelessSetEnabledListener: ((Boolean) -> Unit)? = null
+    var onMicSetEnabledListener: ((Boolean) -> Unit)? = null
+    var onCameraSetEnabledListener: ((Boolean) -> Unit)? = null
 
     fun sendAdbWirelessConnect(onOutcome: ((Boolean, String) -> Unit)? = null) {
         if (_status.value != ConnectionStatus.CONNECTED) {

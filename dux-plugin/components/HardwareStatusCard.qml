@@ -74,6 +74,31 @@ Rectangle {
                         color: MConnectService.cameraActive ? Theme.surface : Theme.surfaceVariantText
                     }
                 }
+
+                Rectangle {
+                    visible: MConnectService.connected || MConnectService.cameraActive
+                    radius: 4
+                    color: MConnectService.cameraActive
+                        ? Theme.withAlpha(Theme.error, 0.16)
+                        : Theme.withAlpha(Theme.primary, 0.18)
+                    implicitWidth: camActionText.implicitWidth + 14
+                    implicitHeight: 22
+
+                    StyledText {
+                        id: camActionText
+                        anchors.centerIn: parent
+                        text: MConnectService.cameraActive ? "Stop" : "Start"
+                        font.pixelSize: Theme.fontSizeSmall - 2
+                        font.weight: Font.Bold
+                        color: MConnectService.cameraActive ? Theme.error : Theme.primary
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: MConnectService.toggleCamera()
+                    }
+                }
             }
         }
 
@@ -121,6 +146,31 @@ Rectangle {
                         color: MConnectService.micActive ? Theme.surface : Theme.surfaceVariantText
                     }
                 }
+
+                Rectangle {
+                    visible: MConnectService.connected || MConnectService.micActive
+                    radius: 4
+                    color: MConnectService.micActive
+                        ? Theme.withAlpha(Theme.error, 0.16)
+                        : Theme.withAlpha(Theme.primary, 0.18)
+                    implicitWidth: micActionText.implicitWidth + 14
+                    implicitHeight: 22
+
+                    StyledText {
+                        id: micActionText
+                        anchors.centerIn: parent
+                        text: MConnectService.micActive ? "Stop" : "Start"
+                        font.pixelSize: Theme.fontSizeSmall - 2
+                        font.weight: Font.Bold
+                        color: MConnectService.micActive ? Theme.error : Theme.primary
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: MConnectService.toggleMic()
+                    }
+                }
             }
         }
 
@@ -166,6 +216,30 @@ Rectangle {
                         font.pixelSize: Theme.fontSizeSmall - 2
                         font.weight: Font.Bold
                         color: MConnectService.recordingActive ? Theme.surface : Theme.surfaceVariantText
+                    }
+                }
+
+                Rectangle {
+                    radius: 4
+                    color: MConnectService.recordingActive
+                        ? Theme.withAlpha(Theme.error, 0.16)
+                        : Theme.withAlpha(Theme.primary, 0.18)
+                    implicitWidth: recActionText.implicitWidth + 14
+                    implicitHeight: 22
+
+                    StyledText {
+                        id: recActionText
+                        anchors.centerIn: parent
+                        text: MConnectService.recordingActive ? "Stop" : "Start"
+                        font.pixelSize: Theme.fontSizeSmall - 2
+                        font.weight: Font.Bold
+                        color: MConnectService.recordingActive ? Theme.error : Theme.primary
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: MConnectService.toggleRecord()
                     }
                 }
             }

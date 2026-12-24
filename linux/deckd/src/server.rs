@@ -491,6 +491,50 @@ impl DeckServer {
                                                 let st = crate::actions::screen_share::get_state().await;
                                                 serde_json::json!({ "status": "ok", "screen_share": st })
                                             }
+                                            "mic_toggle" => {
+                                                if crate::runtime_state::get_connected_client_ip().is_none() {
+                                                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
+                                                } else {
+                                                    let enable = !crate::runtime_state::is_mic_active();
+                                                    let msg = WireMessage {
+                                                        msg_type: "event".to_string(),
+                                                        id: None,
+                                                        payload: Some(serde_json::json!({
+                                                            "event_type": "mic_set_enabled",
+                                                            "data": { "enabled": enable },
+                                                        })),
+                                                    };
+                                                    match state_ref.event_tx.send(msg) {
+                                                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested phone mic ON" } else { "Requested phone mic OFF" } }),
+                                                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
+                                                    }
+                                                }
+                                            }
+                                            "camera_toggle" => {
+                                                if crate::runtime_state::get_connected_client_ip().is_none() {
+                                                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
+                                                } else {
+                                                    let enable = !crate::runtime_state::is_camera_active();
+                                                    let msg = WireMessage {
+                                                        msg_type: "event".to_string(),
+                                                        id: None,
+                                                        payload: Some(serde_json::json!({
+                                                            "event_type": "camera_set_enabled",
+                                                            "data": { "enabled": enable },
+                                                        })),
+                                                    };
+                                                    match state_ref.event_tx.send(msg) {
+                                                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested virtual camera ON" } else { "Requested virtual camera OFF" } }),
+                                                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
+                                                    }
+                                                }
+                                            }
+                                            "record_toggle" => {
+                                                match crate::actions::discord::toggle_vc_record().await {
+                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                                                }
+                                            }
                                             _ => serde_json::json!({ "status": "unknown_action" }),
                                         };
                                         let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();

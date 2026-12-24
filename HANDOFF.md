@@ -1,11 +1,55 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-24 17:46:30 IST (DMS State Sync, Bar Badges & Daemon Disconnect Cleanup Fixed & Deployed ✅)
+2026-12-24 17:51:09 IST (Remote Mic/Record/Camera Toggles Added to DMS Bar, Card, Daemon & Android ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔄 Session 2026-12-24 (51) [17:51 IST] — DMS Bar & Card Toggles for Mic, Record & Camera ✅
+
+**Current State:**
+- Session 50 DMS live-sync fixes are committed on `main` as `f65f862` (`fix(dms): live FileView state sync, unconditional WS cleanup, and bar badges`).
+- Clickable toggle buttons for **Camera**, **Mic**, and **Recording** are implemented across `protocol/v1.md`, `linux/deckd`, `android/`, and `dux-plugin/`, built, verified, and deployed on the Linux host. Signed Android APK is ready at `packaging/app-release-signed.apk` (not yet installed on the phone).
+
+**Recent Changes:**
+1. **Protocol (`protocol/v1.md`):** Added Section 15 specifying `mic_set_enabled` and `camera_set_enabled` Daemon → Client events (`{ "enabled": bool }`).
+2. **Linux Daemon (`linux/deckd/`):**
+   - `src/runtime_state.rs`: Added `is_mic_active() -> bool` and `is_camera_active() -> bool`.
+   - `src/server.rs`: Added control-socket IPC handlers `"mic_toggle"`, `"camera_toggle"`, and `"record_toggle"` (sending Daemon → Client events via `state_ref.event_tx` and invoking `discord::toggle_vc_record().await`).
+   - `src/main.rs`: Added `Commands::Toggle { target: ToggleTarget }` (`deckd toggle mic|record|camera`).
+   - `src/actions/wireless_adb.rs`: Fixed flaky `HashMap` ordering assertion in `test_parse_adb_mdns_services_and_matching_serial` to accept either matching TLS port (`46845 | 47000`).
+3. **Android (`android/app/src/main/java/dev/desx/`):**
+   - `model/Protocol.kt`: Added `RemoteToggleEventData(val enabled: Boolean = false)`.
+   - `connection/DeckConnectionManager.kt`: Handled `mic_set_enabled` and `camera_set_enabled` events via `onMicSetEnabledListener` / `onCameraSetEnabledListener`.
+   - `session/DeckSession.kt`: Wired both listeners to `DeckService.setMic(appContext, enabled)` and `DeckService.setCamera(appContext, enabled)`.
+4. **Dux / DMS Plugin (`dux-plugin/`):**
+   - `services/MConnectService.qml`: Added `micToggleProc`, `recordToggleProc`, `cameraToggleProc` and `toggleMic()`, `toggleRecord()`, `toggleCamera()` calling `deckd toggle mic|record|camera`.
+   - `MConnectWidget.qml`: Converted horizontal bar pill **Camera**, **Mic**, and **Recording** icons into clickable `Rectangle` + `MouseArea` toggle buttons (`mouse.accepted = true` so clicks do not open Control Center), visible when `connected` or active (dimmed when off, green/red when active).
+   - `components/HardwareStatusCard.qml`: Added **Start / Stop** toggle buttons on **Virtual Webcam**, **Phone Microphone**, and **Mic Recording** rows.
+
+**Verification & Deployment:**
+- `qmllint dux-plugin/services/MConnectService.qml dux-plugin/MConnectWidget.qml dux-plugin/components/HardwareStatusCard.qml`: **0 errors**.
+- `cargo test --manifest-path linux/deckd/Cargo.toml`: **80 passed; 0 failed** (`0.25s`).
+- `cargo build --release --manifest-path linux/deckd/Cargo.toml`: **0 warnings** (`48.00s`), deployed to `~/.local/bin/deckd`, `deckd.service` restarted (PID `711446`, idle RSS **10,128 KB / ~9.9 MB**), `deckd toggle --help` verified.
+- `android/gradlew -p android testDebugUnitTest assembleRelease` (Java 21): **BUILD SUCCESSFUL** (`1m 39s`, 0 warnings), signed & verified at `packaging/app-release-signed.apk`.
+
+**Decisions & Rationales:**
+- Reused existing headless `DeckService.setMic` / `DeckService.setCamera` entry points so remote toggles from the desktop work without opening `MainActivity`.
+- Set `mouse.accepted = true` on bar pill icon `MouseArea`s so toggling mic/record/camera directly from the bar does not also trigger opening the Control Center popup.
+- Kept `deckd toggle record` purely host-side (`discord::toggle_vc_record()`) so it works immediately even before the updated APK is installed.
+
+**Known Issues & Blockers:**
+- Remote `mic` and `camera` toggles require installing the newly signed `packaging/app-release-signed.apk` on the phone (`adb -s "<serial>" install -r packaging/app-release-signed.apk`).
+
+**Next Steps:**
+1. Install `packaging/app-release-signed.apk` on the phone.
+2. Reload DMS shell so Quickshell picks up the updated `dux-plugin` files.
+3. Verify clicking the bar pill **Camera**, **Mic**, and **Recording** buttons and Control Center **Start / Stop** buttons live.
+4. Commit Session 51 changes when ready.
+
+---
 
 ## 🔄 Session 2026-12-24 (50) [17:46 IST] — DMS Live State Sync & Daemon Disconnect Cleanup Fixed ✅
 

@@ -75,6 +75,12 @@ class DeckSession(context: Context) {
         connectionManager.onAdbWirelessSetEnabledListener = { enabled ->
             handleRemoteWirelessAdbToggle(enabled)
         }
+        connectionManager.onMicSetEnabledListener = { enabled ->
+            DeckService.setMic(appContext, enabled)
+        }
+        connectionManager.onCameraSetEnabledListener = { enabled ->
+            DeckService.setCamera(appContext, enabled)
+        }
     }
 
     private fun handleRemoteWirelessAdbToggle(enabled: Boolean) {

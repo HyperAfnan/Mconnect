@@ -167,31 +167,88 @@ PluginComponent {
                 Layout.alignment: Qt.AlignVCenter
             }
 
-            // Camera Badge (when webcam streaming is active)
-            DIcon {
-                visible: MConnectService.cameraActive
-                name: "videocam"
-                size: Theme.barIconSize(root.barThickness, -4)
-                color: Theme.success
+            // Camera Toggle Button on Bar
+            Rectangle {
+                visible: MConnectService.connected || MConnectService.cameraActive
+                radius: 4
+                color: MConnectService.cameraActive
+                    ? Theme.withAlpha(Theme.success, 0.2)
+                    : "transparent"
+                implicitWidth: Theme.barIconSize(root.barThickness, 2)
+                implicitHeight: Theme.barIconSize(root.barThickness, 2)
                 Layout.alignment: Qt.AlignVCenter
+
+                DIcon {
+                    anchors.centerIn: parent
+                    name: MConnectService.cameraActive ? "videocam" : "videocam_off"
+                    size: Theme.barIconSize(root.barThickness, -4)
+                    color: MConnectService.cameraActive ? Theme.success : Theme.withAlpha(Theme.widgetIconColor, 0.65)
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: mouse => {
+                        mouse.accepted = true;
+                        MConnectService.toggleCamera();
+                    }
+                }
             }
 
-            // Mic Badge (when phone mic is active)
-            DIcon {
-                visible: MConnectService.micActive
-                name: "mic"
-                size: Theme.barIconSize(root.barThickness, -4)
-                color: Theme.success
+            // Mic Toggle Button on Bar
+            Rectangle {
+                visible: MConnectService.connected || MConnectService.micActive
+                radius: 4
+                color: MConnectService.micActive
+                    ? Theme.withAlpha(Theme.success, 0.2)
+                    : "transparent"
+                implicitWidth: Theme.barIconSize(root.barThickness, 2)
+                implicitHeight: Theme.barIconSize(root.barThickness, 2)
                 Layout.alignment: Qt.AlignVCenter
+
+                DIcon {
+                    anchors.centerIn: parent
+                    name: MConnectService.micActive ? "mic" : "mic_off"
+                    size: Theme.barIconSize(root.barThickness, -4)
+                    color: MConnectService.micActive ? Theme.success : Theme.withAlpha(Theme.widgetIconColor, 0.65)
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: mouse => {
+                        mouse.accepted = true;
+                        MConnectService.toggleMic();
+                    }
+                }
             }
 
-            // Recording Badge (when VC/mic recording is active)
-            DIcon {
-                visible: MConnectService.recordingActive
-                name: "fiber_manual_record"
-                size: Theme.barIconSize(root.barThickness, -4)
-                color: Theme.error
+            // Recording Toggle Button on Bar
+            Rectangle {
+                visible: MConnectService.connected || MConnectService.recordingActive
+                radius: 4
+                color: MConnectService.recordingActive
+                    ? Theme.withAlpha(Theme.error, 0.22)
+                    : "transparent"
+                implicitWidth: Theme.barIconSize(root.barThickness, 2)
+                implicitHeight: Theme.barIconSize(root.barThickness, 2)
                 Layout.alignment: Qt.AlignVCenter
+
+                DIcon {
+                    anchors.centerIn: parent
+                    name: "fiber_manual_record"
+                    size: Theme.barIconSize(root.barThickness, -4)
+                    color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.widgetIconColor, 0.65)
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: mouse => {
+                        mouse.accepted = true;
+                        MConnectService.toggleRecord();
+                    }
+                }
             }
         }
     }

@@ -223,6 +223,33 @@ Singleton {
         }
     }
 
+    Process {
+        id: micToggleProc
+        command: ["deckd", "toggle", "mic"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
+        id: recordToggleProc
+        command: ["deckd", "toggle", "record"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
+    Process {
+        id: cameraToggleProc
+        command: ["deckd", "toggle", "camera"]
+        running: false
+        onExited: {
+            Qt.callLater(root.reloadState);
+        }
+    }
+
     function reloadState() {
         try {
             stateWatcher.reload();
@@ -333,6 +360,27 @@ Singleton {
         if (!screenStartProc.running && !screenStopProc.running) {
             screenStopProc.command = ["deckd", "screen", "stop"];
             screenStopProc.running = true;
+        }
+    }
+
+    function toggleMic() {
+        if (!micToggleProc.running) {
+            micToggleProc.command = ["deckd", "toggle", "mic"];
+            micToggleProc.running = true;
+        }
+    }
+
+    function toggleRecord() {
+        if (!recordToggleProc.running) {
+            recordToggleProc.command = ["deckd", "toggle", "record"];
+            recordToggleProc.running = true;
+        }
+    }
+
+    function toggleCamera() {
+        if (!cameraToggleProc.running) {
+            cameraToggleProc.command = ["deckd", "toggle", "camera"];
+            cameraToggleProc.running = true;
         }
     }
 

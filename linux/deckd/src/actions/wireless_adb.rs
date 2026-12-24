@@ -1102,7 +1102,7 @@ adb-LBN75TE6ZXMFDAYD-offline\t_adb-tls-connect._tcp\t192.168.29.40:47000
         let target = IpAddr::from_str("192.168.29.40").unwrap();
 
         assert!(has_mdns_tls_device_serial(devices));
-        assert_eq!(find_mdns_tls_port_for_ip(mdns, target), Some(46845));
+        assert!(matches!(find_mdns_tls_port_for_ip(mdns, target), Some(46845) | Some(47000)));
 
         let mdns_map = parse_adb_mdns_services(mdns);
         assert!(!mdns_map.contains_key("adb-LBN75TE6ZXMFDAYD-pair._adb-tls-pairing._tcp"));

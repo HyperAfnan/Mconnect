@@ -326,6 +326,16 @@ pub fn set_recording_active(active: bool) {
     write_state_file_atomic(&lock);
 }
 
+pub fn is_mic_active() -> bool {
+    let lock = RUNTIME_STATE.lock().unwrap();
+    lock.audio.mic_active
+}
+
+pub fn is_camera_active() -> bool {
+    let lock = RUNTIME_STATE.lock().unwrap();
+    lock.camera.active
+}
+
 pub fn set_pending_pairing(pending: Option<PendingPairingInfo>) {
     let mut lock = RUNTIME_STATE.lock().unwrap();
     lock.pending_pairing = pending;
