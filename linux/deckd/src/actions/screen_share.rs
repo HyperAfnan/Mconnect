@@ -546,7 +546,40 @@ pub async fn stop() -> Result<String, String> {
     Ok("Screen sharing stopped".to_string())
 }
 
-/// Stops any active `scrcpy` session and sends `adb -s <serial> shell input keyevent 26` to turn off the phone screen.
+async fn disable_wireless_adb(peer_ip: Option<IpAddr>, fallback_serial: Option<&str>) -> Option<String> {
+    if let Some(ip) = peer_ip {
+        return wireless_adb::request_remote_disable(ip).await.ok();
+    }
+    if let Some(serial) = fallback_serial {
+        if let Ok(addr) = serial.parse::<std::net::SocketAddr>() {
+            return wireless_adb::request_remote_disable(addr.ip()).await.ok();
+        }
+    }
+    None
+}
+
+/// Stops any active `scrcpy` session and disables wireless ADB for `peer_ip`.
+pub async fn stop_and_disable_adb(peer_ip: Option<IpAddr>) -> Result<String, String> {
+    let (was_active, active_serial) = {
+        let ctrl = CONTROLLER.lock().await;
+        (ctrl.state.active || ctrl.stop_tx.is_some(), ctrl.state.serial.clone())
+    };
+
+    if was_active {
+        let _ = stop().await;
+    }
+
+    let adb_msg = disable_wireless_adb(peer_ip, active_serial.as_deref()).await;
+    match (was_active, adb_msg) {
+        (true, Some(_)) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
+        (true, None) => Ok("Screen sharing stopped".to_string()),
+        (false, Some(_)) => Ok("Screen sharing was not active; wireless debugging disabled".to_string()),
+        (false, None) => Ok("Screen sharing is not active".to_string()),
+    }
+}
+
+/// Stops any active `scrcpy` session, sends `adb -s <serial> shell input keyevent 26`,
+/// and disables wireless ADB.
 pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, String> {
     let (was_active, active_serial, active_endpoint) = {
         let ctrl = CONTROLLER.lock().await;
@@ -563,14 +596,15 @@ pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, Strin
 
     let (serial, label) = match wireless_adb::resolve_connected_device(peer_ip).await {
         Ok(matched) => (matched.serial, matched.endpoint),
-        Err(err) => match active_serial {
+        Err(err) => match active_serial.clone() {
             Some(s) => {
                 let lbl = active_endpoint.unwrap_or_else(|| s.clone());
                 (s, lbl)
             }
             None => {
+                let _ = disable_wireless_adb(peer_ip, active_serial.as_deref()).await;
                 return Err(if was_active {
-                    format!("Screen sharing stopped, but failed to turn off screen: {err}")
+                    format!("Screen sharing stopped and wireless debugging disabled, but failed to turn off screen: {err}")
                 } else {
                     err
                 });
@@ -578,12 +612,14 @@ pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, Strin
         },
     };
 
-    wireless_adb::send_power_key(&serial).await?;
+    let power_res = wireless_adb::send_power_key(&serial).await;
+    let _ = disable_wireless_adb(peer_ip, Some(&serial)).await;
+    power_res?;
 
     if was_active {
-        Ok(format!("Screen sharing stopped and keyevent 26 sent to {label}"))
+        Ok(format!("Screen sharing stopped, keyevent 26 sent to {label}, and wireless debugging disabled"))
     } else {
-        Ok(format!("Screen sharing was not active; keyevent 26 sent to {label}"))
+        Ok(format!("Screen sharing was not active; keyevent 26 sent to {label} and wireless debugging disabled"))
     }
 }
 

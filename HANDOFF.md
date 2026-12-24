@@ -1,11 +1,38 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-24 16:54:00 IST (`deckd screen off` Added & Deployed ✅)
+2026-12-24 16:58:00 IST (`deckd screen stop/off` Now Disable Wireless Debugging ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔌 Session 2026-12-24 (46) [16:58 IST] — Auto-Disable Wireless Debugging on `screen stop` / `screen off` ✅
+
+**Objective:**
+Ensure `deckd screen stop`, `deckd screen off`, and `screen_share_stop` automatically disable wireless debugging when ending a screen-share session (leaving daemon `shutdown()` unchanged so restarting `deckd.service` does not unexpectedly turn off Wireless Debugging).
+
+**Changes Implemented:**
+1. **`linux/deckd/src/actions/screen_share.rs`:**
+   - Added `disable_wireless_adb()` and `stop_and_disable_adb(peer_ip)` (stops `scrcpy`, disconnects host wireless `adb`, sends `adb_wireless_set_enabled { enabled: false }` to phone).
+   - Updated `stop_and_power_off(peer_ip)` to stop `scrcpy`, send `keyevent 26` **first**, and then call `disable_wireless_adb()` (even if `keyevent 26` or device lookup fails).
+2. **`linux/deckd/src/actions/mod.rs`, `src/server.rs`, `src/main.rs`:**
+   - Routed `"screen_share_stop"` and `"screen_stop"` through `stop_and_disable_adb(peer_ip)`.
+   - Updated `ScreenAction::Stop` and `ScreenAction::Off` CLI help text.
+
+**Verification & Deployment:**
+- Rust tests: **80 / 80 passing** (`0.20s`).
+- Release build: **0 warnings**, installed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- Verified `deckd screen --help` reflects updated descriptions; idle RSS **10,140 KB (~9.9 MB)**.
+
+**Notes:**
+- Host-side `adb` disconnect always runs; toggling Android's `adb_wifi_enabled` switch off remotely still requires `WRITE_SECURE_SETTINGS` on the phone (on Realme UI / ColorOS, `persist.sys.permission.enable` must allow it).
+
+**Next Steps:**
+- Live test `deckd screen stop` and `deckd screen off` to confirm `adb` disconnects and Wireless Debugging turns off cleanly.
+- Commit when ready.
+
+---
 
 ## 🔒 Session 2026-12-24 (45) [16:54 IST] — `deckd screen off` Added & Deployed ✅
 

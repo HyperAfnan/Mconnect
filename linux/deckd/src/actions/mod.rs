@@ -111,7 +111,7 @@ pub async fn execute_action_for_peer(
             let ip = peer_ip.ok_or_else(|| "Screen sharing requires an authenticated peer IP".to_string())?;
             screen_share::start_for_peer(ip, params, false).await
         }
-        "screen_share_stop" => screen_share::stop().await,
+        "screen_share_stop" => screen_share::stop_and_disable_adb(peer_ip).await,
         "screen_share_get_state" => {
             let state = screen_share::get_state().await;
             serde_json::to_string(&state).map_err(|e| format!("Failed to serialize state: {e}"))

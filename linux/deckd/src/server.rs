@@ -474,7 +474,8 @@ impl DeckServer {
                                                 }
                                             }
                                             "screen_stop" => {
-                                                match crate::actions::screen_share::stop().await {
+                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                                                match crate::actions::screen_share::stop_and_disable_adb(peer_ip).await {
                                                     Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                                                     Err(err) => serde_json::json!({ "status": "error", "message": err }),
                                                 }

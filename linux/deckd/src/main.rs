@@ -127,9 +127,9 @@ enum ScreenAction {
         #[arg(long)]
         display_spec: Option<String>,
     },
-    /// Stop the active wireless screen-sharing session
+    /// Stop the active wireless screen-sharing session and disable wireless debugging
     Stop,
-    /// Stop screen sharing and send keyevent 26 (power) to turn off the phone screen
+    /// Stop screen sharing, send keyevent 26 (power), and disable wireless debugging
     Off,
     /// Show wireless screen-sharing status
     Status {
