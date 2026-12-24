@@ -406,6 +406,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
         *last = Some(status.clone());
     }
 
+    crate::runtime_state::set_headphone_active(status.is_active_output);
     broadcast_routing_state(&status).await;
     status
 }

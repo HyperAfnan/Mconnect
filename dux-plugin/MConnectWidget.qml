@@ -51,7 +51,7 @@ PluginComponent {
     ccWidgetSecondaryText: {
         if (!MConnectService.daemonRunning) return "Offline";
         if (MConnectService.hasPendingPairing) return "Pairing request";
-        if (MConnectService.connected) return MConnectService.connectedDeviceName || "Connected";
+        if (MConnectService.connected) return MConnectService.clientName || "Connected";
         if (MConnectService.isPairing) return "Pairing...";
         return "Ready";
     }
@@ -149,6 +149,24 @@ PluginComponent {
                 Layout.alignment: Qt.AlignVCenter
             }
 
+            // Screen Share Badge (when scrcpy screen sharing is active)
+            DIcon {
+                visible: MConnectService.screenShareActive
+                name: "screen_share"
+                size: Theme.barIconSize(root.barThickness, -4)
+                color: Theme.success
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Wireless ADB Badge (when wireless debugging is connected)
+            DIcon {
+                visible: MConnectService.adbConnected
+                name: "developer_mode"
+                size: Theme.barIconSize(root.barThickness, -4)
+                color: Theme.success
+                Layout.alignment: Qt.AlignVCenter
+            }
+
             // Camera Badge (when webcam streaming is active)
             DIcon {
                 visible: MConnectService.cameraActive
@@ -164,6 +182,15 @@ PluginComponent {
                 name: "mic"
                 size: Theme.barIconSize(root.barThickness, -4)
                 color: Theme.success
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // Recording Badge (when VC/mic recording is active)
+            DIcon {
+                visible: MConnectService.recordingActive
+                name: "fiber_manual_record"
+                size: Theme.barIconSize(root.barThickness, -4)
+                color: Theme.error
                 Layout.alignment: Qt.AlignVCenter
             }
         }
@@ -192,6 +219,7 @@ PluginComponent {
                 height: 6
                 radius: 3
                 color: {
+                    if (MConnectService.recordingActive) return Theme.error;
                     if (MConnectService.connected) return Theme.success;
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.withAlpha(Theme.widgetIconColor, 0.4);

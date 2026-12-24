@@ -543,10 +543,34 @@ impl DeckServer {
     }
 }
 
+const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
 async fn handle_connection(
     stream: MaybeTlsStream,
     peer_addr: SocketAddr,
     state: Arc<ServerState>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut authenticated_device_id: Option<String> = None;
+    let res = run_ws_session(stream, peer_addr, state, &mut authenticated_device_id).await;
+
+    // Always run teardown & decrement connected_count even on abrupt TCP/TLS errors
+    if authenticated_device_id.is_some() {
+        crate::actions::discord::reconcile_client_disconnect().await;
+        crate::actions::camera::reconcile_client_disconnect().await;
+        crate::actions::notifications::reconcile_client_disconnect().await;
+        crate::actions::wireless_adb::reconcile_client_disconnect().await;
+        crate::runtime_state::set_client_disconnected();
+    }
+
+    info!(peer = %peer_addr, device_id = ?authenticated_device_id, "Client disconnected");
+    res
+}
+
+async fn run_ws_session(
+    stream: MaybeTlsStream,
+    peer_addr: SocketAddr,
+    state: Arc<ServerState>,
+    authenticated_device_id: &mut Option<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     ws_config.max_message_size = Some(64 * 1024); // 64 KB cap for JSON control messages
@@ -554,12 +578,19 @@ async fn handle_connection(
     let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)).await?;
     info!(peer = %peer_addr, "WebSocket handshake completed");
 
-    let mut authenticated_device_id: Option<String> = None;
     let mut event_rx = state.event_tx.subscribe();
     let mut disconnect_rx = state.disconnect_tx.subscribe();
+    let idle_sleep = tokio::time::sleep(WS_IDLE_TIMEOUT);
+    tokio::pin!(idle_sleep);
 
     loop {
         tokio::select! {
+            // Reclaim silently dead / half-open sockets (Android pings every 10s)
+            _ = &mut idle_sleep => {
+                warn!(peer = %peer_addr, device_id = ?authenticated_device_id, "WebSocket idle timeout exceeded; closing stale connection");
+                let _ = ws.close(None).await;
+                break;
+            }
             // Disconnection signal for revoked devices
             Ok(revoked_id) = disconnect_rx.recv() => {
                 if authenticated_device_id.as_deref() == Some(&revoked_id) {
@@ -579,6 +610,7 @@ async fn handle_connection(
             }
             // Incoming client messages
             msg_opt = ws.next() => {
+                idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
                 let msg = match msg_opt {
                     Some(Ok(m)) => m,
                     Some(Err(e)) => return Err(Box::new(e)),
@@ -741,7 +773,7 @@ async fn handle_connection(
 
                                     let reply = WireMessage::pair_response(wire.id, "approved", &permanent_token);
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
-                                    authenticated_device_id = Some(payload.device_id.clone());
+                                    *authenticated_device_id = Some(payload.device_id.clone());
 
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
@@ -800,7 +832,7 @@ async fn handle_connection(
 
                                 if is_trusted {
                                     state.record_auth_success(&peer_addr.ip()).await;
-                                    authenticated_device_id = Some(payload.device_id.clone());
+                                    *authenticated_device_id = Some(payload.device_id.clone());
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
                                         payload.client_name.clone(),
@@ -884,15 +916,6 @@ async fn handle_connection(
         }
     }
 
-    if authenticated_device_id.is_some() {
-        crate::actions::discord::reconcile_client_disconnect().await;
-        crate::actions::camera::reconcile_client_disconnect().await;
-        crate::actions::notifications::reconcile_client_disconnect().await;
-        crate::actions::wireless_adb::reconcile_client_disconnect().await;
-        crate::runtime_state::set_client_disconnected();
-    }
-
-    info!(peer = %peer_addr, device_id = ?authenticated_device_id, "Client disconnected");
     Ok(())
 }
 

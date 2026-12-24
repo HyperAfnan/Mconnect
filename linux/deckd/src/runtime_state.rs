@@ -36,6 +36,8 @@ impl Default for CameraRuntimeInfo {
 pub struct AudioRuntimeInfo {
     pub mic_active: bool,
     pub headphone_active: bool,
+    #[serde(default)]
+    pub recording_active: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -281,6 +283,7 @@ pub fn set_client_disconnected() {
         lock.client = None;
         lock.camera.active = false;
         lock.audio.mic_active = false;
+        lock.audio.recording_active = false;
     }
     lock.last_updated = now_secs();
     write_state_file_atomic(&lock);
@@ -305,7 +308,20 @@ pub fn set_mic_active(active: bool) {
 
 pub fn set_headphone_active(active: bool) {
     let mut lock = RUNTIME_STATE.lock().unwrap();
+    if lock.audio.headphone_active == active {
+        return;
+    }
     lock.audio.headphone_active = active;
+    lock.last_updated = now_secs();
+    write_state_file_atomic(&lock);
+}
+
+pub fn set_recording_active(active: bool) {
+    let mut lock = RUNTIME_STATE.lock().unwrap();
+    if lock.audio.recording_active == active {
+        return;
+    }
+    lock.audio.recording_active = active;
     lock.last_updated = now_secs();
     write_state_file_atomic(&lock);
 }
@@ -416,6 +432,14 @@ mod tests {
             assert_eq!(lock.last_clipboard_snippet.as_deref(), Some("Short snippet"));
         }
 
+        set_recording_active(true);
+        set_headphone_active(true);
+        {
+            let lock = RUNTIME_STATE.lock().unwrap();
+            assert!(lock.audio.recording_active);
+            assert!(lock.audio.headphone_active);
+        }
+
         set_client_disconnected();
         {
             let lock = RUNTIME_STATE.lock().unwrap();
@@ -423,6 +447,7 @@ mod tests {
             assert_eq!(lock.connected_count, 0);
             assert!(lock.client.is_none());
             assert!(!lock.camera.active);
+            assert!(!lock.audio.recording_active);
         }
     }
 

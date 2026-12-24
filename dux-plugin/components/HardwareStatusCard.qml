@@ -124,6 +124,53 @@ Rectangle {
             }
         }
 
+        // Mic Recording Row
+        Rectangle {
+            Layout.fillWidth: true
+            height: 38
+            radius: Theme.cornerRadius
+            color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
+            border.color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.35) : "transparent"
+            border.width: 1
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spacingM
+                anchors.rightMargin: Theme.spacingM
+                spacing: Theme.spacingS
+
+                DIcon {
+                    name: "fiber_manual_record"
+                    size: 18
+                    color: MConnectService.recordingActive ? Theme.error : Theme.surfaceVariantText
+                }
+
+                StyledText {
+                    text: "Mic Recording"
+                    font.pixelSize: Theme.fontSizeSmall
+                    font.weight: Font.Medium
+                    color: Theme.surfaceText
+                    Layout.fillWidth: true
+                }
+
+                Rectangle {
+                    radius: 4
+                    color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
+                    implicitWidth: recText.implicitWidth + 12
+                    implicitHeight: 20
+
+                    StyledText {
+                        id: recText
+                        anchors.centerIn: parent
+                        text: MConnectService.recordingActive ? "REC" : "OFF"
+                        font.pixelSize: Theme.fontSizeSmall - 2
+                        font.weight: Font.Bold
+                        color: MConnectService.recordingActive ? Theme.surface : Theme.surfaceVariantText
+                    }
+                }
+            }
+        }
+
         // Wireless ADB Row
         Rectangle {
             id: adbRow
@@ -187,6 +234,7 @@ Rectangle {
                             anchors.centerIn: parent
                             text: {
                                 if (MConnectService.adbConnected) return "CONNECTED";
+                                if (MConnectService.adbState === "pairing") return "PAIRING";
                                 if (adbRow.isBusy) return "CONNECTING";
                                 if (MConnectService.adbState === "permission_required") return "SETUP";
                                 if (MConnectService.adbState === "pair_required") return "PAIR";
@@ -547,9 +595,13 @@ Rectangle {
                     }
 
                     StyledText {
-                        text: "Synced"
+                        text: {
+                            if (!MConnectService.connected) return "Offline";
+                            if (MConnectService.lastClipboardSnippet.length > 0) return "Active";
+                            return "Ready";
+                        }
                         font.pixelSize: Theme.fontSizeSmall - 2
-                        color: Theme.primary
+                        color: MConnectService.connected ? Theme.primary : Theme.surfaceVariantText
                     }
                 }
 

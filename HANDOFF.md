@@ -1,11 +1,37 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-24 17:13:00 IST (All 5 Action Quick Settings Tiles Built & Signed ✅)
+2026-12-24 17:46:30 IST (DMS State Sync, Bar Badges & Daemon Disconnect Cleanup Fixed & Deployed ✅)
 
 > ⚠️ **Read `bugs.md` before starting work.**
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+
+## 🔄 Session 2026-12-24 (50) [17:46 IST] — DMS Live State Sync & Daemon Disconnect Cleanup Fixed ✅
+
+**Root Causes Fixed:**
+1. **Stale DMS UI (`dux-plugin/services/MConnectService.qml`):** `reloadState()` called `stateWatcher.text()` without `reload()` or `blockAllReads: true`, atomic `fs::rename()` can drop `inotify` watches, and `retryTimer` stopped permanently once `daemonRunning` became `true`.
+2. **Leaked `connected_count` & skipped teardown (`linux/deckd/src/server.rs`):** Early `?`/`return Err` exits on `ws.next()` / `ws.send()` skipped `set_client_disconnected()` and all `reconcile_client_disconnect()` hooks (explaining `connected_count: 5` for 1 `ESTAB` socket).
+3. **Missing runtime state tracking (`runtime_state.rs`, `discord.rs`, `audio_router.rs`):** `recording_active` wasn't tracked and `set_headphone_active()` was never called.
+4. **DMS UI bugs & missing badges (`MConnectWidget.qml`, `HardwareStatusCard.qml`):** Undefined `connectedDeviceName` property, `"CONNECTING"` label during `"pairing"`, hardcoded `"Synced"` Clipboard badge, missing **Mic Recording** row, and missing **Screen Share** / **Wireless ADB** / **Recording** bar pill icons.
+
+**Changes Implemented:**
+1. **`linux/deckd/src/server.rs`:** Split `handle_connection()` / `run_ws_session()` so disconnect teardown & `set_client_disconnected()` run unconditionally on `Ok` and `Err`; added `45s` idle read timeout on `ws.next()`.
+2. **`linux/deckd/src/runtime_state.rs`, `discord.rs`, `audio_router.rs`:** Added `recording_active` (cleared on `connected_count == 0`), change-guarded `set_headphone_active()` / `set_recording_active()`, wired both callers, and extended `test_runtime_state_transitions`.
+3. **`dux-plugin/services/MConnectService.qml`:** Enabled `blockAllReads: true`, called `stateWatcher.reload()` before `text()`, deduplicated via `lastStateRaw`, kept lightweight `1500ms` refresh timer active, and exposed `recordingActive`.
+4. **`dux-plugin/MConnectWidget.qml` & `components/HardwareStatusCard.qml`:** Fixed `connectedDeviceName` → `clientName`; added `screen_share`, `developer_mode`, and `fiber_manual_record` bar pill badges (plus red vertical-pill dot while recording); added **Mic Recording** row; added `"PAIRING"` badge; made Clipboard Sync status reactive (`Active`/`Ready`/`Offline`).
+
+**Verification & Deployment:**
+- `qmllint`: **0 errors** across all modified QML files.
+- Rust tests: **80 / 80 passing** (`0.21s`).
+- Release build: **0 warnings**, deployed to `~/.local/bin/deckd`, `deckd.service` restarted cleanly.
+- Live verification: `deckd-state.json` shows `"connected_count": 1` (matches single `ESTAB` socket on `:8765`), `"headphone_active": true`, `"recording_active": false`, idle RSS **10,648 KB (~10.4 MB)**.
+
+**Next Steps:**
+- Reload DMS shell once so Quickshell loads the updated `MConnectService.qml` singleton, then verify bar icons & Control Center rows update live during Screen Share, ADB, Mic, Recording, and Camera toggles.
+- Commit when ready.
+
+---
 
 ## 🔳 Session 2026-12-24 (49) [17:13 IST] — 4 Remaining Quick Settings Tiles Added & APK Signed ✅
 

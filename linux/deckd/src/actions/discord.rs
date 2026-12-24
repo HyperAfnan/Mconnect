@@ -364,6 +364,7 @@ pub async fn start_vc_record() -> Result<String, String> {
 
     *lock = Some(child);
     IS_RECORDING.store(true, Ordering::SeqCst);
+    crate::runtime_state::set_recording_active(true);
 
     let notif_msg = if is_phone_mic {
         "Recording Discord VC + Phone Mic (streaming 10s chunks to phone)"
@@ -418,6 +419,7 @@ async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> 
     };
 
     IS_RECORDING.store(false, Ordering::SeqCst);
+    crate::runtime_state::set_recording_active(false);
 
     // Send 'q' to stdin to finalize ffmpeg gracefully
     if let Some(mut stdin) = child.stdin.take() {

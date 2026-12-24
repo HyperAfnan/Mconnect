@@ -13,21 +13,23 @@ Singleton {
     }
 
     property var stateData: ({})
+    property string lastStateRaw: ""
 
     FileView {
         id: stateWatcher
         path: root.stateFilePath
+        blockAllReads: true
         watchChanges: true
         printErrors: false
         onFileChanged: root.reloadState()
     }
 
-    // Timer fallback in case file is created/recreated after initial load
+    // Periodic tmpfs refresh fallback so atomic rename() replacing the inode can never freeze UI
     Timer {
         id: retryTimer
-        interval: 3000
+        interval: 1500
         repeat: true
-        running: !root.daemonRunning
+        running: true
         onTriggered: root.reloadState()
     }
 
@@ -45,6 +47,7 @@ Singleton {
     readonly property int cameraFps: (stateData && stateData.camera && stateData.camera.fps) ? stateData.camera.fps : 30
 
     readonly property bool micActive: (stateData && stateData.audio && stateData.audio.mic_active) ? true : false
+    readonly property bool recordingActive: (stateData && stateData.audio && stateData.audio.recording_active) ? true : false
     readonly property bool headphoneActive: (stateData && stateData.audio && stateData.audio.headphone_active) ? true : false
     readonly property var wirelessAdb: (stateData && stateData.wireless_adb) ? stateData.wireless_adb : null
     readonly property bool adbEnabled: (wirelessAdb && wirelessAdb.enabled) ? true : false
@@ -222,9 +225,11 @@ Singleton {
 
     function reloadState() {
         try {
+            stateWatcher.reload();
             const raw = stateWatcher.text();
-            if (raw && raw.trim().length > 0) {
+            if (raw && raw.trim().length > 0 && raw !== root.lastStateRaw) {
                 root.stateData = JSON.parse(raw);
+                root.lastStateRaw = raw;
             }
         } catch (e) {
             // File might be mid-write or empty briefly
