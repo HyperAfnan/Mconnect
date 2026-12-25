@@ -1,11 +1,37 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 04:20:30 IST (Fixed All Remaining Dux Plugin Issues: `#49`, `#51`, `#52`, `#53`, `#88`)
+2026-12-26 04:34:00 IST (Fixed `#56`, `#57`, `#58`: R8 Minification 14M→2.4M, Install/Uninstall Scripts, Repo Hygiene & Tests)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`, local), W4-B03 (`#50`), W4-B04 (`#51`, local), W4-B05 (`#52`, local), W4-B06 (`#53`, local), A12 (`#88`, local), `#92`**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`, `#50`, `#92` closed; `#49`, `#51`, `#52`, `#53`, `#88` fixed locally).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`–`#53`, `#88`, `#92` closed; `#56`–`#58` fixed locally).
+
+## 📦 Session 2026-12-26 (70) [04:34 IST] — Fixed `#56`, `#57`, `#58`: R8 Minification, Packaging Scripts & Repo Hygiene
+
+**Current State:**
+- Fixed `#56`, `#57`, and `#58` locally (not committed/pushed yet). Previous Dux batch `#49`, `#51`, `#52`, `#53`, `#88` committed as `9555b25` and closed on GitHub (zero open `severity:critical` and zero open `area:dux` issues).
+- **Verified:**
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL** (`1m 56s`), including `minifyReleaseWithR8`, `lintVitalRelease`, and `OggOpusStitcherTest`. Release APK shrunk from **`14M` → `2.4M`** (83% reduction).
+  - `bash -n packaging/install.sh packaging/uninstall.sh`, `--help`, and isolated temp-`HOME` `install.sh --prebuilt --with-dux-plugin` → `uninstall.sh` (preserves config) → `uninstall.sh --purge-config` all passed.
+  - `./android/gradlew` works cleanly without `android/gradle/wrapper/gradle-wrapper/`.
+
+**Recent Changes:**
+1. **`android/app/build.gradle.kts` & `android/app/proguard-rules.pro` (`#56`):**
+   - Enabled `isMinifyEnabled = true` and `isShrinkResources = true` on `release` (signingConfig & versioning already wired in Session 59).
+   - Added keep rules for `SourceFile`/`LineNumberTable`, `kotlinx.serialization`, `dev.desx.model.**`, `PairedDeck`/`DiscoveredDeck`, and Tink/Crypto, plus `-dontwarn` for optional OkHttp/Okio/Tink `KeysDownloader` deps.
+2. **`packaging/install.sh` & `packaging/uninstall.sh` (`#57`):**
+   - Added non-blocking runtime dependency checks (`pactl`, `wl-paste`, `wl-copy`, `ffmpeg`, `scrcpy`, `adb`, `v4l2loopback`) + required `cargo` check when building from source, `--with-dux-plugin`, and `--help` while preserving `--prebuilt` auto-detect.
+   - Added `packaging/uninstall.sh` stopping/disabling `mconnect.service`, removing binary/unit/PipeWire config and symlink-only Dux plugin, preserving `~/.config/deck/` by default (`--purge-config` removes it).
+3. **Repo hygiene & tests (`#58`):**
+   - Removed `agents.md` symlink, leftover `android/gradle/wrapper/gradle-wrapper/` directory, and `.agents/skills/unslop/` directory (per user request).
+   - Widened pure stream helpers in `OggOpusStitcher.kt` to `internal` and added `android/app/src/test/java/dev/desx/audio/OggOpusStitcherTest.kt` (4 tests covering parsing, header detection, CRC-32, and multi-chunk unification).
+
+**Next Steps:**
+1. Commit/push with `Fixes #56`, `Fixes #57`, `Fixes #58` and verify all 3 close on GitHub.
+2. Smoke-test an installed R8-minified signed release APK on `realme RMX3868` before cutting `v0.1.0` (verify pairing, EncryptedSharedPreferences persistence, WebSocket JSON, camera, and mic).
+
+---
 
 ## 🧩 Session 2026-12-26 (69) [04:20 IST] — Fixed All Remaining Dux Issues (`#49`, `#51`, `#52`, `#53`, `#88`)
 

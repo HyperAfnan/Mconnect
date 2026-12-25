@@ -142,7 +142,7 @@ object OggOpusStitcher {
      * Retains OpusHead & OpusTags from chunk 0, strips them from chunks 1..N,
      * unifies serial numbers, offsets granule positions, and updates page sequence numbers & CRC32.
      */
-    private fun tryUnifyStreams(files: List<File>, outputStream: OutputStream): Boolean {
+    internal fun tryUnifyStreams(files: List<File>, outputStream: OutputStream): Boolean {
         return try {
             var targetSerial = 0
             var globalSeq = 0
@@ -240,7 +240,7 @@ object OggOpusStitcher {
     /**
      * Determines whether an Ogg page is an OpusHead or OpusTags header page.
      */
-    private fun isOpusHeaderPage(page: ByteArray): Boolean {
+    internal fun isOpusHeaderPage(page: ByteArray): Boolean {
         if (page.size < 35) return false
         val headerType = page[5].toInt() and 0xFF
         if ((headerType and 0x02) != 0) return true // BOS page is OpusHead
@@ -259,7 +259,7 @@ object OggOpusStitcher {
     /**
      * Parses contiguous Ogg pages from raw binary data.
      */
-    private fun parseOggPages(data: ByteArray): List<ByteArray> {
+    internal fun parseOggPages(data: ByteArray): List<ByteArray> {
         val pages = mutableListOf<ByteArray>()
         var pos = 0
         while (pos + 27 <= data.size) {
@@ -291,14 +291,14 @@ object OggOpusStitcher {
         return pages
     }
 
-    private fun recalculateCrc(page: ByteArray) {
+    internal fun recalculateCrc(page: ByteArray) {
         // Zero checksum field (bytes 22..25) before computing CRC
         setIntLE(page, 22, 0)
         val crc = calculateCrc(page, 0, page.size)
         setIntLE(page, 22, crc)
     }
 
-    private fun calculateCrc(bytes: ByteArray, offset: Int, length: Int): Int {
+    internal fun calculateCrc(bytes: ByteArray, offset: Int, length: Int): Int {
         var crc = 0
         for (i in offset until (offset + length)) {
             val b = bytes[i].toInt() and 0xFF
@@ -307,21 +307,21 @@ object OggOpusStitcher {
         return crc
     }
 
-    private fun getIntLE(b: ByteArray, offset: Int): Int {
+    internal fun getIntLE(b: ByteArray, offset: Int): Int {
         return (b[offset].toInt() and 0xFF) or
                 ((b[offset + 1].toInt() and 0xFF) shl 8) or
                 ((b[offset + 2].toInt() and 0xFF) shl 16) or
                 ((b[offset + 3].toInt() and 0xFF) shl 24)
     }
 
-    private fun setIntLE(b: ByteArray, offset: Int, value: Int) {
+    internal fun setIntLE(b: ByteArray, offset: Int, value: Int) {
         b[offset] = (value and 0xFF).toByte()
         b[offset + 1] = ((value ushr 8) and 0xFF).toByte()
         b[offset + 2] = ((value ushr 16) and 0xFF).toByte()
         b[offset + 3] = ((value ushr 24) and 0xFF).toByte()
     }
 
-    private fun getLongLE(b: ByteArray, offset: Int): Long {
+    internal fun getLongLE(b: ByteArray, offset: Int): Long {
         var result = 0L
         for (i in 0 until 8) {
             result = result or ((b[offset + i].toLong() and 0xFFL) shl (i * 8))
@@ -329,7 +329,7 @@ object OggOpusStitcher {
         return result
     }
 
-    private fun setLongLE(b: ByteArray, offset: Int, value: Long) {
+    internal fun setLongLE(b: ByteArray, offset: Int, value: Long) {
         for (i in 0 until 8) {
             b[offset + i] = ((value ushr (i * 8)) and 0xFFL).toByte()
         }
