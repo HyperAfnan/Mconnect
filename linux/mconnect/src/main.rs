@@ -237,11 +237,11 @@ async fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    // Determine config directory (~/.config/deck)
-    let config_dir = match Config::default_config_dir() {
+    // Determine config directory (parent of --config <FILE>, or ~/.config/deck)
+    let config_dir = match Config::resolve_config_dir(cli.config.as_deref()) {
         Ok(dir) => dir,
         Err(e) => {
-            eprintln!("Error determining user configuration directory: {e}");
+            eprintln!("Error determining configuration directory: {e}");
             return ExitCode::FAILURE;
         }
     };

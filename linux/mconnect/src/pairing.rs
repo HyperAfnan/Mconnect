@@ -10,23 +10,42 @@ use uuid::Uuid;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-/// Writes a string to disk with restrictive 0600 permissions on Unix systems.
+/// Atomically writes a string to disk with restrictive 0600 permissions on Unix systems.
 pub fn write_secure_file(path: &Path, content: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("mconnect");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4().simple()));
+
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
 
     #[cfg(unix)]
     options.mode(0o600);
 
-    let mut file = options.open(path)?;
-    use std::io::Write;
-    file.write_all(content.as_bytes())?;
-    file.flush()?;
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = options.open(&tmp_path)?;
+        use std::io::Write;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
 
-    #[cfg(unix)]
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        #[cfg(unix)]
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
 
-    Ok(())
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+
+    write_res
 }
 
 /// Compares two strings in constant time to prevent timing side-channel attacks.

@@ -280,6 +280,18 @@ impl Config {
         Ok(Self::default_config_dir()?.join("config.toml"))
     }
 
+    /// Resolves the directory holding config, identity, trusted devices, pairing state, and TLS certs.
+    /// Uses the parent directory of `--config <FILE>` when provided, falling back to `~/.config/deck`.
+    pub fn resolve_config_dir(custom_path: Option<&Path>) -> Result<PathBuf, ConfigError> {
+        match custom_path {
+            Some(path) => match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+                _ => Ok(PathBuf::from(".")),
+            },
+            None => Self::default_config_dir(),
+        }
+    }
+
     pub fn load_or_create(custom_path: Option<&Path>) -> Result<(Self, PathBuf), ConfigError> {
         let config_path = match custom_path {
             Some(p) => p.to_path_buf(),
@@ -329,6 +341,18 @@ mod tests {
 
         dev.friendly_name = Some("CustomMachine".to_string());
         assert_eq!(dev.resolved_name(), "CustomMachine");
+    }
+
+    #[test]
+    fn test_resolve_config_dir() {
+        let custom = Config::resolve_config_dir(Some(Path::new("/tmp/mconnect-alt/custom.toml"))).unwrap();
+        assert_eq!(custom, PathBuf::from("/tmp/mconnect-alt"));
+
+        let bare = Config::resolve_config_dir(Some(Path::new("custom.toml"))).unwrap();
+        assert_eq!(bare, PathBuf::from("."));
+
+        let default_dir = Config::resolve_config_dir(None).unwrap();
+        assert_eq!(default_dir, Config::default_config_dir().unwrap());
     }
 
     #[test]

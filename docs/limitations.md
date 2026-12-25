@@ -17,7 +17,9 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > (`#17`), exported widget `TOGGLE_*` actions (`#48`), Dux plugin CLI error handling/bar parity (`#49`–`#53`, `#88`), and
 > wireless ADB spaced mDNS parsing (`#92`), fail-closed TLS startup (`#8`), malformed unauthenticated JSON/`hello`/
 > `pair_request` `auth_error` + rate limiting (`#3`), closing sockets on `PAIRING_DENIED` (`#10`), auth-gated `event_tx`
-> subscription (`#37`), and separate unexported `WidgetActionReceiver` (`#86`).
+> subscription (`#37`), separate unexported `WidgetActionReceiver` (`#86`), unauthenticated `ping` rejection &
+> `10s` handshake timeout (`#9`), atomic `trusted_devices.toml` writes & safe revocation `mtime` tracking (`#11`),
+> control-socket JSON error reply & `5s` read timeout (`#13`), and `--config` directory derivation (`#4`).
 
 ---
 
@@ -25,8 +27,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| Unauthenticated `ping` answered and resets idle timeout | Unauthenticated sockets can stay open by sending JSON pings | Keep daemon on a private LAN (`allow_only_private_network = true`) | [#9](https://github.com/HyperAfnan/Mconnect/issues/9) |
-| Revocation reload updates `mtime` before parse succeeds | Transient TOML parse failure can delay reload until next write | Re-save `trusted_devices.toml` if a reload error is logged | [#11](https://github.com/HyperAfnan/Mconnect/issues/11) |
 | Non-volatile TLS pinning fields on Android | Potential cross-thread visibility race on reconnect | Reconnect if a pinning mismatch occurs immediately after pairing | [#12](https://github.com/HyperAfnan/Mconnect/issues/12) |
 | Self-signed cert uses `1975–4096` validity & default CN | Cosmetic certificate metadata quirk; pinning still protects identity | None | [#16](https://github.com/HyperAfnan/Mconnect/issues/16) |
 | Default bind is `0.0.0.0`; UDP discovery ignores `server.bind_address` | Reachable on all local interfaces (filtered by `is_trusted_peer_ip()`) | Restrict ports `8765`/`8766` via firewall | [#7](https://github.com/HyperAfnan/Mconnect/issues/7) |
@@ -37,9 +37,7 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| `mconnect --config <file>` ignores custom dir for state/TLS/identity | Secondary config files still share `~/.config/deck/` for keys/state | Run under separate `XDG_CONFIG_HOME` when testing | [#4](https://github.com/HyperAfnan/Mconnect/issues/4) |
 | Multi-client runtime state corruption & cross-session teardown | Disconnecting one phone can interfere with shared runtime/feature state | Pair/connect one active phone at a time | [#5](https://github.com/HyperAfnan/Mconnect/issues/5) |
-| Control socket silently drops malformed JSON / lacks timeout | Stalled local clients can hang a reader task | Local `0600` socket only | [#13](https://github.com/HyperAfnan/Mconnect/issues/13) |
 | Last clipboard snippet persists on disk while disconnected | `mconnect-state.json` keeps last 80-char preview until overwritten | Avoid copying secrets while sync is active | [#14](https://github.com/HyperAfnan/Mconnect/issues/14), [#43](https://github.com/HyperAfnan/Mconnect/issues/43) |
 
 ## Camera, Audio & Recording

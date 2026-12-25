@@ -83,8 +83,8 @@ On `SIGINT` or `SIGTERM`:
 
 ## 3. CLI Command Reference
 
-`mconnect` uses `clap` with global flag `-c, --config <FILE>` (note: `--config` currently still resolves state/TLS/identity
-from the default config directory — tracked in [#4](https://github.com/HyperAfnan/Mconnect/issues/4)):
+`mconnect` uses `clap` with global flag `-c, --config <FILE>` (which derives the config directory for identity,
+trusted devices, pairing state, and TLS certificates from the parent directory of `<FILE>`):
 
 | Command | Subcommands / Flags | Description |
 |---|---|---|

@@ -1,11 +1,37 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 05:04:00 IST (Closed `#86`, fixed Batch 1 `#8`, `#3`, `#10`, `#37` — deployed locally, awaiting push)
+2026-12-26 05:08:00 IST (Fixed Batch 2 `#4`, `#9`, `#11`, `#13` — deployed locally, awaiting push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 `#8`, `#3`, `#10`, `#37` (local)**.
-> **Confirmed Open:** Remaining 54 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 2–17 (next up: **B2**: `#9`, `#11`, `#13`, `#4`).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local)**.
+> **Confirmed Open:** Remaining 50 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 3–17 (next up: **B3**: `#5`, `#14`, `#7`, `#16`).
+
+## 🔒 Session 2026-12-26 (74) [05:08 IST] — Fixed Batch 2 (`#4`, `#9`, `#11`, `#13`)
+
+**Current State:**
+- Fixed Batch 2 (`#4`, `#9`, `#11`, `#13`) across `config.rs`, `main.rs`, `pairing.rs`, and `server.rs`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **100 passed, 0 failed, 1 ignored** (`1.03s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (`42` pre-existing bin warnings; `0` new warnings).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`41.17s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service`; live smoke tests passed for `#4` (`--config <tmp>/custom.toml` isolated identity/paired count) and `#13` (immediate JSON error on invalid control-socket input).
+- **Push status:** Committed **locally only** (`main` now **2 commits ahead of `origin/main`**, not pushed).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/config.rs` & `linux/mconnect/src/main.rs` (`#4`):** Added `Config::resolve_config_dir(custom_path)` deriving the directory from `--config <FILE>` parent (`.` for bare filenames, `~/.config/deck` when unset) and switched `main.rs` to use it. Added `test_resolve_config_dir`.
+2. **`linux/mconnect/src/pairing.rs` & `linux/mconnect/src/server.rs` (`#11`):** Converted `write_secure_file()` to atomic temp-file (`0600`, `create_new`, `sync_all`) + `rename()` (cleaning up on error). Updated `reload_trusted_if_modified()` to read/parse `trusted_devices.toml` directly without holding `last_trusted_mtime`, leaving cached `mtime` and in-memory trust untouched on read/parse failure and advancing `mtime` monotonically only after swap. Added `test_reload_trusted_devices_keeps_old_mtime_on_parse_failure`.
+3. **`linux/mconnect/src/server.rs` (`#13`):** Extracted `handle_control_client()` with `CONTROL_SOCKET_READ_TIMEOUT = 5s`, returning `{"status":"error","message":"Invalid JSON request"}` on parse failure and `{"status":"error","message":"Read timeout"}` on timeout before closing. Added `test_control_socket_rejects_invalid_json_and_times_out`.
+4. **`linux/mconnect/src/server.rs` (`#9`):** Added `WS_AUTH_TIMEOUT = 10s` (switched to `WS_IDLE_TIMEOUT = 45s` on auth), stopped resetting `idle_sleep` on unauthenticated frames, rejected unauthenticated JSON `ping` with `UNAUTHORIZED` + close, and ignored unauthenticated WS-level `Message::Ping`. Updated `test_event_rx_subscribed_only_after_auth` and added `test_unauth_ping_rejected_and_closes_socket`.
+5. **Docs synced:** Updated `docs/daemon.md` (`#4`) and `docs/limitations.md` (moved `#4`, `#9`, `#11`, `#13` to resolved).
+
+**Next Steps:**
+1. Continue with **Batch 3 (`#5`, `#14`, `#7`, `#16`)**: multi-client state corruption/teardown, clear clipboard snippet on disconnect, UDP discovery `bind_address`, and TLS cert validity/CN.
+2. Push `main` only when the user asks (will auto-close `#8`, `#3`, `#10`, `#37`, `#4`, `#9`, `#11`, `#13`).
+
+**Known Issues & Blockers:**
+- Pre-existing `42` bin clippy warnings unchanged.
+- Remaining 50 non-doc GitHub issues open across Batches 3–17.
 
 ## 🔒 Session 2026-12-26 (73) [05:04 IST] — Closed `#86`, Fixed Batch 1 (`#8`, `#3`, `#10`, `#37`)
 

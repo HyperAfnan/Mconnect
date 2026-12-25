@@ -164,20 +164,27 @@ impl ServerState {
             Err(_) => return Vec::new(),
         };
 
-        let mut last_mtime_lock = self.last_trusted_mtime.lock().await;
-        if let Some(last) = *last_mtime_lock {
-            if mtime <= last {
-                return Vec::new();
+        {
+            let last_mtime_lock = self.last_trusted_mtime.lock().await;
+            if let Some(last) = *last_mtime_lock {
+                if mtime <= last {
+                    return Vec::new();
+                }
             }
         }
 
-        // File was modified or loaded for the first time
-        *last_mtime_lock = Some(mtime);
+        let content = match std::fs::read_to_string(&trusted_path) {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(error = %e, "Failed to read modified trusted devices; will retry on next tick");
+                return Vec::new();
+            }
+        };
 
-        let (new_trusted, _) = match TrustedDevices::load_or_create(&self.config_dir) {
+        let new_trusted: TrustedDevices = match toml::from_str(&content) {
             Ok(t) => t,
             Err(e) => {
-                warn!(error = %e, "Failed to reload modified trusted devices");
+                warn!(error = %e, "Failed to parse modified trusted devices; keeping previous trust list and retrying");
                 return Vec::new();
             }
         };
@@ -191,6 +198,14 @@ impl ServerState {
 
         *trusted_lock = new_trusted;
         crate::runtime_state::update_paired_count(trusted_lock.devices.len());
+        drop(trusted_lock);
+
+        {
+            let mut last_mtime_lock = self.last_trusted_mtime.lock().await;
+            if last_mtime_lock.is_none_or(|prev| mtime > prev) {
+                *last_mtime_lock = Some(mtime);
+            }
+        }
 
         for revoked in &revoked_ids {
             warn!(device_id = %revoked, "Device authorization revoked; disconnecting active sessions");
@@ -387,163 +402,14 @@ impl DeckServer {
                             let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
                         }
                         info!(path = %sock_path.display(), "Control socket listening");
-                        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
                         loop {
                             if let Ok((stream, _)) = listener.accept().await {
                                 let state_ref = Arc::clone(&control_state);
-                                tokio::spawn(async move {
-                                    let (reader, mut writer) = stream.into_split();
-                                    let mut lines = BufReader::new(reader).lines();
-                                    while let Ok(Some(line)) = lines.next_line().await {
-                                        let parsed: serde_json::Value = match serde_json::from_str(&line) {
-                                            Ok(v) => v,
-                                            Err(_) => continue,
-                                        };
-                                        let action = parsed.get("action").and_then(|a| a.as_str()).unwrap_or("");
-                                        let resp = match action {
-                                            "approve" => {
-                                                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
-                                                let ok = match req_id {
-                                                    Some(id) => state_ref.resolve_pending_pairing(id, true).await,
-                                                    None => state_ref.resolve_first_pending_pairing(true).await.is_some(),
-                                                };
-                                                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
-                                            }
-                                            "deny" => {
-                                                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
-                                                let ok = match req_id {
-                                                    Some(id) => state_ref.resolve_pending_pairing(id, false).await,
-                                                    None => state_ref.resolve_first_pending_pairing(false).await.is_some(),
-                                                };
-                                                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
-                                            }
-                                            "list_pending" => {
-                                                let pending = state_ref.list_pending_pairings().await;
-                                                serde_json::json!({ "status": "ok", "pending": pending })
-                                            }
-                                            "get_fingerprint" => {
-                                                serde_json::json!({ "status": "ok", "fingerprint": state_ref.cert_fingerprint })
-                                            }
-                                            "adb_connect" => {
-                                                match crate::runtime_state::get_connected_client_ip() {
-                                                    Some(ip) => match crate::actions::wireless_adb::request_remote_enable(ip).await {
-                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                    },
-                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
-                                                }
-                                            }
-                                            "adb_disconnect" => {
-                                                match crate::runtime_state::get_connected_client_ip() {
-                                                    Some(ip) => match crate::actions::wireless_adb::request_remote_disable(ip).await {
-                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                    },
-                                                    None => {
-                                                        let st = crate::actions::wireless_adb::get_state(None).await;
-                                                        if let Some(ep) = st.endpoint.as_deref() {
-                                                            if let Ok(addr) = ep.parse::<SocketAddr>() {
-                                                                let _ = crate::actions::wireless_adb::disconnect_for_peer(addr.ip()).await;
-                                                            }
-                                                        }
-                                                        serde_json::json!({ "status": "ok", "message": "Wireless ADB disconnected" })
-                                                    }
-                                                }
-                                            }
-                                            "adb_status" => {
-                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
-                                                let st = crate::actions::wireless_adb::get_state(peer_ip).await;
-                                                serde_json::json!({ "status": "ok", "wireless_adb": st })
-                                            }
-                                            "adb_pair" => {
-                                                let code = parsed.get("pairing_code").and_then(|c| c.as_str()).unwrap_or("");
-                                                match crate::runtime_state::get_connected_client_ip() {
-                                                    Some(ip) => match crate::actions::wireless_adb::pair_for_peer(ip, code).await {
-                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                    },
-                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
-                                                }
-                                            }
-                                            "screen_start" => {
-                                                let params = parsed.get("params").unwrap_or(&serde_json::Value::Null);
-                                                match crate::runtime_state::get_connected_client_ip() {
-                                                    Some(ip) => match crate::actions::screen_share::start_for_peer(ip, params, true).await {
-                                                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                    },
-                                                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
-                                                }
-                                            }
-                                            "screen_stop" => {
-                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
-                                                match crate::actions::screen_share::stop_and_disable_adb(peer_ip).await {
-                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                }
-                                            }
-                                            "screen_off" => {
-                                                let peer_ip = crate::runtime_state::get_connected_client_ip();
-                                                match crate::actions::screen_share::stop_and_power_off(peer_ip).await {
-                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                }
-                                            }
-                                            "screen_status" => {
-                                                let st = crate::actions::screen_share::get_state().await;
-                                                serde_json::json!({ "status": "ok", "screen_share": st })
-                                            }
-                                            "mic_toggle" => {
-                                                if crate::runtime_state::get_connected_client_ip().is_none() {
-                                                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
-                                                } else {
-                                                    let enable = !crate::runtime_state::is_mic_active();
-                                                    let msg = WireMessage {
-                                                        msg_type: "event".to_string(),
-                                                        id: None,
-                                                        payload: Some(serde_json::json!({
-                                                            "event_type": "mic_set_enabled",
-                                                            "data": { "enabled": enable },
-                                                        })),
-                                                    };
-                                                    match state_ref.event_tx.send(msg) {
-                                                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested phone mic ON" } else { "Requested phone mic OFF" } }),
-                                                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
-                                                    }
-                                                }
-                                            }
-                                            "camera_toggle" => {
-                                                if crate::runtime_state::get_connected_client_ip().is_none() {
-                                                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
-                                                } else {
-                                                    let enable = !crate::runtime_state::is_camera_active();
-                                                    let msg = WireMessage {
-                                                        msg_type: "event".to_string(),
-                                                        id: None,
-                                                        payload: Some(serde_json::json!({
-                                                            "event_type": "camera_set_enabled",
-                                                            "data": { "enabled": enable },
-                                                        })),
-                                                    };
-                                                    match state_ref.event_tx.send(msg) {
-                                                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested virtual camera ON" } else { "Requested virtual camera OFF" } }),
-                                                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
-                                                    }
-                                                }
-                                            }
-                                            "record_toggle" => {
-                                                match crate::actions::discord::toggle_vc_record().await {
-                                                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
-                                                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
-                                                }
-                                            }
-                                            _ => serde_json::json!({ "status": "unknown_action" }),
-                                        };
-                                        let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();
-                                        resp_str.push('\n');
-                                        let _ = writer.write_all(resp_str.as_bytes()).await;
-                                    }
-                                });
+                                tokio::spawn(handle_control_client(
+                                    stream,
+                                    state_ref,
+                                    CONTROL_SOCKET_READ_TIMEOUT,
+                                ));
                             }
                         }
                     }
@@ -589,6 +455,198 @@ impl DeckServer {
     }
 }
 
+const CONTROL_SOCKET_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+async fn handle_control_client(
+    stream: tokio::net::UnixStream,
+    state_ref: Arc<ServerState>,
+    read_timeout: std::time::Duration,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    loop {
+        let line = match tokio::time::timeout(read_timeout, lines.next_line()).await {
+            Ok(Ok(Some(l))) => l,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                warn!(error = %e, "Control socket read error");
+                break;
+            }
+            Err(_) => {
+                warn!("Control socket client timed out waiting for request");
+                let err = serde_json::json!({ "status": "error", "message": "Read timeout" });
+                let mut resp_str = serde_json::to_string(&err).unwrap_or_default();
+                resp_str.push('\n');
+                let _ = writer.write_all(resp_str.as_bytes()).await;
+                break;
+            }
+        };
+
+        let parsed: serde_json::Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(e) => {
+                warn!(error = %e, "Invalid JSON received on control socket");
+                let err = serde_json::json!({ "status": "error", "message": "Invalid JSON request" });
+                let mut resp_str = serde_json::to_string(&err).unwrap_or_default();
+                resp_str.push('\n');
+                if writer.write_all(resp_str.as_bytes()).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        let action = parsed.get("action").and_then(|a| a.as_str()).unwrap_or("");
+        let resp = match action {
+            "approve" => {
+                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
+                let ok = match req_id {
+                    Some(id) => state_ref.resolve_pending_pairing(id, true).await,
+                    None => state_ref.resolve_first_pending_pairing(true).await.is_some(),
+                };
+                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
+            }
+            "deny" => {
+                let req_id = parsed.get("request_id").and_then(|r| r.as_str());
+                let ok = match req_id {
+                    Some(id) => state_ref.resolve_pending_pairing(id, false).await,
+                    None => state_ref.resolve_first_pending_pairing(false).await.is_some(),
+                };
+                serde_json::json!({ "status": if ok { "ok" } else { "not_found" } })
+            }
+            "list_pending" => {
+                let pending = state_ref.list_pending_pairings().await;
+                serde_json::json!({ "status": "ok", "pending": pending })
+            }
+            "get_fingerprint" => {
+                serde_json::json!({ "status": "ok", "fingerprint": state_ref.cert_fingerprint })
+            }
+            "adb_connect" => {
+                match crate::runtime_state::get_connected_client_ip() {
+                    Some(ip) => match crate::actions::wireless_adb::request_remote_enable(ip).await {
+                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                    },
+                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                }
+            }
+            "adb_disconnect" => {
+                match crate::runtime_state::get_connected_client_ip() {
+                    Some(ip) => match crate::actions::wireless_adb::request_remote_disable(ip).await {
+                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                    },
+                    None => {
+                        let st = crate::actions::wireless_adb::get_state(None).await;
+                        if let Some(ep) = st.endpoint.as_deref() {
+                            if let Ok(addr) = ep.parse::<SocketAddr>() {
+                                let _ = crate::actions::wireless_adb::disconnect_for_peer(addr.ip()).await;
+                            }
+                        }
+                        serde_json::json!({ "status": "ok", "message": "Wireless ADB disconnected" })
+                    }
+                }
+            }
+            "adb_status" => {
+                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                let st = crate::actions::wireless_adb::get_state(peer_ip).await;
+                serde_json::json!({ "status": "ok", "wireless_adb": st })
+            }
+            "adb_pair" => {
+                let code = parsed.get("pairing_code").and_then(|c| c.as_str()).unwrap_or("");
+                match crate::runtime_state::get_connected_client_ip() {
+                    Some(ip) => match crate::actions::wireless_adb::pair_for_peer(ip, code).await {
+                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                    },
+                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                }
+            }
+            "screen_start" => {
+                let params = parsed.get("params").unwrap_or(&serde_json::Value::Null);
+                match crate::runtime_state::get_connected_client_ip() {
+                    Some(ip) => match crate::actions::screen_share::start_for_peer(ip, params, true).await {
+                        Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                        Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                    },
+                    None => serde_json::json!({ "status": "error", "message": "No Android device is currently connected to MConnect" }),
+                }
+            }
+            "screen_stop" => {
+                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                match crate::actions::screen_share::stop_and_disable_adb(peer_ip).await {
+                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                }
+            }
+            "screen_off" => {
+                let peer_ip = crate::runtime_state::get_connected_client_ip();
+                match crate::actions::screen_share::stop_and_power_off(peer_ip).await {
+                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                }
+            }
+            "screen_status" => {
+                let st = crate::actions::screen_share::get_state().await;
+                serde_json::json!({ "status": "ok", "screen_share": st })
+            }
+            "mic_toggle" => {
+                if crate::runtime_state::get_connected_client_ip().is_none() {
+                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
+                } else {
+                    let enable = !crate::runtime_state::is_mic_active();
+                    let msg = WireMessage {
+                        msg_type: "event".to_string(),
+                        id: None,
+                        payload: Some(serde_json::json!({
+                            "event_type": "mic_set_enabled",
+                            "data": { "enabled": enable },
+                        })),
+                    };
+                    match state_ref.event_tx.send(msg) {
+                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested phone mic ON" } else { "Requested phone mic OFF" } }),
+                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
+                    }
+                }
+            }
+            "camera_toggle" => {
+                if crate::runtime_state::get_connected_client_ip().is_none() {
+                    serde_json::json!({ "status": "error", "message": "No Android device is currently connected" })
+                } else {
+                    let enable = !crate::runtime_state::is_camera_active();
+                    let msg = WireMessage {
+                        msg_type: "event".to_string(),
+                        id: None,
+                        payload: Some(serde_json::json!({
+                            "event_type": "camera_set_enabled",
+                            "data": { "enabled": enable },
+                        })),
+                    };
+                    match state_ref.event_tx.send(msg) {
+                        Ok(_) => serde_json::json!({ "status": "ok", "enabled": enable, "message": if enable { "Requested virtual camera ON" } else { "Requested virtual camera OFF" } }),
+                        Err(_) => serde_json::json!({ "status": "error", "message": "No connected Android client" }),
+                    }
+                }
+            }
+            "record_toggle" => {
+                match crate::actions::discord::toggle_vc_record().await {
+                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                }
+            }
+            _ => serde_json::json!({ "status": "unknown_action" }),
+        };
+        let mut resp_str = serde_json::to_string(&resp).unwrap_or_default();
+        resp_str.push('\n');
+        if writer.write_all(resp_str.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+}
+
+const WS_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 const MIN_CONTROL_FRAME_BYTES: usize = 64 * 1024;
 const PRE_AUTH_MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -676,7 +734,8 @@ async fn run_ws_session(
     let mut event_rx: Option<broadcast::Receiver<WireMessage>> =
         authenticated_device_id.as_ref().map(|_| state.event_tx.subscribe());
     let mut disconnect_rx = state.disconnect_tx.subscribe();
-    let idle_sleep = tokio::time::sleep(WS_IDLE_TIMEOUT);
+    let initial_timeout = if authenticated_device_id.is_some() { WS_IDLE_TIMEOUT } else { WS_AUTH_TIMEOUT };
+    let idle_sleep = tokio::time::sleep(initial_timeout);
     tokio::pin!(idle_sleep);
 
     loop {
@@ -719,7 +778,9 @@ async fn run_ws_session(
             }
             // Incoming client messages
             msg_opt = ws.next() => {
-                idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
+                if authenticated_device_id.is_some() {
+                    idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
+                }
                 let msg = match msg_opt {
                     Some(Ok(m)) => m,
                     Some(Err(e)) => return Err(Box::new(e)),
@@ -765,6 +826,19 @@ async fn run_ws_session(
 
                         match wire.msg_type.as_str() {
                             "ping" => {
+                                if authenticated_device_id.is_none() {
+                                    warn!(peer = %peer_addr, "Rejected unauthenticated JSON ping");
+                                    reject_auth_and_close(
+                                        &mut ws,
+                                        &state,
+                                        peer_addr.ip(),
+                                        "UNAUTHORIZED",
+                                        "Must authenticate with hello first",
+                                        false,
+                                    )
+                                    .await;
+                                    break;
+                                }
                                 let pong = WireMessage::pong(wire.id);
                                 let json = serde_json::to_string(&pong)?;
                                 ws.send(Message::Text(json.into())).await?;
@@ -945,6 +1019,7 @@ async fn run_ws_session(
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                                     *authenticated_device_id = Some(payload.device_id.clone());
                                     event_rx = Some(state.event_tx.subscribe());
+                                    idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
 
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
@@ -1032,6 +1107,7 @@ async fn run_ws_session(
                                     state.record_auth_success(&peer_addr.ip()).await;
                                     *authenticated_device_id = Some(payload.device_id.clone());
                                     event_rx = Some(state.event_tx.subscribe());
+                                    idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
                                         payload.client_name.clone(),
@@ -1117,7 +1193,9 @@ async fn run_ws_session(
                         }
                     }
                     Message::Ping(data) => {
-                        ws.send(Message::Pong(data)).await?;
+                        if authenticated_device_id.is_some() {
+                            ws.send(Message::Pong(data)).await?;
+                        }
                     }
                     Message::Close(_) => {
                         info!(peer = %peer_addr, "Client initiated clean disconnect");
@@ -1686,12 +1764,8 @@ mod tests {
         });
 
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
-        // Ping confirms server entered run_ws_session loop while unauthenticated
-        let ping = serde_json::json!({ "type": "ping", "id": "p-unauth" });
-        client.send(Message::Text(ping.to_string().into())).await.unwrap();
-        let pong = client.next().await.expect("expected pong").expect("valid ws frame");
-        let pong_json: serde_json::Value = serde_json::from_str(pong.to_text().unwrap()).unwrap();
-        assert_eq!(pong_json["type"], "pong");
+        // Give server loop a moment to start while unauthenticated; event_tx must remain unsubscribed
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(state.event_tx.receiver_count(), 0);
 
         // Authenticate via hello
@@ -1727,5 +1801,118 @@ mod tests {
         server_task.await.unwrap();
         assert_eq!(state.event_tx.receiver_count(), 0);
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_unauth_ping_rejected_and_closes_socket() {
+        let state = make_test_server_state(
+            Config::default(),
+            PathBuf::from("/tmp"),
+            TrustedDevices::default(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let mut auth_id = None;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let ping = serde_json::json!({ "type": "ping", "id": "p-unauth" });
+        client.send(Message::Text(ping.to_string().into())).await.unwrap();
+
+        let err_msg = client.next().await.expect("expected auth_error").expect("valid ws frame");
+        let err_json: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+        assert_eq!(err_json["type"], "auth_error");
+        assert_eq!(err_json["payload"]["code"], "UNAUTHORIZED");
+
+        match client.next().await {
+            None | Some(Ok(Message::Close(_))) => {}
+            other => panic!("expected socket close after unauth ping, got {other:?}"),
+        }
+
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_reload_trusted_devices_keeps_old_mtime_on_parse_failure() {
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-mtime-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let trusted_path = temp_dir.join(TrustedDevices::FILE_NAME);
+
+        let mut trusted = TrustedDevices::default();
+        trusted.add_or_update(PairedDevice {
+            device_id: "dev-keep".to_string(),
+            device_name: "Keep Phone".to_string(),
+            auth_token: "tok-keep".to_string(),
+            paired_at_unix_secs: 1000,
+        });
+        trusted.save(&trusted_path).unwrap();
+        let initial_mtime = std::fs::metadata(&trusted_path).unwrap().modified().unwrap();
+
+        let state = make_test_server_state(Config::default(), temp_dir.clone(), trusted);
+        *state.last_trusted_mtime.lock().await = Some(initial_mtime);
+
+        // Write corrupt TOML with newer mtime
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        std::fs::write(&trusted_path, "this is not valid toml = [[[").unwrap();
+        let revoked = state.reload_trusted_if_modified().await;
+        assert!(revoked.is_empty());
+        // Cached mtime MUST remain initial_mtime so the next tick retries
+        assert_eq!(*state.last_trusted_mtime.lock().await, Some(initial_mtime));
+        // Existing trusted list must remain untouched
+        assert!(state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+
+        // Replace with valid TOML revoking dev-keep (even without advancing mtime further)
+        TrustedDevices::default().save(&trusted_path).unwrap();
+        let revoked2 = state.reload_trusted_if_modified().await;
+        assert_eq!(revoked2, vec!["dev-keep".to_string()]);
+        assert!(!state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_control_socket_rejects_invalid_json_and_times_out() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let state = make_test_server_state(
+            Config::default(),
+            PathBuf::from("/tmp"),
+            TrustedDevices::default(),
+        );
+        let (server_stream, client_stream) = tokio::net::UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_control_client(
+            server_stream,
+            Arc::clone(&state),
+            std::time::Duration::from_millis(120),
+        ));
+
+        let (reader, mut writer) = client_stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+
+        // 1. Invalid JSON receives structured error JSON instead of hanging silently
+        writer.write_all(b"{bad json\n").await.unwrap();
+        let err_line = lines.next_line().await.unwrap().expect("expected error line");
+        let err_json: serde_json::Value = serde_json::from_str(&err_line).unwrap();
+        assert_eq!(err_json["status"], "error");
+        assert_eq!(err_json["message"], "Invalid JSON request");
+
+        // 2. Subsequent valid command on same socket still succeeds
+        writer.write_all(b"{\"action\":\"list_pending\"}\n").await.unwrap();
+        let ok_line = lines.next_line().await.unwrap().expect("expected ok line");
+        let ok_json: serde_json::Value = serde_json::from_str(&ok_line).unwrap();
+        assert_eq!(ok_json["status"], "ok");
+
+        // 3. Idle client hits read timeout and receives timeout error JSON then closes
+        let timeout_line = lines.next_line().await.unwrap().expect("expected timeout line");
+        let timeout_json: serde_json::Value = serde_json::from_str(&timeout_line).unwrap();
+        assert_eq!(timeout_json["status"], "error");
+        assert_eq!(timeout_json["message"], "Read timeout");
+        assert!(lines.next_line().await.unwrap().is_none());
+
+        task.await.unwrap();
     }
 }
