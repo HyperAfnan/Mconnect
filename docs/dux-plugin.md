@@ -4,10 +4,10 @@
 |---|---|
 | **Audience** | Desktop users, shell contributors, plugin packagers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + live Arch Linux / Dux Shell 2.1.0, 2026-11-11 |
-| **Source of truth** | `dux-plugin/`, `dux-plugin/plugin.json`, `~/.config/dms/plugins/mconnect` |
+| **Verified against** | `123bec2`, 2026-12-26 |
+| **Source of truth** | `dux-plugin/`, `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json`, `~/.config/dms/plugins/mconnect` |
 
-The MConnect Dux Modular Shell plugin is a native Qt 6 / QML extension for Dux Modular Shell (DMS 2.1.0+). It integrates MConnect directly into the desktop shell across two primary surfaces: the top bar (DankBar) and the Control Center. The plugin operates entirely without periodic polling, relying on kernel inotify file events and supervised subprocesses to monitor daemon state, manage paired phones, and trigger dynamic QR pairing.
+The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.0.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` with a `1500ms` timer fallback, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
 
 ---
 
@@ -22,50 +22,49 @@ flowchart TD
 
     subgraph FileSystem["XDG_RUNTIME_DIR"]
         StateFile["mconnect-state.json (atomic write-and-rename)"]
+        QrFile["mconnect-qr.png"]
     end
 
     subgraph DuxPlugin["Dux Shell Plugin (dux-plugin)"]
-        Service["MConnectService.qml (Quickshell FileView)"]
+        Service["MConnectService.qml (FileView + 1500ms Timer)"]
         BarPill["DankBar Widget (MConnectWidget.qml)"]
         CCWidget["Control Center Tile (ccWidget*)"]
         CCDetail["Control Center Drawer (ccDetailContent)"]
         Popout["Bar Popout Drawer (popoutContent)"]
     end
 
-    RS -->|atomic inotify| StateFile
-    StateFile -->|zero-polling watchChanges| Service
+    RS -->|atomic rename| StateFile
+    StateFile -->|watchChanges + 1500ms fallback| Service
     Service --> BarPill
     Service --> CCWidget
     Service --> CCDetail
     Service --> Popout
-    CCDetail -->|mconnect pair --json / dms qr| CLI
-    CCDetail -->|mconnect devices --revoke| CLI
-    Popout -->|mconnect pair --json / dms qr| CLI
+    CCDetail -->|mconnect pair --qr-file| QrFile
+    CCDetail -->|mconnect CLI / systemctl| CLI
+    Popout -->|mconnect pair --qr-file| QrFile
+    Popout -->|mconnect CLI / systemctl| CLI
 ```
 
 The plugin exposes two presentation topologies in DMS:
 
 1. **DankBar Pill Widget (`horizontalBarPill` & `verticalBarPill`):**
-   - Displays real-time device connectivity dot (🟢 connected, ⚪ ready, 🔴 offline).
-   - Shows device name (e.g. `realme RMX3868`) and active peripheral badges (📷 webcam, 🎙️ mic).
-   - Clicking opens a Material 3 popout drawer with peripheral cards and device management.
-   - Configurable auto-hide when offline via plugin settings.
+   - Shows connectivity status dot (connected, pairing, recording, offline/idle) and optional phone model name.
+   - Displays active peripheral badges/toggles (webcam, microphone, recording) on the horizontal bar pill.
+   - Clicking opens the popout drawer (`popoutWidth: 360`, `popoutHeight: 460/540`) with peripheral controls, pairing prompts, and device management.
+   - Optional auto-hide when disconnected via plugin settings.
 
 2. **Control Center Integration (`ccWidget*` & `ccDetailContent`):**
-   - Natively appears in the Control Center quick-settings grid as an action tile.
-   - Shows connection status and connected model name.
-   - Tapping the tile expands the full MConnect detail page inside the Control Center drawer without needing a separate popout window.
-   - Users can choose to display MConnect on the DankBar, in the Control Center, or on both.
+   - Appears in the Control Center quick-settings grid as an action tile (`plugin_mconnect`).
+   - Displays connection status (`Offline`, `Pairing request`, connected phone name, `Pairing...`, or `Ready`).
+   - Clicking opens the expanded detail drawer (`ccDetailHeight: 520`) directly inside the Control Center.
 
 ---
 
-## 2. Communication Model: Zero-Polling Architecture
+## 2. Communication Model
 
-In alignment with the MConnect core principle of minimal idle footprint (< 20MB RSS), the plugin executes zero timer-based polling loops.
+### Runtime State Sync (`Quickshell.Io.FileView` + `Timer`)
 
-### Runtime State Inotify via `Quickshell.Io.FileView`
-
-The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/mconnect-state.json` using a temporary file and atomic rename:
+The daemon atomically publishes state to `$XDG_RUNTIME_DIR/mconnect-state.json` (fallback `/run/user/1000/mconnect-state.json` in `MConnectService.qml`):
 
 ```json
 {
@@ -80,7 +79,7 @@ The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/mconnect-state.js
   "client": {
     "device_id": "33253c55-8489-4a3e-89af-0fc07fa5fa28",
     "device_name": "realme RMX3868",
-    "ip_address": "192.168.0.110",
+    "ip": "192.168.0.110",
     "connected_at": 1794371518
   },
   "camera": {
@@ -91,8 +90,25 @@ The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/mconnect-state.js
   },
   "audio": {
     "mic_active": false,
+    "recording_active": false,
     "headphone_active": false
   },
+  "wireless_adb": {
+    "enabled": false,
+    "connected": false,
+    "endpoint": null,
+    "state": "disconnected",
+    "message": "Wireless Debugging disabled on phone"
+  },
+  "screen_share": {
+    "active": false,
+    "serial": null,
+    "endpoint": null,
+    "pid": null,
+    "state": "idle",
+    "message": "Screen sharing stopped"
+  },
+  "pending_pairing": null,
   "last_clipboard_snippet": "https://github.com/...",
   "paired_devices_count": 1,
   "last_updated": 1794371519
@@ -100,53 +116,66 @@ The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/mconnect-state.js
 ```
 
 In `services/MConnectService.qml`:
-- `FileView` monitors `/run/user/<uid>/mconnect-state.json` with `watchChanges: true`.
-- The Linux kernel triggers an inotify event upon file update, causing `onFileChanged` to parse the new JSON data instantly.
-- UI elements update reactively via property bindings.
+- `FileView` (`watchChanges: true`, `blockAllReads: true`) triggers `reloadState()` when the file changes.
+- A repeating `Timer` (`interval: 1500`) calls `reloadState()` as a fallback so atomic `rename()` inode replacement on tmpfs cannot leave the UI stale.
+- `reloadState()` compares raw file text against `lastStateRaw` before parsing JSON and updating reactive properties.
 
 ### Subprocess Execution for Discrete Actions
 
-When interactive actions occur (pairing or device revocation), `MConnectService.qml` uses `Quickshell.Io.Process` to run short-lived CLI commands:
-- **List Paired Devices:** `mconnect devices --json`
-- **Revoke Device:** `mconnect devices --revoke <device_id> --json`
-- **Initiate Pairing:** `mconnect pair --json`
-- **Render QR Code:** `dms qr "<qr_payload>" /tmp/mconnect_qr.png`
+`MConnectService.qml` spawns `Quickshell.Io.Process` instances for:
+- **List paired devices:** `mconnect devices --json`
+- **Revoke device:** `mconnect devices --revoke <device_id> --json`
+- **Start QR pairing:** `mconnect pair --timeout <seconds> --qr-file <XDG_RUNTIME_DIR>/mconnect-qr.png --json` (falls back to `/tmp/mconnect-qr.png` if `XDG_RUNTIME_DIR` is unset)
+- **Approve / deny pairing request:** `mconnect pair --approve [request_id]` / `mconnect pair --deny [request_id]`
+- **Wireless ADB:** `mconnect adb connect`, `mconnect adb disconnect`, `mconnect adb pair <code>`
+- **Screen share:** `mconnect screen start [--max-size ... --max-fps ... --bitrate ... --no-audio --turn-screen-off --new-display]` / `mconnect screen stop`
+- **Hardware toggles:** `mconnect toggle mic`, `mconnect toggle record`, `mconnect toggle camera`
+- **Restart daemon:** `systemctl --user restart mconnect.service`
+
+*(Known open hardening items are tracked in GitHub Issues, including passing ADB pairing codes via `--stdin` instead of argv and surfacing subprocess stderr in the UI.)*
 
 ---
 
 ## 3. UI Component Architecture
 
-The plugin is structured into modular QML components in `dux-plugin/`:
-
 | Component | Path | Responsibility |
 |---|---|---|
-| `MConnectWidget.qml` | `MConnectWidget.qml` | Root `PluginComponent`. Implements DankBar pills, popout drawer, and Control Center tile + detail view. |
-| `MConnectService.qml` | `services/MConnectService.qml` | QML singleton. Encapsulates state synchronization, process execution, and error handling. |
-| `DeviceHeader.qml` | `components/DeviceHeader.qml` | Status card displaying phone icon, connection indicator pill, IP, port, and uptime. |
-| `HardwareStatusCard.qml` | `components/HardwareStatusCard.qml` | Status chips for Virtual Webcam (`/dev/video10`), Phone Mic (`desx_mic`), and Clipboard sync preview. |
-| `PairedDevicesSheet.qml` | `components/PairedDevicesSheet.qml` | Trusted devices list with device ID, pairing date, 1-click Revoke action, and "Pair New Phone" button. |
-| `PairingModal.qml` | `components/PairingModal.qml` | Pairing dialog featuring rendered QR code, endpoint details, 60-second countdown bar, and auto-dismiss upon phone connection. |
-| `MConnectSettings.qml` | `MConnectSettings.qml` | Settings UI for DMS Settings Manager (toggles for showing phone name on bar and auto-hiding when offline). |
+| `MConnectWidget.qml` | `MConnectWidget.qml` | Root `PluginComponent`. Implements DankBar pills, popout drawer, and Control Center tile + detail drawer. |
+| `MConnectService.qml` | `services/MConnectService.qml` | QML singleton managing state sync, QR path, and CLI subprocesses. |
+| `DeviceHeader.qml` | `components/DeviceHeader.qml` | Status card showing phone icon, connection state, IP, port, and daemon restart action. |
+| `HardwareStatusCard.qml` | `components/HardwareStatusCard.qml` | Controls and status chips for Virtual Webcam, Phone Mic, Mic Recording, Wireless ADB, Screen Share, and Clipboard Sync. |
+| `PendingPairingCard.qml` | `components/PendingPairingCard.qml` | Interactive Approve / Deny prompt when `pending_pairing` is present in state JSON. |
+| `PairedDevicesSheet.qml` | `components/PairedDevicesSheet.qml` | Trusted devices list with device ID, refresh/revoke actions, and pairing trigger. |
+| `PairingModal.qml` | `components/PairingModal.qml` | QR pairing dialog displaying `mconnect-qr.png` and 60-second countdown. |
+| `MConnectSettings.qml` | `MConnectSettings.qml` | Plugin settings UI (show device name in bar, hide when disconnected). |
 
 ---
 
-## 4. Control Center Integration Specification
+## 4. Control Center Integration
 
-DMS 2.1.0 uses standardized `ccWidget*` properties on `PluginComponent`:
+From `dux-plugin/MConnectWidget.qml`:
 
 ```qml
 PluginComponent {
     id: root
 
-    // Tile metadata
-    ccWidgetIcon: MConnectService.connected ? "smartphone" : "phonelink"
+    ccWidgetIcon: {
+        if (!MConnectService.daemonRunning) return "phonelink_off";
+        if (MConnectService.connected) return "smartphone";
+        return "phonelink";
+    }
     ccWidgetPrimaryText: "MConnect"
-    ccWidgetSecondaryText: MConnectService.connected ? (MConnectService.connectedDeviceName || "Connected") : "Ready"
+    ccWidgetSecondaryText: {
+        if (!MConnectService.daemonRunning) return "Offline";
+        if (MConnectService.hasPendingPairing) return "Pairing request";
+        if (MConnectService.connected) return MConnectService.clientName || "Connected";
+        if (MConnectService.isPairing) return "Pairing...";
+        return "Ready";
+    }
     ccWidgetIsActive: MConnectService.connected
-    ccWidgetIsToggle: false      // Clicking tile directly opens detail view
-    ccDetailHeight: 520          // Drawer height in pixels
+    ccWidgetIsToggle: false
+    ccDetailHeight: 520
 
-    // Detail Drawer view
     ccDetailContent: Component {
         ScrollView {
             anchors.fill: parent
@@ -157,6 +186,11 @@ PluginComponent {
             Column {
                 width: parent.width
                 spacing: Theme.spacingM
+
+                PendingPairingCard {
+                    visible: MConnectService.hasPendingPairing
+                    width: parent.width
+                }
 
                 PairingModal {
                     visible: MConnectService.isPairing
@@ -205,27 +239,28 @@ PluginComponent {
     "settings_write",
     "process"
   ],
-  "license": "GPL-3.0"
+  "license": "GPL-3.0-only"
 }
 ```
 
-### Upstream Registry Submission (`dux-plugin/afnan-mconnect.json`)
+### Upstream Registry Metadata (`dux-plugin/hyperafnan-mconnect.json`)
 
-Formatted according to `duxlabs.dev/docs/contributing-registry`:
+Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.json`:
 
 ```json
 {
-  "name": "MConnect",
-  "description": "Control deck companion for MConnect: real-time phone status, webcam, microphone, clipboard sync, and QR pairing",
-  "author": "Afnan",
-  "repo": "https://github.com/HyperAfnan/MConnect",
-  "branch": "main",
-  "subfolder": "dux-plugin",
-  "version": "1.0.0",
-  "type": "widget",
-  "icon": "phonelink",
-  "screenshot": "screenshot.png",
-  "capabilities": ["dankbar-widget", "control-center"]
+    "id": "mconnect",
+    "name": "MConnect",
+    "capabilities": ["dankbar-widget", "control-center"],
+    "category": "utilities",
+    "repo": "https://github.com/HyperAfnan/Mconnect",
+    "path": "dux-plugin",
+    "author": "Afnan",
+    "description": "Desktop companion for MConnect: monitor phone connection, webcam, mic, clipboard sync, and instant QR pairing",
+    "dependencies": ["mconnect"],
+    "compositors": ["any"],
+    "distro": ["arch", "any"],
+    "screenshot": "https://raw.githubusercontent.com/HyperAfnan/Mconnect/main/docs/assets/dms-expanded-dark.png"
 }
 ```
 
@@ -235,23 +270,23 @@ Formatted according to `duxlabs.dev/docs/contributing-registry`:
 
 ### Manual Installation (Development)
 
-Symlink the development directory directly into DMS plugin root:
+From the repository root, symlink `dux-plugin` into the DMS plugins directory:
 
 ```bash
 mkdir -p ~/.config/dms/plugins
-ln -sfn ~/Projects/bhang-bhosda/dux-plugin ~/.config/dms/plugins/mconnect
+ln -sfn "$(pwd)/dux-plugin" ~/.config/dms/plugins/mconnect
 ```
 
 ### Enable in DMS Configuration (`~/.config/dms/settings.json`)
 
-1. **Top Bar (DankBar):** Add `"mconnect"` to `barConfigs[0].rightWidgets`:
+1. **DankBar:** add `"mconnect"` to `barConfigs[0].rightWidgets`:
    ```json
    {
      "id": "mconnect",
      "enabled": true
    }
    ```
-2. **Control Center:** Add `"plugin_mconnect"` to `controlCenterWidgets`:
+2. **Control Center:** add `"plugin_mconnect"` to `controlCenterWidgets`:
    ```json
    {
      "id": "plugin_mconnect",
@@ -283,18 +318,17 @@ dms ipc call widget list
 
 | Symptom | Cause | Solution |
 |---|---|---|
-| Widget shows "Offline" / red dot | `mconnect.service` is not running | Run `systemctl --user start mconnect.service` |
-| QR Code does not render in Pairing Modal | `dms` CLI or temporary file write permission missing | Verify `dms qr --help` works and `/tmp` is writable |
+| Widget shows offline / `mconnect.service stopped` | `mconnect.service` is not running | Run `systemctl --user start mconnect.service` |
+| QR code does not render in Pairing Modal | `mconnect pair --qr-file` failed or `$XDG_RUNTIME_DIR` is not writable | Run `mconnect pair --qr-file "$XDG_RUNTIME_DIR/mconnect-qr.png" --json` to inspect errors |
 | Control Center tile does not appear | `plugin_mconnect` missing from `controlCenterWidgets` | Enable widget in DMS Control Center settings or add entry in `settings.json` |
-| QML syntax error on reload | Optional chaining (`?.`) or invalid anchor inside Column | Check `journalctl --user -u dms -f` for parser line errors |
+| QML syntax error on reload | Optional chaining (`?.`) or invalid anchor inside `Column` | Run `qmllint dux-plugin/*.qml dux-plugin/*/*.qml` and check `journalctl --user -u dms -f` |
 
 ---
 
 ## 8. Verification
 
-1. Start `mconnect.service` and observe `/run/user/1000/mconnect-state.json` generation.
-2. Run `dms ipc call plugins reload mconnect`.
-3. Open Control Center (`dms ipc call control-center open`): verify `MConnect` tile renders with phone icon.
-4. Click tile: verify full detail drawer expands displaying Virtual Webcam, Mic, and Clipboard sync cards.
-5. Connect test phone over Wi-Fi: verify title updates to connected model name (`realme RMX3868`) and status changes to `Connected`.
-6. Click "Pair Phone": verify dynamic QR code generates and 60-second countdown starts.
+1. Start `mconnect.service` and confirm `$XDG_RUNTIME_DIR/mconnect-state.json` exists with mode `0600`.
+2. Run `dms ipc call plugins reload mconnect` and confirm `PLUGIN_RELOAD_SUCCESS: mconnect`.
+3. Run `dms ipc call control-center openWith plugin_mconnect` and confirm the expanded drawer shows device status, peripherals, and trusted devices.
+4. Connect a paired phone over Wi-Fi and verify the tile updates to the device name and `Connected`.
+5. Trigger pairing and verify `$XDG_RUNTIME_DIR/mconnect-qr.png` is generated and rendered inside `PairingModal`.

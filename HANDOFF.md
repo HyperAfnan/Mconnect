@@ -22,9 +22,9 @@
 - **Verified:** All relative links, image references, JSON manifest, and em-dash checks passed.
 
 **Next Steps:**
-1. Commit and push README/assets changes, then close `#74` and `#75`.
+1. Commit and push `docs/dux-plugin.md` (fixes `#74`).
 2. Fix Batch 1 critical/security bugs (`#1`, `#17`, `#48`) before cutting `v0.1.0` (which will also publish GitHub Release, GPG-signed tarballs, signed APK, and `mconnect-bin` on AUR).
-3. Submit PR to `duxlabs-dev/dux-plugin-registry` with `dux-plugin/hyperafnan-mconnect.json` once pushed.
+3. Submit PR to `duxlabs-dev/dux-plugin-registry` with `dux-plugin/hyperafnan-mconnect.json`.
 
 ---
 
