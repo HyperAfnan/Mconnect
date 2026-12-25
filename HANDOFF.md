@@ -1,11 +1,28 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-25 19:26:00 IST (Added Linux Ed25519 GPG Signing to Release CI & Verification Docs)
+2026-12-26 01:33:00 IST (Added AUR `mconnect-bin` Packaging & CI Publish Job)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 📦 Session 2026-12-26 (62) [01:33 IST] — AUR `mconnect-bin` Packaging & CI Publish Job
+
+**Current State:**
+- Added `packaging/aur/PKGBUILD` (`mconnect-bin`, `GPL-3.0-only`, `validpgpkeys=('48E7A7B5F7A687E326BA425307A799A546977D88')`, verified deps via `ldd` — `libopus` is statically linked) and `packaging/aur/mconnect-bin.install` (no auto-enable per AUR guidelines).
+- Installs binary to `/usr/bin/mconnect`, rewrites `ExecStart=%h/.local/bin/mconnect` → `/usr/bin/mconnect` under `/usr/lib/systemd/user/mconnect.service`, PipeWire config under `/usr/share/pipewire/pipewire.conf.d/50-mconnect-mic.conf`, license, and README.
+- Added `publish-aur` job to `.github/workflows/release.yml` (stable `v*` tags only: `!contains(github.ref_name, '-')`): computes tarball SHA-256, generates `.SRCINFO` via `makepkg --printsrcinfo` inside `archlinux:base-devel`, pins official `aur.archlinux.org` Ed25519 host key (`SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4`), pushes to `ssh://aur@aur.archlinux.org/mconnect-bin.git` (`master`) using `AUR_SSH_PRIVATE_KEY`, and wipes temp SSH key in `if: always()`.
+- Confirmed `AUR_SSH_PRIVATE_KEY` secret is present on `HyperAfnan/Mconnect` (all 8 secrets configured).
+
+**Known Blockers / User Action Needed:**
+- None! All 8 secrets configured on `HyperAfnan/Mconnect` (`ANDROID_KEYSTORE_*` x4, `GPG_*` x3, `AUR_SSH_PRIVATE_KEY`). GPG key `48E7A7B5F7A687E326BA425307A799A546977D88` is live on `hkps://keyserver.ubuntu.com`.
+
+**Next Steps:**
+1. Commit and push the AUR packaging (`packaging/aur/`) & `release.yml` changes.
+2. Before cutting `v0.1.0`, fix Batch 1 critical/security bugs (`#1`, `#17`, `#48`) and finish screenshots + `README.md` overhaul (`#75`).
+
+---
 
 ## 🔧 Session 2026-12-25 (61) [19:26 IST] — Linux Ed25519 GPG Release Signing Wired into CI
 

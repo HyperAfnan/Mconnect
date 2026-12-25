@@ -1,0 +1,48 @@
+# Maintainer: Mohammad Afnan <mohdafnan@proton.me>
+pkgname=mconnect-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Lightweight Linux control deck daemon for Android (pre-built binary)"
+arch=('x86_64')
+url="https://github.com/HyperAfnan/Mconnect"
+license=('GPL-3.0-only')
+depends=('glibc' 'gcc-libs' 'pipewire' 'pipewire-pulse' 'wireplumber' 'dbus')
+optdepends=(
+    'wl-clipboard: Wayland clipboard synchronization'
+    'xclip: X11 clipboard synchronization fallback'
+    'scrcpy: wireless Android screen sharing'
+    'android-tools: wireless ADB pairing and control'
+    'ffmpeg: virtual webcam streaming'
+    'v4l2loopback-dkms: virtual webcam kernel device (/dev/video*)'
+)
+provides=('mconnect')
+conflicts=('mconnect')
+install=mconnect-bin.install
+source=(
+    "${url}/releases/download/v${pkgver}/mconnect-${pkgver}-x86_64-linux.tar.gz"
+    "${url}/releases/download/v${pkgver}/mconnect-${pkgver}-x86_64-linux.tar.gz.asc"
+)
+sha256sums=(
+    'SKIP'
+    'SKIP'
+)
+validpgpkeys=('48E7A7B5F7A687E326BA425307A799A546977D88')
+
+package() {
+    local _dir="mconnect-${pkgver}-x86_64-linux"
+
+    install -Dm755 "${srcdir}/${_dir}/mconnect" "${pkgdir}/usr/bin/mconnect"
+
+    sed 's|^ExecStart=%h/.local/bin/mconnect$|ExecStart=/usr/bin/mconnect|' \
+        "${srcdir}/${_dir}/mconnect.service" > "${srcdir}/mconnect.service.pkg"
+    install -Dm644 "${srcdir}/mconnect.service.pkg" \
+        "${pkgdir}/usr/lib/systemd/user/mconnect.service"
+
+    install -Dm644 "${srcdir}/${_dir}/50-mconnect-mic.conf" \
+        "${pkgdir}/usr/share/pipewire/pipewire.conf.d/50-mconnect-mic.conf"
+
+    install -Dm644 "${srcdir}/${_dir}/LICENSE" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    install -Dm644 "${srcdir}/${_dir}/README.md" \
+        "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+}

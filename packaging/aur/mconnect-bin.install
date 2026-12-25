@@ -1,0 +1,19 @@
+post_install() {
+    cat <<'EOF'
+==> MConnect installed.
+==> To enable and start the user daemon:
+    systemctl --user enable --now mconnect.service
+==> To pair your Android device:
+    mconnect pair
+==> Restart PipeWire (or re-login) to load the permanent virtual mic config:
+    systemctl --user restart pipewire pipewire-pulse wireplumber
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> MConnect upgraded.
+==> Restart the user daemon to run the new version:
+    systemctl --user restart mconnect.service
+EOF
+}

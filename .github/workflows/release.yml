@@ -327,3 +327,103 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: dist/*
+
+  publish-aur:
+    name: Publish mconnect-bin to AUR
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    needs: [meta, build-mconnect, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Linux release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mconnect-linux-x86_64
+          path: dist
+
+      - name: Prepare PKGBUILD and generate .SRCINFO in Arch Linux
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          TARBALL="dist/mconnect-${VERSION}-x86_64-linux.tar.gz"
+          test -f "${TARBALL}"
+          TARBALL_SHA256="$(sha256sum "${TARBALL}" | awk '{print $1}')"
+
+          mkdir -p aur-stage
+          cp packaging/aur/PKGBUILD packaging/aur/mconnect-bin.install aur-stage/
+
+          sed -i "s/^pkgver=.*/pkgver=${VERSION}/" aur-stage/PKGBUILD
+          sed -i "s/^pkgrel=.*/pkgrel=1/" aur-stage/PKGBUILD
+          python3 - "${TARBALL_SHA256}" <<'PY'
+          import pathlib, re, sys
+          sha = sys.argv[1]
+          p = pathlib.Path("aur-stage/PKGBUILD")
+          txt = p.read_text()
+          new_txt, count = re.subn(
+              r"sha256sums=\(\s*'[^']*'\s*'SKIP'\s*\)",
+              f"sha256sums=(\n    '{sha}'\n    'SKIP'\n)",
+              txt,
+              count=1,
+          )
+          assert count == 1, "Failed to update sha256sums in PKGBUILD"
+          p.write_text(new_txt)
+          PY
+
+          chmod 777 aur-stage
+          docker run --rm -v "${PWD}/aur-stage:/pkg" archlinux:base-devel \
+            bash -euo pipefail -c '
+              useradd -m builder
+              chown -R builder:builder /pkg
+              su - builder -c "cd /pkg && makepkg --printsrcinfo > .SRCINFO"
+            '
+
+          cat aur-stage/.SRCINFO
+
+      - name: Push package to AUR
+        id: aur_push
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY}" ]]; then
+            echo "::error::Missing required secret AUR_SSH_PRIVATE_KEY."
+            exit 1
+          fi
+
+          SSH_DIR="$(mktemp -d "${RUNNER_TEMP}/aur-ssh.XXXXXX")"
+          chmod 700 "${SSH_DIR}"
+          echo "ssh_dir=${SSH_DIR}" >> "$GITHUB_OUTPUT"
+
+          printf '%s\n' "${AUR_SSH_PRIVATE_KEY}" > "${SSH_DIR}/id_ed25519"
+          chmod 600 "${SSH_DIR}/id_ed25519"
+
+          # Pin official AUR Ed25519 host key (SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4)
+          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > "${SSH_DIR}/known_hosts"
+          chmod 644 "${SSH_DIR}/known_hosts"
+
+          export GIT_SSH_COMMAND="ssh -i ${SSH_DIR}/id_ed25519 -o UserKnownHostsFile=${SSH_DIR}/known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes"
+
+          git clone ssh://aur@aur.archlinux.org/mconnect-bin.git aur-repo
+          cp aur-stage/PKGBUILD aur-stage/.SRCINFO aur-stage/mconnect-bin.install aur-repo/
+
+          cd aur-repo
+          git checkout -B master
+          git config user.name "HyperAfnan"
+          git config user.email "mohdafnan@proton.me"
+          git add PKGBUILD .SRCINFO mconnect-bin.install
+
+          if git diff --cached --quiet; then
+            echo "AUR package already up to date at v${VERSION}; nothing to push."
+            exit 0
+          fi
+
+          git commit -m "Update to v${VERSION}"
+          git push -u origin master
+
+      - name: Remove temporary AUR SSH key
+        if: always() && steps.aur_push.outputs.ssh_dir != ''
+        run: rm -rf "${{ steps.aur_push.outputs.ssh_dir }}"
