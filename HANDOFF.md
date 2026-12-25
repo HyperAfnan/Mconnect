@@ -1,11 +1,115 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-25 00:25:00 IST (Screen Share Display Env, stderr Logging, ADB Dedup & Paired Count Fixed & Deployed ✅)
+2026-12-25 18:21:00 IST (GPL-3.0 License, Test CI, Release/Artifact CI & Dux Registry Metadata Added)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), and API/build issues (**TST-01, TST-02, PRT-02…04**).
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🔧 Session 2026-12-25 (59) [18:21 IST] — GPL-3.0 Licensing, CI/Release Workflows & Dux Registry Metadata
+
+**Current State:**
+- Added official unmodified GNU GPLv3 text at `LICENSE` (from `/usr/share/licenses/spdx/GPL-3.0-only.txt`), set `license = "GPL-3.0-only"` in `linux/deckd/Cargo.toml`, and aligned `dux-plugin/plugin.json` to `"GPL-3.0-only"`.
+- Added `.github/workflows/ci.yml` (Test CI: Rust `cargo test --locked` + `cargo clippy --all-targets --locked`, Android `testDebugUnitTest` + non-blocking `lintDebug` report upload on JDK 17, Dux JSON + `qmllint`).
+- Added `.github/workflows/release.yml` (`v*` tag + `workflow_dispatch`: builds `deckd-<ver>-x86_64-linux.tar.gz`, signed `mconnect-<ver>.apk`, `mconnect-dux-plugin-<ver>.tar.gz`, `SHA256SUMS.txt`, and publishes GitHub Release on tags). Fails fast if signing secrets are missing on tags (manual `allow_unsigned: true` escape hatch only for `workflow_dispatch`).
+- Updated `android/app/build.gradle.kts` to read optional env vars (`VERSION_NAME`, `VERSION_CODE`, `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) while preserving local dev builds without secrets.
+- Updated `packaging/install.sh` to auto-detect a sibling prebuilt `deckd` binary (or `--prebuilt`) so release tarballs install without Rust/cargo.
+- Marked `test_phone_mic_lifecycle` in `linux/deckd/src/actions/discord.rs:1032` with `#[ignore = "requires live PipeWire"]` so plain `cargo test` is hermetic.
+- Renamed `dux-plugin/afnan-mconnect.json` → `dux-plugin/hyperafnan-mconnect.json` and fixed `repo` URL to `https://github.com/HyperAfnan/Mconnect`.
+- **Verified locally:** `cargo test --locked` (**83 passed, 0 failed, 1 ignored**), `cargo clippy --all-targets --locked` (exit `0`, 46 pre-existing warnings), `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew testDebugUnitTest --no-daemon` (**BUILD SUCCESSFUL**), `bash -n packaging/install.sh`, JSON/YAML parse checks, and `qmllint` (0 errors).
+
+**Known Blockers / User Action Needed:**
+- All 4 Android signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are now configured on `HyperAfnan/Mconnect` (PKCS12 RSA-4096). Back up the keystore outside the repo.
+
+**Next Steps:**
+1. Verify Test CI (`ci.yml`) runs green on push, and run a manual `workflow_dispatch` test of `release.yml`.
+2. Capture Android + DMS screenshots under `docs/assets/`, overhaul `README.md` (`#75`) and `dux-plugin/README.md` (`#74`), add `"screenshot"` URL to `dux-plugin/hyperafnan-mconnect.json`, and submit PR to `duxlabs-dev/dux-plugin-registry`.
+3. Close `#55` (once pushed) and `#87` (after first CI/release run), then begin Batch 1 security/critical bug fixes (`#1`, `#17`, `#48`).
+
+---
+
+## 🔍 Session 2026-12-25 (58) [17:23 IST] — Filed All 91 Audit Findings as GitHub Issues (`#1`–`#91`)
+
+**Current State:**
+- Created **16 labels** (`severity:critical/high/medium/low`, `wave:1..4`, `area:linux/android/dux/protocol/docs/infra`, `security`, `architecture`) and filed all **91** review items as individual open issues on public repo `HyperAfnan/Mconnect` via `gh` CLI. **No repository source files were modified.**
+- **Verified issue breakdown:**
+  - **Bugs (`#1`–`#58`, `bug`):** 58 total — `severity:critical` (3: `#1` `W1-B01`, `#17` `W2-B01`, `#48` `W4-B01`), `severity:high` (21), `severity:medium` (27), `severity:low` (7).
+  - **Doc Drifts (`#59`–`#76`, `documentation`):** 18 total (`W1-D01..D06`, `W2-D01..D05`, `W3-D01..D04`, `W4-D01..D03`).
+  - **Architectural Proposals (`#77`–`#91`, `enhancement` + `architecture`):** 15 total (`A1`–`A15`).
+  - **By wave:** `wave:1` (27), `wave:2` (27), `wave:3` (20), `wave:4` (17). `security`: 25.
+- **Safety:** All issues use repo-relative file paths (no local `/home/afnan` paths or live clipboard content), and exploit PoCs for security bugs (`W2-B01`, `W4-B01`, etc.) were redacted for public issue safety.
+- **Titles cleaned:** Stripped `[Wx-Bxx]`, `[Wx-Dxx]`, and `[Ax]` tags from all 91 GitHub issue titles (keeping `[Docs]` and `[Arch]` prefixes).
+
+**Next Steps:**
+1. Work through issues in batches referencing `#N` in commits/PRs — start with **Batch 1 (Critical + Security)**: `#1` (`W1-B01`), `#17` (`W2-B01`), `#48` (`W4-B01`), plus High security/correctness issues (`#3`, `#4`, `#7`–`#10`, `#18`, `#19`, `#23`, `#32`, `#36`, `#37`, `#49`).
+2. Confirm `W1-B02` (`#2` `clipboard_get`) contract direction (`data` field vs JSON-in-`message`) and which `architecture` issues (`#77`–`#91`) to schedule.
+
+---
+
+## 🔍 Session 2026-12-25 (57) [17:06 IST] — Wave 3 Productivity & Controls Review (`M10`–`M12`) Complete (Full Audit Done)
+
+**Current State:**
+- Review-only pass completed across **M10** (clipboard sync), **M11** (notification mirroring & filtering), and **M12** (macro deck, apps, processes, metrics, OBS). **All 4 waves (`M1`–`M14`) are now complete** in `wave_reviews.md`. **No repository source files were modified.**
+
+**Key Verified Findings (Wave 3):**
+- **Bugs (13):** High `W3-B01` (no timeouts & fresh WS every 3s in `obs.rs` freezes all metrics/VC reconciliation), High `W3-B02` (Notification Privacy Mode still leaks `title` & `subtext`), High `W3-B03` (`server.rs:625` subscribes to `event_tx` before auth, triggering 3s host polling for unauthenticated peers), plus `W3-B04..B13` (no kill confirmation dialog, missing critical components, D-Bus listener doesn't reconnect, unpersisted Mute App, unbounded `debounceCache`, no TTL on Android clipboard echo hash, unbounded `send_clip_hook` / no `set_clipboard` size limit or timeout, 4 KB page-size assumption, hardcoded `google.com`, blocking `niri`/`kill` commands).
+- **Stale Docs (4):** `clipboard.md`, `notifications.md`, `obs-studio.md`/`process-manager.md`, `telemetry.md`.
+- **Architectural Proposals (`A13`–`A15`):** Persistent OBS v5 client with auth/timeouts/events; shared `zbus::Connection` with `NameOwnerChanged` reconnect; post-auth channel subscription + kill confirmation + `sysconf(_SC_PAGESIZE)`.
+
+**Next Steps:**
+1. User approves prioritized fix batches from `wave_reviews.md` (recommended Batch 1: **3 Critical security/stability fixes** — `W1-B01`, `W2-B01`, `W4-B01` + High security/correctness fixes).
+
+---
+
+## 🔍 Session 2026-12-25 (56) [17:04 IST] — Wave 4 Surfaces & Ship Readiness Review (`M13`–`M14`) Complete
+
+**Current State:**
+- Review-only pass completed across **M13** (Android shell, widget, QS tiles, Dux/DMS plugin) and **M14** (testing, docs, packaging, repo hygiene). **No repository source files were modified.**
+- Appended to consolidated report `wave_reviews.md`. **Wave 3 (`M10`–`M12`)** remains unreviewed.
+
+**Key Verified Findings:**
+- **Bugs & Gaps (11):** Critical `W4-B01` (exported `DeckActionsWidgetProvider` exposes `TOGGLE_MIC`/`CAMERA`/`RECORD`/`ADB`/`SCREEN_SHARE` with no permission guard — any third-party app can trigger them), High `W4-B02` (`MConnectService.qml` passes 6-digit ADB pairing code in argv instead of `--stdin`), High `W4-B03` (Dux plugin swallows all CLI errors silently), High `W4-B08` (missing `LICENSE` despite `GPL-3.0` + no `.github/` CI), plus `W4-B04..B07`, `W4-B09..B11` (leftover QR PNG on cancel, hardcoded `/run/user/1000`, `revokeDevice` race, `"LIVE 1080p"` & disabled button dimming, `sym_def_app_icon`, `remember` vs `rememberSaveable`, `isMinifyEnabled = false`/empty ProGuard/no signingConfig, `install.sh` gaps, `agents.md` symlink, leftover `gradle-wrapper/` dir, 84 Rust vs 14 Android tests).
+- **Stale Docs (3):** `docs/dux-plugin.md`, `README.md`, and `DeckActionsWidgetProvider.kt` KDoc.
+- **Verification:** `qmllint dux-plugin/*.qml dux-plugin/*/*.qml` passed with **0 errors**; `packaging/app-release-signed.apk` confirmed untracked in git (`git repo size: 13.36 MiB`).
+- **Architectural Proposals (`A10`–`A12`):** Unexported `WidgetActionReceiver`; GitHub Actions CI + release signing; centralized Dux subprocess/error runner with `--stdin`.
+
+**Next Steps:**
+1. Complete **Wave 3 (`M10`–`M12`: Clipboard, Notifications, Macro Deck/Apps/Processes/Metrics/OBS)**, then prioritize and batch fixes from `wave_reviews.md`.
+
+---
+
+## 🔍 Session 2026-12-25 (55) [17:02 IST] — Wave 2 Core Features Review (`M5`–`M9`) Complete
+
+**Current State:**
+- Review-only pass completed across **M5** (phone mic & audio pipeline), **M6** (audio auto-routing), **M7** (Discord VC & segmented recording), **M8** (virtual camera), and **M9** (wireless ADB & `scrcpy` screen share). **No repository source files were modified.**
+- Consolidated Wave 1 + Wave 2 report saved to artifact `wave_reviews.md`.
+
+**Key Verified Findings:**
+- **Bugs (18):** Critical `W2-B01` (path traversal in `discord_chunk_ack` `session_id` allows deleting `chunk_*.opus` outside `/tmp/mconnect_recordings/`), plus High bugs including unvalidated `preferred_device`/`fps`/`port` in `camera_start` (`W2-B02`), single-accept/no-timeout camera listener + token broadcast (`W2-B03`), `PhoneMicStreamer.stopStreaming()` race (`W2-B04`), `OpusEncoderWrapper` ignoring `INFO_OUTPUT_FORMAT_CHANGED` (`W2-B05`), blocking `std::process::Command` & `stdin.write_all` on Tokio threads (`W2-B06`), predictable `/tmp/mconnect_recordings` without `0700` (`W2-B07`), `screen_share::start_for_peer` TOCTOU double-spawn (`W2-B08`), and `disable_wireless_adb` failing on mDNS serials (`W2-B09`). Also `W2-B10..B18` (hardcoded PCI card ID, `pkill -f`, mono/stereo mismatch, `OggOpusStitcher` fallback deletion, `audio_router` false active flag, `switchLens` resolution drop, `KEYCODE_POWER` 26 vs `KEYCODE_SLEEP` 223, argv pairing code, TileService scope leaks).
+- **Stale Docs (5):** `camera.md`, `audio.md`, `discord-recording.md`, `protocol/v1.md` §9 (4 conflicting recording paths!), and `audio-routing.md`.
+- **Architectural Proposals (`A6`–`A9`):** Native `pipewire-rs` / `pactl subscribe` over polling; async `MediaCodec.Callback` for Opus; `LifecycleService` or Camera2 direct surface; private `$XDG_STATE_HOME` recording dir + allowlisted session IDs.
+
+**Next Steps:**
+1. Continue review-only pass with **Wave 3 (`M10`–`M12`)**: clipboard sync, notification mirroring, and macro deck / system actions / metrics / processes / OBS.
+
+---
+
+## 🔍 Session 2026-12-25 (54) [16:50 IST] — Wave 1 Foundation Review (`M1`–`M4`) Complete
+
+**Current State:**
+- Review-only pass completed across **M1** (protocol & shared models), **M2** (daemon core, CLI & config), **M3** (discovery, pairing & TLS), and **M4** (transport, session & lifecycle). **No repository source files were modified**; live `deckd.service` (PID `2479`) and `~/.config/deck/` remain untouched.
+- Full report with live PoC outputs, code-vs-doc comparisons, and cited architectural proposals saved to artifact `wave1_review.md`.
+
+**Key Verified Findings:**
+- **Bugs (16):** Critical `W1-B01` (20 KB single frame kills WS due to `max_frame_size = 16 KB` vs 1 MB clipboard contract — live reproduced in `journalctl`), plus High/Medium bugs including `clipboard_get` schema mismatch (`W1-B02`), malformed `hello`/`pair_request` dropping WS without `auth_error` (`W1-B03`, live reproduced), `deckd --config` ignoring custom dir for identity/devices (`W1-B04`, live reproduced), multi-client `runtime_state` overwrite & cross-session teardown (`W1-B05`), IPv6 camera host parsing bug (`W1-B06`), UDP discovery ignoring `bind_address` (`W1-B07`), silent plaintext TLS fallback (`W1-B08`), unauthenticated `ping` (`W1-B09`, live reproduced), denied pairing keeping socket open (`W1-B10`), `mtime` committed before load (`W1-B11`), non-`@Volatile` TLS pin (`W1-B12`), IPC silent invalid JSON drop (`W1-B13`, live reproduced), disconnected clipboard residue (`W1-B14`, live verified), and `FLAG_KEEP_SCREEN_ON` / redundant `promoteForeground` (`W1-B15`).
+- **Stale Docs:** `docs/connectivity.md`, `docs/security.md`, `docs/daemon.md`, `docs/android-app.md`, `docs/limitations.md`, and `protocol/v1.md` have verified code mismatches.
+- **Architectural Proposals (`A1`–`A5`):** Migrate deprecated `EncryptedSharedPreferences` → DataStore + Tink; evaluate mTLS (KDE Connect model); replace `500ms` polling + file pairing + single `broadcast` with IPC + `watch`/`broadcast` split + session map; upgrade `targetSdk` 34 → 35/36 & split `server.rs`/`DeckConnectionManager.kt`; standardize on RFC 6455 Ping/Pong and raise WS limits to match clipboard cap.
+
+**Next Steps:**
+1. User decides which Wave 1 fixes/architectural upgrades to apply now vs defer, or whether to proceed straight into **Wave 2 (`M5`–`M9`)** review first.
+
+---
 
 ## 📺 Session 2026-12-25 (53) [00:25 IST] — Screen Share Display Env, stderr, ADB Dedup & Paired Count Fixed ✅
 

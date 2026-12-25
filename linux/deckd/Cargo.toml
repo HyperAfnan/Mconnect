@@ -3,6 +3,7 @@ name = "deckd"
 version = "0.1.0"
 edition = "2024"
 description = "MConnect Linux Control Daemon for Arch Linux"
+license = "GPL-3.0-only"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

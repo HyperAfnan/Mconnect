@@ -1029,6 +1029,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires live PipeWire"]
     async fn test_phone_mic_lifecycle() {
         let start_res = start_phone_mic().await;
         assert!(start_res.is_ok(), "start_phone_mic failed: {:?}", start_res);

@@ -1,0 +1,260 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label for artifacts (defaults to 0.1.0-dev.<sha>)'
+        required: false
+        type: string
+      allow_unsigned:
+        description: 'Allow building an unsigned APK if signing secrets are not set (manual dispatch only)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: Resolve version metadata
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    steps:
+      - name: Compute version and versionCode
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            IS_TAG="true"
+          else
+            IS_TAG="false"
+            if [[ -n "${INPUT_VERSION}" ]]; then
+              VERSION="${INPUT_VERSION#v}"
+            else
+              SHORT_SHA="${GITHUB_SHA::7}"
+              VERSION="0.1.0-dev.${SHORT_SHA}"
+            fi
+          fi
+
+          if [[ "${VERSION}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            VERSION_CODE="$((MAJOR * 10000 + MINOR * 100 + PATCH))"
+            if (( VERSION_CODE < 1 )); then
+              VERSION_CODE="${GITHUB_RUN_NUMBER}"
+            fi
+          else
+            VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION}, version_code=${VERSION_CODE}, is_tag=${IS_TAG}"
+
+  build-deckd:
+    name: Build deckd (Linux x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: linux/deckd
+
+      - name: Install native build dependencies (Opus)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            libopus-dev
+
+      - name: Build release binary
+        working-directory: linux/deckd
+        run: cargo build --release --locked
+
+      - name: Package release tarball
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          PKG="deckd-${VERSION}-x86_64-linux"
+          mkdir -p "dist/${PKG}"
+          cp linux/deckd/target/release/deckd "dist/${PKG}/deckd"
+          cp packaging/deckd.service "dist/${PKG}/deckd.service"
+          cp packaging/50-mconnect-mic.conf "dist/${PKG}/50-mconnect-mic.conf"
+          cp packaging/install.sh "dist/${PKG}/install.sh"
+          chmod +x "dist/${PKG}/deckd" "dist/${PKG}/install.sh"
+          cp LICENSE "dist/${PKG}/LICENSE"
+          cp README.md "dist/${PKG}/README.md"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload deckd artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: deckd-linux-x86_64
+          path: dist/deckd-${{ needs.meta.outputs.version }}-x86_64-linux.tar.gz
+          if-no-files-found: error
+
+  build-android:
+    name: Build Android APK
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode signing keystore
+        id: signing
+        env:
+          IS_TAG: ${{ needs.meta.outputs.is_tag }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          MISSING=()
+          [[ -z "${ANDROID_KEYSTORE_BASE64}" ]] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "${ANDROID_KEYSTORE_PASSWORD}" ]] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [[ -z "${ANDROID_KEY_ALIAS}" ]] && MISSING+=("ANDROID_KEY_ALIAS")
+          [[ -z "${ANDROID_KEY_PASSWORD}" ]] && MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if (( ${#MISSING[@]} == 0 )); then
+            KEYSTORE_FILE="${RUNNER_TEMP}/release.jks"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_FILE}"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
+          elif [[ "${IS_TAG}" == "true" || "${ALLOW_UNSIGNED}" != "true" ]]; then
+            echo "::error::Missing required Android signing secrets: ${MISSING[*]}"
+            echo "::error::Add these secrets under Settings -> Secrets and variables -> Actions."
+            exit 1
+          else
+            echo "::warning::Signing secrets missing (${MISSING[*]}); building unsigned APK because allow_unsigned=true."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x android/gradlew
+
+      - name: Assemble release APK
+        working-directory: android
+        env:
+          VERSION_NAME: ${{ needs.meta.outputs.version }}
+          VERSION_CODE: ${{ needs.meta.outputs.version_code }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"
+
+      - name: Rename APK artifact
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          mkdir -p dist
+          if [[ "${SIGNED}" == "true" ]]; then
+            cp android/app/build/outputs/apk/release/app-release.apk "dist/mconnect-${VERSION}.apk"
+          else
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk "dist/mconnect-${VERSION}-unsigned.apk"
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mconnect-android-apk
+          path: dist/mconnect-*.apk
+          if-no-files-found: error
+
+  build-dux-plugin:
+    name: Package Dux Plugin
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package plugin tarball
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          PKG="mconnect-dux-plugin-${VERSION}"
+          mkdir -p "dist/${PKG}"
+          cp -r dux-plugin/. "dist/${PKG}/"
+          rm -f "dist/${PKG}/hyperafnan-mconnect.json"
+          cp LICENSE "dist/${PKG}/LICENSE"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload Dux plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mconnect-dux-plugin
+          path: dist/mconnect-dux-plugin-${{ needs.meta.outputs.version }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [meta, build-deckd, build-android, build-dux-plugin]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: dist
+        run: |
+          ls -lh
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
