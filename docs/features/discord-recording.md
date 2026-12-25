@@ -4,11 +4,11 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/mconnect/src/actions/discord.rs`, `android/.../audio/OggOpusStitcher.kt`, `connection/DeckConnectionManager.kt` |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/discord.rs`, `android/app/src/main/java/dev/desx/audio/OggOpusStitcher.kt`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` |
 
 Records a Discord voice channel on the desktop, streams it to the phone in 10-second segments, and assembles a single
-`.opus` file in the phone's `Recordings/desx/` directory.
+`.opus` file in the phone's `Recordings/MConnect/` directory.
 
 ## Detection
 
@@ -31,14 +31,14 @@ sequenceDiagram
     loop every 10 s
         F->>D: chunk_%04d.opus
         D->>P: discord_recording_chunk (base64, is_last=false)
-        P->>S: write chunk to app cache
+        P->>S: write chunk to cacheDir/recording_chunks/<session>/
         P->>D: discord_chunk_ack
-        D->>D: delete desktop chunk
+        D->>D: validate & delete desktop chunk
     end
     P->>D: discord_record_toggle (stop)
     D->>F: 'q' to stdin
     D->>P: remaining chunks, final one is_last=true
-    P->>S: stitch → Recordings/desx/Discord_Call_<session>.opus
+    P->>S: stitch → Recordings/MConnect/Discord_Call_<session>.opus
 ```
 
 ### Inputs
@@ -57,8 +57,8 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
   contiguity.
 - The dispatcher polls once per second and sends segment N once segment N+1 exists (N is complete).
 - Stopping sends everything still on disk as the final batch; the highest index is marked `is_last`.
-- The phone acknowledges each segment; the daemon deletes it immediately. If the phone is disconnected, the remaining
-  segments stay in `/tmp/desx_recordings/<session>/` and the notification says so.
+- The phone acknowledges each segment; the daemon validates session ID/chunk ownership and deletes it immediately. If the phone is disconnected, the remaining
+  segments stay in `/tmp/mconnect_recordings/<session>/` and the notification says so (moving recordings out of `/tmp` is tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23) / [#85](https://github.com/HyperAfnan/Mconnect/issues/85)).
 
 ### Stitching
 
@@ -68,7 +68,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 3. Continues page sequence numbers and offsets granule positions by the preceding duration.
 4. Clears intermediate EOS flags; stamps EOS only on the last page.
 5. Recomputes the Ogg CRC-32 for every rewritten page.
-6. Writes through MediaStore to `Recordings/desx/Discord_Call_<session>.opus` and deletes the cached chunks.
+6. Writes through MediaStore to `Recordings/MConnect/Discord_Call_<session>.opus` (cached chunks live in `context.cacheDir/recording_chunks/<session>/`).
 
 ## Stopping automatically
 
@@ -87,7 +87,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 | Missing segments | Broadcast lag or phone Doze | journal `Broadcasting`; phone logcat `Saved recording chunk` |
 | No final file | Stitch failure | logcat `OggOpusStitcher` |
 | Recording continues after leaving | Reconciliation broken | journal `VC absent past grace period` |
-| Segments accumulate in `/tmp` | Phone never acked | `ls /tmp/desx_recordings` |
+| Segments accumulate in `/tmp` | Phone never acked | `ls /tmp/mconnect_recordings` |
 
 ## Verification
 
@@ -96,7 +96,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 journalctl --user -u mconnect -f | grep -E "segment|Spawning ffmpeg|finalized"
 
 # Inspect the result on the phone
-adb shell ls -l /sdcard/Recordings/desx/
+adb shell ls -l /sdcard/Recordings/MConnect/
 ffprobe -hide_banner /path/to/Discord_Call_*.opus
 ```
 

@@ -4,8 +4,8 @@
 |---|---|
 | **Audience** | Contributors, operators |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `android/.../audio/`, `linux/mconnect/src/actions/{discord,jitter_buffer}.rs`, `protocol/v1.md` §8-9 |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `android/app/src/main/java/dev/desx/audio/`, `linux/mconnect/src/actions/{discord,jitter_buffer}.rs`, `protocol/v1.md` §8-9 |
 
 The phone can act as the desktop microphone and can record Discord voice-channel audio to the phone. Both features
 share the same capture, framing, and lifecycle rules. This page covers the full signal chain, the start/stop contract,
@@ -80,15 +80,13 @@ flowchart LR
 
 `start_phone_mic` (`linux/mconnect/src/actions/discord.rs`):
 
-1. Remove stale `pacat` processes and `desx_mic` modules.
-2. `module-null-sink sink_name=desx_mic_sink` (mono, 48 kHz).
-3. `module-remap-source master=desx_mic_sink.monitor source_name=desx_mic`. The remap is what makes the node appear
-   as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
-4. Set `desx_mic` as the default source, unmute, and normalise volumes.
-5. Spawn `pacat --playback --device=desx_mic_sink --rate=48000 --channels=1`.
-6. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
+1. Remove stale `pacat` processes (`pkill -9 -f 'pacat.*desx_mic'`).
+2. `ensure_virtual_mic()` prefers the static PipeWire configuration (`~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf`) when `desx_mic` and `desx_mic_sink` already exist. Only when absent does it dynamically load `module-null-sink` (`sink_name=desx_mic_sink`, mono 48 kHz) and `module-remap-source` (`master=desx_mic_sink.monitor`, `source_name=desx_mic`, stereo `channels=2`). The remap makes the node appear as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
+3. Set `desx_mic` as the default source, unmute, normalise volumes to 100%, and redirect Discord's active capture stream to `desx_mic`.
+4. Spawn `pacat --playback --device=desx_mic_sink --format=s16le --rate=48000 --channels=1 --latency-msec=100 --process-time-msec=40`.
+5. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
 
-`stop_phone_mic` reverses all of it: stop the feeder, close stdin, kill `pacat`, unload modules, sweep for leftovers.
+`stop_phone_mic` stops the feeder, resets the decoder and jitter buffer, closes stdin, kills `pacat`, and restores the physical microphone as default source (redirecting Discord capture back). Static virtual audio nodes are **preserved**; only modules loaded dynamically by `ensure_virtual_mic()` are unloaded.
 
 ## Start and stop contract
 
@@ -132,18 +130,19 @@ Detection (`detect_discord_state`) treats Discord as "in a VC" when `pactl list 
 
 Recording:
 
-- `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `/tmp/desx_recordings/<session>/chunk_%04d.opus`.
+- `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `/tmp/mconnect_recordings/<session>/chunk_%04d.opus` (moving recordings out of `/tmp` is tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23) / [#85](https://github.com/HyperAfnan/Mconnect/issues/85)).
 - Inputs: `@DEFAULT_SINK@.monitor` plus `desx_mic` **only when the phone mic is active** (mixed with `normalize=0`).
   The laptop's own microphone is never captured.
 - Toggling the mic mid-recording finalizes the current ffmpeg process and restarts it with the next segment number, so
   the segment sequence stays contiguous.
 - A dispatcher (1 s poll) base64-encodes completed segments and broadcasts `discord_recording_chunk`. The phone saves
-  them and acks; the daemon deletes the desktop copy on ack.
+  them to `context.cacheDir/recording_chunks/<sessionId>/` and acks; the daemon validates session ID/chunk ownership and
+  deletes the desktop copy on ack.
 - Stopping finalizes ffmpeg, sends the remaining segments with `is_last`, and the phone stitches them.
 
 Stitching (`OggOpusStitcher`): keeps the first `OpusHead`/`OpusTags`, strips headers from later chunks, unifies the
 stream serial and page sequence numbers, offsets granule positions, clears intermediate EOS flags, recomputes CRCs,
-then writes one file to `Recordings/desx/Discord_Call_<session>.opus` through MediaStore.
+then writes one file to `Recordings/MConnect/Discord_Call_<session>.opus` through MediaStore.
 
 VC-end reconciliation: the daemon records the last poll that saw a VC. After 10 seconds of continuous absence it stops
 the recording first and then the phone mic, and the next `discord_vc_state` carries both flags false. The client
@@ -173,7 +172,7 @@ pactl get-default-source
 journalctl --user -u mconnect -f | grep -E "Phone microphone|Decoded Opus|queued_chunks"
 
 # Find orphaned capture processes after a crash
-pgrep -af 'pacat|ffmpeg.*desx_recordings'
+pgrep -af 'pacat|ffmpeg.*mconnect_recordings'
 ```
 
 ## Historical fixes

@@ -1,11 +1,38 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 04:50:00 IST (Synced docs for `#59`, `#60`, `#61`, `#62`, `#63`, `#65` — committed locally, awaiting bulk push)
+2026-12-26 04:54:00 IST (Synced remaining docs for `#64`, `#66`–`#73`, confirmed `#76` already accurate — committed locally, awaiting bulk push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`, Docs `#59`–`#63` & `#65` (local)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (78 open before pushing `bb72949` + this docs commit; 69 after bulk push).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76` (local)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (zero remaining open `area:docs` issues once the 3 local commits are pushed; 59 non-doc issues remain open).
+
+## 📦 Session 2026-12-26 (72) [04:54 IST] — Remaining Documentation Sync (`#64`, `#66`–`#73`, `#76`)
+
+**Current State:**
+- Updated the remaining 9 documentation/protocol files against `8d0bfe8` and verified `#76` (`DeckActionsWidgetProvider.kt` KDoc) was already updated accurately in `003af1f` (`#48`).
+- **Push status:** Committed **locally only** (not pushed per user's bulk-push policy). `main` is now **3 commits ahead of `origin/main`**.
+
+**Recent Changes:**
+1. **`protocol/v1.md` (`#64`, `#68`):** Clarified `protocol_version` string (`"1"` in discovery) vs int (`1` in WS handshake); added `adb_wireless`/`screen_share` to `welcome.capabilities`; listed missing core actions in §6.1; updated §9 phone chunk cache path to `context.cacheDir/recording_chunks/<session_id>/` and final stitched path to `Recordings/MConnect/`; updated §12.1 `clipboard_set` message and actual `clipboard_get` JSON-in-`message` format (linking `#2`).
+2. **`docs/audio.md` (`#66`) & `docs/features/discord-recording.md` (`#67`):** Replaced stale `/tmp/desx_recordings` and `Recordings/desx/` paths with `/tmp/mconnect_recordings`, `context.cacheDir/recording_chunks/<sessionId>/`, and `Recordings/MConnect/`; documented `50-mconnect-mic.conf` static node preference, stereo dynamic fallback, and node preservation on `stop_phone_mic`.
+3. **`docs/features/audio-routing.md` (`#69`):** Fixed card path to `ui/cards/BluetoothAudioCard.kt` and documented the dual broadcaster (`audio_router.rs` 5 s + `metrics.rs` cached 3 s).
+4. **`docs/features/clipboard.md` (`#70`):** Fixed event name (`clipboard_update`), hash algorithms (`DefaultHasher` `u64` on Linux, `31 * h + ch` on Android), default cap (`1 MiB` / `1.25 MiB` WS), config keys (`filter_sensitive`), and snippet truncation (`80` chars = `77 + "..."`).
+5. **`docs/features/notifications.md` (`#71`):** Accurately documented current Privacy Mode behavior (masks `body` only; `title` and `subtext` remain verbatim, tracked in `#36`).
+6. **`docs/features/obs-studio.md` & `docs/features/process-manager.md` (`#72`):** Updated paths to `ui/cards/ObsStudioCard.kt` and `ui/sheets/SystemMetricsSheet.kt`.
+7. **`docs/features/telemetry.md` (`#73`):** Corrected "zero work when no phone connected" caveat — `server.rs` subscribes to `event_tx` before auth, so open unauthenticated sockets still trigger 3 s polling (tracked in `#37` / `#91`).
+8. **`DeckActionsWidgetProvider.kt` (`#76`):** Verified lines 27–31 already document headless `DeckService` toggles with `MainActivity` fallback only for missing permissions or refused FGS promotion (no edit needed).
+
+**Decisions & Rationales:**
+- Kept this batch strictly docs-only: rather than silently fixing `#2`, `#36`, or `#37` runtime bugs here, accurately documented actual code truth and linked those open issues.
+
+**Next Steps:**
+1. Bulk push `main` to `origin/main` when ready to auto-close `#56`–`#73` and `#76` (all `area:docs` issues cleared!).
+2. Consider tackling remaining `severity:high` bugs next (e.g. `#2`, `#36`, `#37`, `#8`, `#20`, `#21`, `#23`).
+3. Before cutting `v0.1.0`, sign and smoke-test the R8-minified release APK (`2.4M`) from `bb72949` on `realme RMX3868`.
+
+**Known Issues & Blockers:**
+- Open bugs `#2` (`clipboard_get` schema), `#36` (Privacy Mode title/subtext leak), and `#37` (pre-auth `event_tx` subscription) remain open and linked from the updated docs.
 
 ## 📦 Session 2026-12-26 (71) [04:50 IST] — Documentation Sync (`#59`, `#60`, `#61`, `#62`, `#63`, `#65`)
 

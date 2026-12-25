@@ -4,8 +4,8 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/mconnect/src/actions/metrics.rs`, `android/.../connection/DeckConnectionManager.kt`, `ui/DeckScreen.kt` |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/metrics.rs`, `linux/mconnect/src/server.rs`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`, `android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt` |
 
 Live RAM telemetry from the desktop: a percentage badge in the deck header and a bottom sheet listing the highest
 memory consumers.
@@ -36,9 +36,11 @@ memory consumers.
 
 ## Cadence and cost
 
-- The metrics broadcaster runs every 3 seconds.
-- It does **no work** when `broadcast::Sender::receiver_count() == 0`; an idle daemon with no phone costs only the
-  timer.
+- The metrics broadcaster runs every 3 seconds and gates polling on `broadcast::Sender::receiver_count() > 0`.
+- **Current caveat:** Because `server.rs` subscribes to `event_tx` before authentication completes, an open
+  **unauthenticated** WebSocket connection also increments `receiver_count()` and triggers the 3-second host metrics,
+  OBS, and Discord polling loop (though events are only sent to authenticated sessions). Gating subscription on auth is
+  tracked in [#37](https://github.com/HyperAfnan/Mconnect/issues/37) and [#91](https://github.com/HyperAfnan/Mconnect/issues/91).
 - The same tick also carries OBS state, Discord VC state, and the cached audio-routing state. A slow OBS query delays
   the tick (see [`obs-studio.md`](./obs-studio.md)).
 

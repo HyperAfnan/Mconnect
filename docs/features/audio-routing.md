@@ -4,11 +4,12 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/mconnect/src/actions/audio_router.rs`, `android/.../ui/BluetoothAudioCard.kt` |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/{audio_router,metrics}.rs`, `android/app/src/main/java/dev/desx/ui/cards/BluetoothAudioCard.kt` |
 
 Keeps desktop audio on the best connected output: Bluetooth first, then USB, then 3.5 mm wired headphones (detected
-through ALSA jack sense). Runs every 5 seconds on the daemon and surfaces a status card on the phone.
+through ALSA jack sense). The router runs every 5 seconds on the daemon (and `metrics.rs` also re-broadcasts the cached
+routing state every 3 seconds while a subscriber exists) and surfaces a status card on the phone.
 
 ## Detection
 
@@ -22,17 +23,19 @@ through ALSA jack sense). Runs every 5 seconds on the daemon and surfaces a stat
 
 Priority: **Bluetooth > USB > wired**. The first match wins.
 
-## Routing
+## Routing & Broadcast Cadence
 
-Every 5 seconds:
+Every 5 seconds (`DEFAULT_ROUTING_CHECK_INTERVAL_SECS` in `audio_router.rs`):
 
 1. Read all target devices and the current default sink.
 2. If a target exists and auto-routing is enabled and it is not the default, `pactl set-default-sink`.
 3. If the target has a port (wired headphones), `pactl set-sink-port` when it is not already active.
 4. Broadcast `audio_routing_state`.
 
-Because the check runs continuously, it will switch the default sink back within 5 seconds if the user manually
-chooses speakers. Disable **Auto Audio Routing** to keep manual control.
+In addition, `metrics.rs` reads `audio_router::get_cached_status()` and broadcasts `audio_routing_state` on its
+3-second tick whenever `event_tx.receiver_count() > 0`. Because the router check runs continuously, it will switch the
+default sink back within 5 seconds if the user manually chooses speakers. Disable **Auto Audio Routing** to keep
+manual control.
 
 ## State payload
 

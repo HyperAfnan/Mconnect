@@ -4,8 +4,8 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/mconnect/src/actions/processes.rs`, `android/.../ui/DeckScreen.kt` (`SystemMetricsSheet`) |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/processes.rs`, `android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt` |
 
 Lists the top memory consumers on the desktop and lets the phone terminate one, with hard guards against killing the
 system or the daemon itself.

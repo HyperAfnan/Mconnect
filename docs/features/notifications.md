@@ -25,7 +25,8 @@ To prevent desktop distraction and notification spam, MConnect provides granular
    - **Dismiss on Phone → Close on Desktop:** Clearing or swiping away a notification on the phone dispatches `notification_remove`, closing the desktop popup via `CloseNotification`.
    - **"Mute App" Action on Desktop:** Clicking "Mute App" on a desktop notification automatically adds the application to the phone's blocklist and mutes future alerts.
 6. **Privacy Mode:**
-   - An optional toggle in MConnect settings that masks notification message content on the desktop, displaying only `[App Name]: New notification`.
+   - An optional toggle in MConnect settings that replaces the notification **body** with `"New notification"`.
+   - **Current gap:** `DeckNotificationListenerService` (`android/app/src/main/java/dev/desx/notifications/DeckNotificationListenerService.kt`) still forwards `title` and `subtext` verbatim when Privacy Mode is enabled (tracked in [#36](https://github.com/HyperAfnan/Mconnect/issues/36)).
 
 ---
 

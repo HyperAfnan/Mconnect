@@ -4,10 +4,12 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + Wayland/Niri + Android 14, 2026-11-11 |
-| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `android/app/src/main/java/dev/desx/ui/cards/ClipboardControlCard.kt` |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`, `android/app/src/main/java/dev/desx/ui/cards/ClipboardControlCard.kt` |
 
-MConnect provides bidirectional, low-latency clipboard synchronization between Arch Linux Wayland sessions and Android. Copying text on either device makes it instantly available on the other, guarded by cryptographic content hashing to eliminate infinite echo loops.
+MConnect provides bidirectional, low-latency clipboard synchronization between Arch Linux Wayland sessions and Android.
+Copying text on either device syncs it to the other, guarded by echo suppression hashes, sensitive MIME filtering, and
+a `1 MiB` UTF-8 payload cap.
 
 ---
 
@@ -17,17 +19,17 @@ MConnect provides bidirectional, low-latency clipboard synchronization between A
 sequenceDiagram
     participant Wayland as Wayland (wl-paste / wl-copy)
     participant Daemon as mconnect (clipboard supervisor)
-    participant Android as Android (ClipboardManager)
+    participant Android as Android (ClipboardSyncManager)
 
     Note over Wayland,Android: Desktop -> Phone Copy
     Wayland->>Daemon: New selection via mconnect-clipboard.sock
-    Daemon->>Daemon: Hash text (SHA-256) & check last_seen
-    Daemon->>Android: WireMessage { event: "clipboard_sync", text: "..." }
-    Android->>Android: Set primary clip & record hash
+    Daemon->>Daemon: Hash text (DefaultHasher u64) & check echo cache
+    Daemon->>Android: WireMessage event "clipboard_update" {text, timestamp, source}
+    Android->>Android: Set primary clip & record hash (31 * h + ch)
 
     Note over Wayland,Android: Phone -> Desktop Copy
-    Android->>Daemon: WireMessage { action: "clipboard_set", text: "..." }
-    Daemon->>Daemon: Hash text & record in echo suppression cache
+    Android->>Daemon: WireMessage command "clipboard_set" {text, timestamp}
+    Daemon->>Daemon: Hash text & record 2000ms suppression window
     Daemon->>Wayland: wl-copy with text
 ```
 
@@ -38,26 +40,33 @@ sequenceDiagram
 ### Wayland Clipboard Supervisor
 
 1. **`wl-paste --watch` Integration:**
-   - The daemon spawns and supervises a child process: `wl-paste --watch <mconnect-binary> clip-hook`.
-   - On Wayland selection changes, `clip-hook` forwards the clipboard payload over a fast Unix Domain Socket: `/run/user/<uid>/mconnect-clipboard.sock`.
+   - The daemon spawns and supervises `wl-paste --watch <mconnect-binary> clip-hook`.
+   - On Wayland selection changes, `clip-hook` inspects MIME types (skipping `passwordManagerHint`,
+     `text/x-moz-password`, and `application/x-secret`) and forwards text over `$XDG_RUNTIME_DIR/mconnect-clipboard.sock`
+     (mode `0600`).
 2. **Echo Suppression:**
-   - Tracks the 64-bit FNV-1a / SHA-256 hash of the most recently injected text snippet.
-   - If an incoming selection matches the last received phone payload, it is silently dropped to prevent ping-pong loops.
-3. **Payload Truncation & Limits:**
-   - Payloads larger than `config.clipboard.max_size_bytes` (default 256 KB) are ignored to protect memory and network bandwidth.
+   - Uses a single `u64` `std::collections::hash_map::DefaultHasher` (`last_set_hash` with a `2000 ms` suppression window
+     plus `last_desktop_hash`) to drop reflected copies and prevent ping-pong loops.
+3. **Payload Limits:**
+   - Default `config.clipboard.max_size_bytes` is `1,048,576` bytes (`1 MiB`).
+   - Incoming WebSocket frame/message limits derive from `max_size_bytes` (`1.25 MiB` default with `256 KiB` headroom,
+     clamped to `[64 KiB, 4 MiB]`). Oversized `clipboard_set` payloads return `result.payload.success = false`.
 4. **Runtime State Publishing:**
-   - Previews of the last copied text snippet (truncated to 64 chars) are published to `$XDG_RUNTIME_DIR/mconnect-state.json` for live display in the Dux shell plugin and Control Center.
+   - Previews of the last copied text snippet (truncated to **`80` characters**: first `77` chars + `"..."`) are
+     published to `$XDG_RUNTIME_DIR/mconnect-state.json` for live display in the Dux shell plugin and Control Center.
 
 ---
 
-## 3. Android Subsystem (`ClipboardControlCard.kt`)
+## 3. Android Subsystem (`ClipboardSyncManager.kt` & `ClipboardControlCard.kt`)
 
-- **Foreground Clipboard Listener:** Observes `ClipboardManager.OnPrimaryClipChangedListener` while the app or foreground service is running.
-- **Background Synchronization:** When connected, background notifications allow 1-click clipboard paste to desktop.
-- **Card UI (`ClipboardControlCard.kt`):**
-  - Displays the last received clipboard snippet with timestamp.
-  - Quick action buttons: **Push Local Clipboard** and **Pull Desktop Clipboard**.
-  - One-click **Copy to Android Clipboard** button.
+- **Foreground Clipboard Listener:** Observes `ClipboardManager.OnPrimaryClipChangedListener` while the app is resumed.
+- **Background Synchronization:** Foreground service notification actions provide 1-tap clipboard push when backgrounded.
+- **Echo Suppression Hash:** Uses a lightweight rolling string hash (`h = 31 * h + s[i].code`) to ignore incoming
+  updates echoed back from the OS clipboard listener.
+- **Client-Side Size Guard:** Rejects payloads exceeding `1,048,576` UTF-8 bytes or `1,310,720` JSON-escaped wire bytes
+  before transmitting.
+- **Card UI (`ClipboardControlCard.kt`):** Displays a truncated preview of the last synced snippet (first 200 chars,
+  single line) with timestamp, plus **Push Local Clipboard**, **Pull Desktop Clipboard**, and **Copy** controls.
 
 ---
 
@@ -66,9 +75,8 @@ sequenceDiagram
 ```toml
 [clipboard]
 enabled = true
-max_size_bytes = 262144      # 256 KB cap
-sync_bidirectional = true
-ignore_password_managers = true
+filter_sensitive = true
+max_size_bytes = 1048576     # 1 MiB default cap
 ```
 
 ---
@@ -78,8 +86,9 @@ ignore_password_managers = true
 | Symptom | Cause | Solution |
 |---|---|---|
 | Desktop copy does not sync to phone | `wl-paste` binary missing on Arch Linux | Run `sudo pacman -S wl-clipboard` |
-| Infinite copy loop | Echo suppression hash collision or disabled | Verify echo suppression logic in `clipboard.rs` |
+| Oversized clipboard rejected | Payload exceeds `1 MiB` UTF-8 or `1.25 MiB` wire cap | Copy smaller text or raise `clipboard.max_size_bytes` (up to `4 MiB` WS ceiling) |
 | Android refuses clipboard access in background | Android 10+ background clipboard restrictions | Focus MConnect or trigger push via foreground service notification |
+| `clipboard_get` schema mismatch | Daemon currently embeds JSON string inside `result.payload.message` | Tracked in [#2](https://github.com/HyperAfnan/Mconnect/issues/2) |
 
 ---
 
@@ -91,7 +100,7 @@ ignore_password_managers = true
    ```
 2. Verify snippet in daemon state:
    ```bash
-   cat /run/user/1000/mconnect-state.json | jq .last_clipboard_snippet
+   cat /run/user/$(id -u)/mconnect-state.json | jq .last_clipboard_snippet
    ```
 3. Verify Android app shows the updated snippet in `ClipboardControlCard`.
-4. Tap "Push Local Clipboard" on Android: verify `wl-paste` on Linux prints the Android clipboard text.
+4. Tap **Push Local Clipboard** on Android: verify `wl-paste` on Linux prints the Android clipboard text.

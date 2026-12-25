@@ -4,8 +4,8 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
-| **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/mconnect/src/actions/obs.rs`, `android/.../ui/DeckScreen.kt` (`ObsStudioCard`) |
+| **Verified against** | `8d0bfe8`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/actions/obs.rs`, `android/app/src/main/java/dev/desx/ui/cards/ObsStudioCard.kt` |
 
 Remote control of OBS Studio over its WebSocket v5 API: scenes, source visibility, recording, virtual camera, and
 window focus through the Niri compositor.
