@@ -1,8 +1,10 @@
 #![allow(clippy::collapsible_if)]
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -183,7 +185,116 @@ pub fn encode_base64(data: &[u8]) -> String {
     result
 }
 
+const RECORDINGS_BASE_DIR: &str = "/tmp/mconnect_recordings";
+
+/// Tracks recording sessions and chunk indices created and dispatched by this daemon.
+static OWNED_RECORDING_CHUNKS: LazyLock<std::sync::Mutex<HashMap<String, HashSet<usize>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn recordings_base_dir() -> PathBuf {
+    PathBuf::from(RECORDINGS_BASE_DIR)
+}
+
+/// Strict allowlist for recording session IDs (`^vc_[0-9]{1,20}$`) plus single normal path component check.
+fn validate_session_id(session_id: &str) -> Result<(), String> {
+    let digits = session_id
+        .strip_prefix("vc_")
+        .ok_or_else(|| "Invalid 'session_id' format".to_string())?;
+    if digits.is_empty() || digits.len() > 20 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Invalid 'session_id' format".to_string());
+    }
+    let mut components = Path::new(session_id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(()),
+        _ => Err("Invalid 'session_id' path component".to_string()),
+    }
+}
+
+fn register_owned_session(session_id: &str) {
+    if let Ok(mut map) = OWNED_RECORDING_CHUNKS.lock() {
+        map.entry(session_id.to_string()).or_default();
+    }
+}
+
+fn register_owned_chunk(session_id: &str, chunk_index: usize) {
+    if let Ok(mut map) = OWNED_RECORDING_CHUNKS.lock() {
+        map.entry(session_id.to_string())
+            .or_default()
+            .insert(chunk_index);
+    }
+}
+
+fn take_owned_chunk(session_id: &str, chunk_index: usize) -> bool {
+    if let Ok(mut map) = OWNED_RECORDING_CHUNKS.lock() {
+        if let Some(chunks) = map.get_mut(session_id) {
+            return chunks.remove(&chunk_index);
+        }
+    }
+    false
+}
+
+fn remove_owned_session_if_empty(session_id: &str) {
+    if let Ok(mut map) = OWNED_RECORDING_CHUNKS.lock() {
+        if map.get(session_id).is_some_and(HashSet::is_empty) {
+            map.remove(session_id);
+        }
+    }
+}
+
+fn validate_contained_session_dir(base_dir: &Path, session_id: &str) -> Result<PathBuf, String> {
+    let base_meta = std::fs::symlink_metadata(base_dir)
+        .map_err(|e| format!("Recordings directory unavailable: {e}"))?;
+    if base_meta.file_type().is_symlink() || !base_meta.file_type().is_dir() {
+        return Err("Recordings base directory is not a regular directory".to_string());
+    }
+
+    let session_dir = base_dir.join(session_id);
+    let session_meta = std::fs::symlink_metadata(&session_dir)
+        .map_err(|e| format!("Session directory unavailable: {e}"))?;
+    if session_meta.file_type().is_symlink() || !session_meta.file_type().is_dir() {
+        return Err("Refusing to access symlinked or non-directory session path".to_string());
+    }
+
+    let canon_base = std::fs::canonicalize(base_dir)
+        .map_err(|e| format!("Failed to resolve recordings directory: {e}"))?;
+    let canon_session = std::fs::canonicalize(&session_dir)
+        .map_err(|e| format!("Failed to resolve session directory: {e}"))?;
+
+    if canon_session.parent() != Some(canon_base.as_path())
+        || canon_session.file_name() != Some(OsStr::new(session_id))
+    {
+        return Err("Session directory escaped recordings root".to_string());
+    }
+
+    Ok(canon_session)
+}
+
+fn validate_contained_chunk_path(
+    canon_session: &Path,
+    chunk_index: usize,
+) -> Result<Option<PathBuf>, String> {
+    let chunk_name = format!("chunk_{:04}.opus", chunk_index);
+    let chunk_path = canon_session.join(&chunk_name);
+    let meta = match std::fs::symlink_metadata(&chunk_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Failed to inspect chunk file: {e}")),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err("Refusing to delete symlinked or non-regular chunk file".to_string());
+    }
+    let canon_chunk = std::fs::canonicalize(&chunk_path)
+        .map_err(|e| format!("Failed to resolve chunk file: {e}"))?;
+    if canon_chunk.parent() != Some(canon_session)
+        || canon_chunk.file_name() != Some(OsStr::new(&chunk_name))
+    {
+        return Err("Chunk path escaped session directory".to_string());
+    }
+    Ok(Some(canon_chunk))
+}
+
 async fn send_recording_chunk(session_id: &str, chunk_index: usize, is_last: bool, data_b64: &str) {
+    register_owned_chunk(session_id, chunk_index);
     let lock = EVENT_TX.lock().await;
     if let Some(tx) = lock.as_ref() {
         let msg = crate::protocol::WireMessage {
@@ -228,7 +339,7 @@ fn spawn_vc_ffmpeg(
     start_segment: usize,
     is_phone_mic_active: bool,
 ) -> Result<std::process::Child, String> {
-    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
+    let session_dir = recordings_base_dir().join(session_id);
     let _ = std::fs::create_dir_all(&session_dir);
     let pattern = session_dir.join("chunk_%04d.opus");
     let pattern_str = pattern.to_string_lossy().to_string();
@@ -294,7 +405,7 @@ async fn switch_recording_stream(is_phone_mic_active: bool) {
         }
     };
 
-    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
+    let session_dir = recordings_base_dir().join(&session_id);
     let next_chunk = if let Ok(entries) = std::fs::read_dir(&session_dir) {
         entries
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -347,8 +458,9 @@ pub async fn start_vc_record() -> Result<String, String> {
         .unwrap_or(0);
 
     let session_id = format!("vc_{}", timestamp);
-    let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
+    let session_dir = recordings_base_dir().join(&session_id);
     let _ = std::fs::create_dir_all(&session_dir);
+    register_owned_session(&session_id);
 
     {
         let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
@@ -436,7 +548,7 @@ async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> 
 
     if sync_to_phone {
         if let Some(session_id) = session_id {
-            let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
+            let session_dir = recordings_base_dir().join(&session_id);
             // Find remaining chunks in directory and send final chunk
             if let Ok(entries) = std::fs::read_dir(&session_dir) {
                 let mut files: Vec<PathBuf> = entries
@@ -545,33 +657,67 @@ pub async fn reconcile_client_disconnect() {
 }
 
 pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, String> {
+    handle_chunk_ack_in_base(&recordings_base_dir(), params).await
+}
+
+async fn handle_chunk_ack_in_base(
+    base_dir: &Path,
+    params: &serde_json::Value,
+) -> Result<String, String> {
     let session_id = params
         .get("session_id")
         .or_else(|| params.get("params").and_then(|p| p.get("session_id")))
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing 'session_id' parameter".to_string())?;
 
+    validate_session_id(session_id)?;
+
     let chunk_index = params
         .get("chunk_index")
         .or_else(|| params.get("params").and_then(|p| p.get("chunk_index")))
-        .and_then(|v| v.as_u64().or_else(|| v.as_i64().map(|i| i as u64)))
-        .ok_or_else(|| "Missing 'chunk_index' parameter".to_string())? as usize;
+        .and_then(|v| v.as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "Missing or invalid 'chunk_index' parameter".to_string())?;
 
-    let chunk_path = PathBuf::from(format!("/tmp/mconnect_recordings/{}/chunk_{:04}.opus", session_id, chunk_index));
-    if chunk_path.exists() {
-        let _ = std::fs::remove_file(&chunk_path);
-        info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk: deleted temporary file from desktop");
+    if !take_owned_chunk(session_id, chunk_index) {
+        return Err(format!(
+            "Unknown or already acknowledged chunk {} for session {}",
+            chunk_index, session_id
+        ));
     }
 
-    // If recording is stopped and folder is empty, remove session folder
-    if !IS_RECORDING.load(Ordering::SeqCst) {
-        let session_dir = PathBuf::from(format!("/tmp/mconnect_recordings/{}", session_id));
-        if let Ok(mut entries) = std::fs::read_dir(&session_dir) {
+    let canon_session = validate_contained_session_dir(base_dir, session_id)?;
+    if let Some(chunk_path) = validate_contained_chunk_path(&canon_session, chunk_index)? {
+        match std::fs::remove_file(&chunk_path) {
+            Ok(()) => {
+                info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk: deleted temporary file from desktop");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to remove chunk file: {e}")),
+        }
+    }
+
+    let is_active_session = {
+        let sess_lock = ACTIVE_SESSION_ID.lock().await;
+        sess_lock.as_deref() == Some(session_id)
+    };
+
+    if !is_active_session {
+        let verified_dir = validate_contained_session_dir(base_dir, session_id)?;
+        if let Ok(mut entries) = std::fs::read_dir(&verified_dir) {
             if entries.next().is_none() {
-                let _ = std::fs::remove_dir(&session_dir);
-                info!(session = %session_id, "All chunks synced and removed; cleaned up temporary desktop session directory");
+                match std::fs::remove_dir(&verified_dir) {
+                    Ok(()) => {
+                        info!(session = %session_id, "All chunks synced and removed; cleaned up temporary desktop session directory");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        warn!(session = %session_id, error = %e, "Failed to remove empty session directory");
+                    }
+                }
             }
         }
+        remove_owned_session_if_empty(session_id);
     }
 
     Ok(format!("Chunk {} for session {} acknowledged and removed", chunk_index, session_id))
@@ -1074,5 +1220,176 @@ mod tests {
 
         IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
         JITTER_BUFFER.reset();
+    }
+
+    #[test]
+    fn test_validate_session_id() {
+        assert!(validate_session_id("vc_0").is_ok());
+        assert!(validate_session_id("vc_1728871234").is_ok());
+        assert!(validate_session_id("vc_12345678901234567890").is_ok());
+
+        for bad in [
+            "",
+            "vc_",
+            "vc_abc",
+            "vc_123456789012345678901", // 21 digits
+            "vc_1/../../etc",
+            "../vc_1",
+            "../../tmp",
+            "/tmp/vc_1",
+            "vc_1.opus",
+            "vc_1\0",
+            "vc_1 ",
+            "vc_-1",
+            "vc_1\\2",
+            "1728871234",
+        ] {
+            assert!(validate_session_id(bad).is_err(), "expected rejection for {bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_chunk_ack_rejects_traversal_negative_and_unowned() {
+        let root = std::env::temp_dir().join(format!("mconnect-ack-sec-{}", uuid::Uuid::new_v4()));
+        let base = root.join("recordings");
+        std::fs::create_dir_all(&base).unwrap();
+
+        // Sentinel outside base dir that traversal attempts would target
+        let outside_sentinel = root.join("chunk_0000.opus");
+        std::fs::write(&outside_sentinel, b"do-not-delete").unwrap();
+
+        // Valid-looking unowned session inside base dir
+        let unowned_dir = base.join("vc_999999");
+        std::fs::create_dir_all(&unowned_dir).unwrap();
+        let unowned_chunk = unowned_dir.join("chunk_0000.opus");
+        std::fs::write(&unowned_chunk, b"unowned").unwrap();
+
+        // Path traversal rejected
+        let err = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": "..", "chunk_index": 0 }),
+        )
+        .await
+        .expect_err("traversal must fail");
+        assert!(err.contains("Invalid 'session_id'"), "unexpected err: {err}");
+        assert!(outside_sentinel.exists(), "sentinel outside base must remain");
+
+        // Nested traversal rejected
+        assert!(
+            handle_chunk_ack_in_base(
+                &base,
+                &serde_json::json!({ "session_id": "vc_1/../../", "chunk_index": 0 }),
+            )
+            .await
+            .is_err()
+        );
+        assert!(outside_sentinel.exists());
+
+        // Negative chunk_index rejected
+        assert!(
+            handle_chunk_ack_in_base(
+                &base,
+                &serde_json::json!({ "session_id": "vc_999999", "chunk_index": -1 }),
+            )
+            .await
+            .is_err()
+        );
+
+        // Valid-format but unowned session rejected without deletion
+        let err_unowned = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": "vc_999999", "chunk_index": 0 }),
+        )
+        .await
+        .expect_err("unowned session must fail");
+        assert!(err_unowned.contains("Unknown or already acknowledged"));
+        assert!(unowned_chunk.exists(), "unowned chunk must remain");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_handle_chunk_ack_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("mconnect-ack-sym-{}", uuid::Uuid::new_v4()));
+        let base = root.join("recordings");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let outside_chunk = outside.join("chunk_0000.opus");
+        std::fs::write(&outside_chunk, b"secret").unwrap();
+
+        // Case 1: symlinked session directory pointing outside base
+        let sym_session_id = "vc_1000000001";
+        symlink(&outside, base.join(sym_session_id)).unwrap();
+        register_owned_session(sym_session_id);
+        register_owned_chunk(sym_session_id, 0);
+
+        let err = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": sym_session_id, "chunk_index": 0 }),
+        )
+        .await
+        .expect_err("symlinked session dir must fail");
+        assert!(err.contains("symlink"), "unexpected err: {err}");
+        assert!(outside_chunk.exists(), "target file must survive symlinked dir ack");
+
+        // Case 2: real session dir containing a symlinked chunk file pointing outside
+        let file_session_id = "vc_1000000002";
+        let real_dir = base.join(file_session_id);
+        std::fs::create_dir_all(&real_dir).unwrap();
+        symlink(&outside_chunk, real_dir.join("chunk_0000.opus")).unwrap();
+        register_owned_session(file_session_id);
+        register_owned_chunk(file_session_id, 0);
+
+        let err2 = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": file_session_id, "chunk_index": 0 }),
+        )
+        .await
+        .expect_err("symlinked chunk file must fail");
+        assert!(err2.contains("symlink"), "unexpected err: {err2}");
+        assert!(outside_chunk.exists(), "target file must survive symlinked chunk ack");
+
+        remove_owned_session_if_empty(sym_session_id);
+        remove_owned_session_if_empty(file_session_id);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_handle_chunk_ack_deletes_owned_chunk_and_cleans_empty_dir() {
+        let root = std::env::temp_dir().join(format!("mconnect-ack-ok-{}", uuid::Uuid::new_v4()));
+        let base = root.join("recordings");
+        let session_id = "vc_1728879999";
+        let session_dir = base.join(session_id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let chunk0 = session_dir.join("chunk_0000.opus");
+        std::fs::write(&chunk0, b"opus-data").unwrap();
+        register_owned_session(session_id);
+        register_owned_chunk(session_id, 0);
+
+        let ok = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": session_id, "chunk_index": 0 }),
+        )
+        .await
+        .expect("owned chunk ack must succeed");
+        assert!(ok.contains("acknowledged and removed"));
+        assert!(!chunk0.exists(), "owned chunk file must be deleted");
+        assert!(!session_dir.exists(), "empty inactive session dir must be cleaned up");
+
+        // Duplicate ack must be rejected
+        let dup = handle_chunk_ack_in_base(
+            &base,
+            &serde_json::json!({ "session_id": session_id, "chunk_index": 0 }),
+        )
+        .await;
+        assert!(dup.is_err(), "duplicate ack must return Err");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

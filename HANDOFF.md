@@ -1,11 +1,44 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 02:56:00 IST (Fixed Issue #1: Clipboard Payloads > 16 KB Dropping WebSocket Session)
+2026-12-26 03:06:00 IST (Fixed Issue #17: `discord_chunk_ack` Path Traversal & Ownership Verification)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, fixed locally)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` closed, `#17` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🔒 Session 2026-12-26 (65) [03:06 IST] — Fixed Issue #17 (`W2-B01`): Path Traversal in `discord_chunk_ack`
+
+**Current State:**
+- Fixed `HyperAfnan/Mconnect#17` locally and deployed updated release daemon to `~/.local/bin/mconnect` (not committed/pushed yet; `#1` committed as `0d6d6d4` and closed on GitHub).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked` (**90 passed, 0 failed, 1 ignored**), `cargo clippy --all-targets --locked` (exit `0`, 46 pre-existing warnings), `cargo build --release --locked` (exit `0`).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon` (**BUILD SUCCESSFUL** in `47s`).
+  - **Live end-to-end (`realme RMX3868`, wireless ADB):** 3s VC recording (`vc_1798234609`) captured `chunk_0000.opus` (30,285 bytes), synced & stitched on phone, phone sent legitimate `discord_chunk_ack`, daemon deleted file & empty session dir cleanly; 3s test `.opus` removed from phone.
+  - **Live WSS exploit matrix (isolated `~/.local/bin/mconnect` on `127.0.0.1:18765`):** `..`, `vc_1/../../`, `/tmp`, negative `chunk_index: -1`, and unowned `vc_999999999` all returned `success=false` with sentinel files untouched.
+
+**Recent Changes:**
+1. **`linux/mconnect/src/actions/discord.rs`:**
+   - Added `RECORDINGS_BASE_DIR` / `recordings_base_dir()` and replaced `format!("/tmp/mconnect_recordings/{}", ...)` calls with `Path::join`.
+   - Added `validate_session_id()` enforcing `^vc_[0-9]{1,20}$` plus single `Component::Normal(_)`.
+   - Added `OWNED_RECORDING_CHUNKS` registry (`register_owned_session`, `register_owned_chunk`, `take_owned_chunk`, `remove_owned_session_if_empty`), registering sessions in `start_vc_record()` and chunks in `send_recording_chunk()`.
+   - Added `validate_contained_session_dir()` and `validate_contained_chunk_path()` rejecting symlinks/non-regular files and verifying canonical parent containment before `remove_file` / `remove_dir`.
+   - Fixed negative `chunk_index` wraparound (`as_i64().map(|i| i as u64)` → `as_u64().and_then(|n| usize::try_from(n).ok())`), rejected unknown/duplicate acks with `Err`, checked `ACTIVE_SESSION_ID` instead of global `IS_RECORDING` for empty-dir cleanup, and propagated non-`NotFound` removal errors.
+   - Added 4 unit tests: `test_validate_session_id`, `test_handle_chunk_ack_rejects_traversal_negative_and_unowned`, `test_handle_chunk_ack_rejects_symlinks`, `test_handle_chunk_ack_deletes_owned_chunk_and_cleans_empty_dir`.
+2. **`android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`:**
+   - Added `isValidRecordingSessionId()` (`^vc_[0-9]{1,20}$`) and guarded `saveRecordingChunk()` against invalid `sessionId`, negative `chunkIndex`, and canonical parent escapes before `mkdirs()` / `writeBytes()` / `OggOpusStitcher`.
+   - Added `android/app/src/test/java/dev/desx/connection/RecordingSessionValidationTest.kt`.
+3. **`protocol/v1.md`:** Updated §9 to document the `session_id` format, non-negative `chunk_index`, server-side ownership check, symlink/containment rejection, and `result.payload.success = false` behavior.
+
+**Decisions & Rationales:**
+- Kept `/tmp/mconnect_recordings` path unchanged in `#17` (private `0700` dir & collision-proof `session_id` remain in `#23`).
+- Duplicate or unowned `discord_chunk_ack` returns `Err`.
+
+**Next Steps:**
+1. Commit/push `#17` fix (`Fixes #17`) and verify issue closes cleanly.
+2. Tackle the last remaining `severity:critical` issue: **`#48` (`W4-B01`: exported `DeckActionsWidgetProvider` exposing custom `TOGGLE_*` actions without permission check)**.
+
+---
 
 ## 🛡️ Session 2026-12-26 (64) [03:01 IST] — Fixed Issue #1 (`W1-B01`) + Live ADB Verification & ANR Fix
 

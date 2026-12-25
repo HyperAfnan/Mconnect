@@ -219,6 +219,11 @@ class DeckConnectionManager(
         private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
         private const val VC_LEAVE_GRACE_MS = 10_000L
         private const val MIC_STATE_STALE_MS = 5_000L
+        private val RECORDING_SESSION_ID_REGEX = Regex("^vc_[0-9]{1,20}$")
+
+        internal fun isValidRecordingSessionId(sessionId: String): Boolean {
+            return RECORDING_SESSION_ID_REGEX.matches(sessionId)
+        }
     }
 
     private var isPairingSession = false
@@ -577,8 +582,16 @@ class DeckConnectionManager(
 
     private suspend fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
         try {
+            if (!isValidRecordingSessionId(chunk.sessionId) || chunk.chunkIndex < 0) {
+                Log.w(TAG, "Rejected recording chunk with invalid session_id or chunk_index")
+                return
+            }
             val cacheBase = java.io.File(context.cacheDir, "recording_chunks")
             val sessionDir = java.io.File(cacheBase, chunk.sessionId)
+            if (sessionDir.canonicalFile.parentFile != cacheBase.canonicalFile) {
+                Log.w(TAG, "Rejected recording chunk escaping cache base directory")
+                return
+            }
             sessionDir.mkdirs()
 
             val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
