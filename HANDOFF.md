@@ -1,11 +1,49 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 03:06:00 IST (Fixed Issue #17: `discord_chunk_ack` Path Traversal & Ownership Verification)
+2026-12-26 03:18:00 IST (All 3 `severity:critical` Bugs Fixed: `#1`, `#17`, `#48`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, fixed locally)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` closed, `#17` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, fixed locally)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` and `#17` closed, `#48` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🔐 Session 2026-12-26 (66) [03:18 IST] — Fixed Issue #48 (`W4-B01`): Unexported Widget Toggle Receiver
+
+**Current State:**
+- Fixed `HyperAfnan/Mconnect#48` locally (not committed/pushed yet; `#1` committed as `0d6d6d4` and closed; `#17` committed as `68daf2a` and closed).
+- All 3 `severity:critical` issues (`#1`, `#17`, `#48`) are now resolved in code.
+- **Verified:**
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleDebug --no-daemon` (**BUILD SUCCESSFUL** in `2m 36s`).
+  - Release-signed `android/app/build/outputs/apk/release/app-release.apk` (`CN=Mohammad Afnan, OU=Mconnect`, `c70b80b5…`) installed on `realme RMX3868` (migrated from old debug-signed `packaging/app-release-signed.apk`); `WRITE_SECURE_SETTINGS` re-granted.
+  - **Live ADB (`realme RMX3868`, re-paired & connected):**
+    - `#48`: `dumpsys package dev.desx` confirms `DeckActionsWidgetProvider` exposes only `APPWIDGET_UPDATE`; `cmd package query-receivers` returned `No receivers found` for all 5 `TOGGLE_*` actions; external `am broadcast` calls while connected (`WidgetActionReceiver`/`TOGGLE_RECORD`, `DeckActionsWidgetProvider`/`TOGGLE_RECORD` & `TOGGLE_CAMERA`, implicit `TOGGLE_MIC`) triggered zero daemon actions. *(No widget instance currently pinned after reinstall.)*
+    - `#1` re-test on release APK: **512,000 bytes** and **1,048,576 bytes (1 MiB exact)** full desktop → phone → desktop round-trips passed (`prefix_ok=yes`, **NO ANR**, `connected: True count: 1`, RSS `22.2M` right after 1 MiB transfer). Original desktop clipboard restored.
+  - Note: Re-grant `POST_NOTIFICATIONS` / `RECORD_AUDIO` / Notification Listener permissions as needed on-device (`WRITE_SECURE_SETTINGS` and `CAMERA` are already granted).
+
+**Recent Changes:**
+1. **`android/app/src/main/AndroidManifest.xml`:**
+   - Removed the 5 custom `dev.desx.widget.TOGGLE_*` actions from `DeckActionsWidgetProvider`'s exported `<intent-filter>` (leaving only `android.appwidget.action.APPWIDGET_UPDATE`).
+   - Registered `.widget.WidgetActionReceiver` with `android:exported="false"` and no `<intent-filter>`.
+2. **`android/app/src/main/java/dev/desx/widget/WidgetActionReceiver.kt` (new):**
+   - Moved all 5 privileged toggle action handlers out of `DeckActionsWidgetProvider.onReceive()`.
+   - Added `internal fun isAllowedAction(action: String?): Boolean` allowlist check.
+3. **`android/app/src/main/java/dev/desx/widget/DeckActionsWidgetProvider.kt`:**
+   - Stripped toggle dispatch from `onReceive()` (now calls only `super.onReceive(context, intent)` so explicit intents targeting the exported provider cannot trigger toggles).
+   - Rebound `broadcastPendingIntent()` explicitly to `WidgetActionReceiver::class.java` with `setPackage(context.packageName)`, `FLAG_UPDATE_CURRENT | FLAG_IMMUTABLE`.
+   - Changed `snapshotFromSession()`, `launchActivityAction()`, and `showToast()` to `internal`, removed `HANDLED_ACTIONS`, and refreshed class KDoc.
+4. **`android/app/src/test/java/dev/desx/widget/WidgetActionReceiverTest.kt` (new):**
+   - Verifies `isAllowedAction()` accepts only the 5 `TOGGLE_*` actions and rejects `null`, `""`, `APPWIDGET_UPDATE`, and unknown/spoofed actions.
+
+**Decisions & Rationales:**
+- Used an unexported `BroadcastReceiver` (`android:exported="false"`) instead of `PendingIntent.getService(DeckService)` to avoid Android 12+ background-service-start restrictions on non-FGS actions (Screen Share, Wireless ADB, VC Record).
+- Kept `#48` focused strictly on the widget receiver exposure (`MainActivity`'s `EXTRA_WIDGET_ACTION` left unchanged).
+
+**Next Steps:**
+1. Commit/push `#48` fix (`Fixes #48`) and verify it closes cleanly on GitHub.
+2. Once a release-signed APK is built via CI/keystore and installed, verify on-device that external `am broadcast` calls to both `DeckActionsWidgetProvider` and `WidgetActionReceiver` are blocked while home-screen widget taps continue working (and re-test 512 KB / 1 MiB clipboard round-trips from `#1` without ANR).
+3. Move on to Batch 1 `severity:high` security/correctness issues (`#3`, `#4`, `#7`–`#10`, `#18`, `#19`, `#23`, `#32`, `#36`, `#37`, `#49`).
+
+---
 
 ## 🔒 Session 2026-12-26 (65) [03:06 IST] — Fixed Issue #17 (`W2-B01`): Path Traversal in `discord_chunk_ack`
 

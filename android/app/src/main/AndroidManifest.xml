@@ -142,16 +142,15 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="dev.desx.widget.TOGGLE_SCREEN_SHARE" />
-                <action android:name="dev.desx.widget.TOGGLE_ADB" />
-                <action android:name="dev.desx.widget.TOGGLE_MIC" />
-                <action android:name="dev.desx.widget.TOGGLE_RECORD" />
-                <action android:name="dev.desx.widget.TOGGLE_CAMERA" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_mconnect_actions_info" />
         </receiver>
+
+        <receiver
+            android:name=".widget.WidgetActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

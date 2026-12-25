@@ -1,24 +1,20 @@
 package dev.desx.widget
 
-import android.Manifest
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.widget.RemoteViews
 import android.widget.Toast
-import androidx.core.content.ContextCompat
 import dev.desx.DesxApp
 import dev.desx.MainActivity
 import dev.desx.R
 import dev.desx.connection.ConnectionStatus
-import dev.desx.service.DeckService
 import dev.desx.session.DeckSession
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -28,9 +24,11 @@ import kotlinx.coroutines.launch
  * Home screen AppWidget exposing quick toggles for the 5 core MConnect actions:
  * Screen Share, Wireless Debugging, Phone Mic, Mic Recording (VC record), and Virtual Camera.
  *
- * Background-safe actions (Screen Share, Wireless ADB, Record, Mic stop, Camera stop) execute
- * silently via broadcast. Starting Mic or Camera routes through `MainActivity` so runtime
- * permissions, Android 14+ FGS rules, and CameraX lifecycle binding always succeed.
+ * This exported provider handles only standard AppWidget lifecycle broadcasts (`APPWIDGET_UPDATE`,
+ * etc.). All privileged toggle actions are bound via immutable explicit PendingIntents targeting
+ * the unexported [WidgetActionReceiver]. Mic and Camera attempt headless toggles via `DeckService`,
+ * falling back to `MainActivity` only when runtime permissions are missing or the OS refuses FGS
+ * promotion.
  */
 class DeckActionsWidgetProvider : AppWidgetProvider() {
 
@@ -47,85 +45,6 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        val action = intent.action ?: return
-        if (action !in HANDLED_ACTIONS) return
-
-        val app = context.applicationContext as? DesxApp ?: return
-        val session = app.session
-        val status = session.connectionManager.status.value
-
-        if (status != ConnectionStatus.CONNECTED) {
-            showToast(context, "MConnect is disconnected")
-            session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
-            updateAll(context, snapshotFromSession(session))
-            return
-        }
-
-        when (action) {
-            ACTION_TOGGLE_SCREEN_SHARE -> {
-                val active = session.connectionManager.screenShareState.value.active
-                if (active) {
-                    session.stopScreenShare { ok, msg ->
-                        if (!ok && msg.isNotBlank()) showToast(context, msg)
-                    }
-                } else {
-                    showToast(context, "Starting screen share…")
-                    session.startScreenShare(session.screenSharePrefs.currentParams()) { ok, msg ->
-                        if (!ok && msg.isNotBlank()) showToast(context, msg)
-                    }
-                }
-            }
-
-            ACTION_TOGGLE_ADB -> {
-                val connected = session.connectionManager.adbWirelessState.value.connected
-                if (connected) {
-                    session.disconnectWirelessAdb { ok, msg ->
-                        showToast(context, if (ok) "Wireless ADB off" else msg)
-                    }
-                } else {
-                    showToast(context, "Connecting Wireless ADB…")
-                    session.enableAndConnectWirelessAdb { ok, msg ->
-                        if (!ok && msg.isNotBlank()) showToast(context, msg)
-                    }
-                }
-            }
-
-            ACTION_TOGGLE_MIC -> {
-                val active = session.isMicLive.value
-                if (active) {
-                    DeckService.setMic(context, false)
-                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
-                    == PackageManager.PERMISSION_GRANTED
-                ) {
-                    DeckService.setMic(context, true)
-                } else {
-                    launchActivityAction(context, ACTIVITY_ACTION_MIC_ON)
-                }
-            }
-
-            ACTION_TOGGLE_RECORD -> {
-                session.connectionManager.toggleDiscordRecord { result ->
-                    if (!result.success && result.message.isNotBlank()) {
-                        showToast(context, result.message)
-                    }
-                }
-            }
-
-            ACTION_TOGGLE_CAMERA -> {
-                val active = session.isCameraLive.value
-                if (active) {
-                    DeckService.setCamera(context, false)
-                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED
-                ) {
-                    DeckService.setCamera(context, true)
-                } else {
-                    launchActivityAction(context, ACTIVITY_ACTION_CAMERA_ON)
-                }
-            }
-        }
-
-        updateAll(context, snapshotFromSession(session))
     }
 
     data class WidgetSnapshot(
@@ -148,14 +67,6 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
         const val EXTRA_WIDGET_ACTION = "dev.desx.widget.EXTRA_ACTION"
         const val ACTIVITY_ACTION_MIC_ON = "mic_on"
         const val ACTIVITY_ACTION_CAMERA_ON = "camera_on"
-
-        private val HANDLED_ACTIONS = setOf(
-            ACTION_TOGGLE_SCREEN_SHARE,
-            ACTION_TOGGLE_ADB,
-            ACTION_TOGGLE_MIC,
-            ACTION_TOGGLE_RECORD,
-            ACTION_TOGGLE_CAMERA
-        )
 
         private val COLOR_TEXT_IDLE = Color.parseColor("#E6E0E9")
         private val COLOR_TEXT_DIM = Color.parseColor("#938F99")
@@ -210,7 +121,7 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
 
         private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
-        private fun snapshotFromSession(session: DeckSession): WidgetSnapshot {
+        internal fun snapshotFromSession(session: DeckSession): WidgetSnapshot {
             return WidgetSnapshot(
                 connected = session.connectionManager.status.value == ConnectionStatus.CONNECTED,
                 hostName = session.connectionManager.connectedHost.value,
@@ -360,7 +271,8 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
         }
 
         private fun broadcastPendingIntent(context: Context, requestCode: Int, action: String): PendingIntent {
-            val intent = Intent(context, DeckActionsWidgetProvider::class.java).apply {
+            val intent = Intent(context, WidgetActionReceiver::class.java).apply {
+                setPackage(context.packageName)
                 this.action = action
             }
             return PendingIntent.getBroadcast(
@@ -371,7 +283,7 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
             )
         }
 
-        private fun launchActivityAction(context: Context, widgetAction: String) {
+        internal fun launchActivityAction(context: Context, widgetAction: String) {
             runCatching {
                 val intent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -383,7 +295,7 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
             }
         }
 
-        private fun showToast(context: Context, message: String) {
+        internal fun showToast(context: Context, message: String) {
             mainHandler.post {
                 Toast.makeText(context.applicationContext, message, Toast.LENGTH_SHORT).show()
             }
