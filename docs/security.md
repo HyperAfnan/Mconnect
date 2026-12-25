@@ -4,10 +4,11 @@
 |---|---|
 | **Audience** | Operators, security auditors, contributors |
 | **Status** | Implemented with Documented Scope |
-| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `linux/mconnect/src/{server,pairing,identity,config}.rs`, `android/.../pairing/PairingManager.kt` |
+| **Verified against** | `bb72949`, 2026-12-26 |
+| **Source of truth** | `linux/mconnect/src/{server,pairing,tls,identity,config}.rs`, `linux/mconnect/src/actions/{mod,clipboard,processes,discord}.rs`, `android/app/src/main/java/dev/desx/{pairing/PairingManager,connection/TlsPinningTrustManager,widget/WidgetActionReceiver}.kt` |
 
-This document defines the security architecture, implemented cryptographic controls, trust boundaries, threat model, and operational recommendations for MConnect.
+This document defines the security architecture, implemented cryptographic controls, trust boundaries, threat model, and
+operational recommendations for MConnect.
 
 ---
 
@@ -15,11 +16,12 @@ This document defines the security architecture, implemented cryptographic contr
 
 | Asset | Sensitivity | Impact if Compromised |
 |---|---|---|
-| **Desktop Control Channel** | Critical | Unauthorized app launch, session lock, process termination, OBS scene switching. |
-| **Virtual Webcam Stream** | High (Privacy) | Video feed captured by desktop applications (/dev/video10). |
+| **Desktop Control Channel** | Critical | Unauthorized app launch, session lock, process termination, OBS scene switching, wireless ADB/screen control. |
+| **Virtual Webcam Stream** | High (Privacy) | Video feed captured by desktop applications (`/dev/video10`). |
 | **Phone Microphone Stream** | High (Privacy) | Live audio feed captured by PipeWire desktop source (`desx_mic`). |
 | **Desktop Clipboard Sync** | High (Privacy) | Exposure of copied passwords, tokens, or personal snippets. |
 | **Bearer Authentication Tokens** | High | Persistent command access to the desktop until revoked. |
+| **TLS Private Key** | Critical | Impersonation of the daemon to paired Android clients. |
 
 ---
 
@@ -27,65 +29,130 @@ This document defines the security architecture, implemented cryptographic contr
 
 | Adversary Profile | Attack Vector | Implemented Mitigation |
 |---|---|---|
-| **Local LAN Passive Sniffer** | Inspects Wi-Fi / Ethernet packets | High risk on open Wi-Fi. Operate only on encrypted WPA2/WPA3 private home networks. |
-| **Local LAN Active Attacker** | Attempts to open WebSocket to port 8765 | Unauthenticated connections are rejected and disconnected immediately. Commands require a valid cryptographic bearer token. |
-| **Brute Force Pairing** | Attempts guessing pairing session tokens | Pairing tokens are 128-bit UUIDs expiring in 60 seconds. Ephemeral pairing session files are deleted immediately upon consumption. |
-| **Malicious Android App** | Attempts reading MConnect auth tokens on phone | Tokens are encrypted in Android Keystore via `EncryptedSharedPreferences` (AES-256-GCM / AES-256-SIV). |
-| **Rogue Inbound Commands** | Sends malicious shell strings or payloads | **Zero arbitrary shell execution.** All wire actions are strictly allowlisted against safe, hardcoded function handlers in `actions/`. |
-| **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination logic strictly refuses PIDs ≤ 2 and core system binaries. |
+| **Local LAN Passive Sniffer** | Inspects Wi-Fi / Ethernet packets | WebSocket (`:8765`) and camera ingest (`:8766`) run over TLS (`server.tls_enabled = true` by default; Android `usesCleartextTraffic="false"`). |
+| **Local LAN Active MITM** | Intercepts connection with rogue self-signed certificate | Android pins the daemon's SHA-256 certificate fingerprint (`TlsPinningTrustManager`) using constant-time `MessageDigest.isEqual()`; connections with missing or mismatched fingerprints are rejected. |
+| **Non-LAN / Public Endpoint** | Connects from outside private networks | When `server.allow_only_private_network = true` (default), `is_trusted_peer_ip()` drops connections outside loopback, private RFC 1918, link-local, or IPv6 ULA ranges on both WebSocket and camera ingest sockets. |
+| **Brute Force Auth / Pairing** | Guesses pairing tokens or bearer tokens | Pairing tokens are two concatenated 128-bit UUIDs expiring in `60 s`, single-use, and compared via `constant_time_eq()`. Failed auth incurs progressive backoff starting at 5 failures and a 60-second IP lockout at 10 failures. |
+| **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before issuing a permanent token. |
+| **Malicious Android App** | Reads tokens or invokes widget actions | Tokens are encrypted via Android Keystore-backed `EncryptedSharedPreferences` (`allowBackup="false"`, `fullBackupContent="false"`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
+| **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}$` and chunk ownership. |
+| **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination rejects PID ≤ 2, its own PID, and critical desktop components. |
 
 ---
 
 ## 3. Implemented Security Controls
 
-### Cryptographic Bearer Tokens & Out-of-Band Pairing
+### TLS Transport & Certificate Pinning
 
-1. **Out-of-Band QR Code:** Pairing tokens are generated on the desktop and presented visually on screen. They are never broadcasted over mDNS or network beacons.
-2. **Short-Lived Ephemeral Sessions:** Pairing sessions exist in memory and in `~/.config/deck/active_pairing.json` with a strict 60-second TTL.
-3. **Hardware Keystore Protection:** On Android, `PairingManager` stores tokens using the Android Keystore-backed `MasterKey`:
-   ```kotlin
-   val masterKey = MasterKey.Builder(context)
-       .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-       .build()
-   ```
+- **Daemon identity (`tls.rs`):** Generates or loads a self-signed ECDSA P-256 certificate (`cert.pem`) and private key
+  (`key.pem`) under `~/.config/deck/`, enforcing `0600` file permissions. Legacy Ed25519 certs are auto-migrated to
+  ECDSA P-256 for Android BoringSSL/Conscrypt compatibility.
+- **Pinning (`TlsPinningTrustManager.kt`):** The QR payload carries `cert_fingerprint_sha256`. Android validates the
+  server certificate chain against this pinned fingerprint with `MessageDigest.isEqual()`. Hostname verification is
+  bypassed strictly because authenticity is anchored to the pinned certificate fingerprint across dynamic LAN IPs.
+- **Camera stream TLS (`actions/camera.rs`):** Port `8766` shares `CAMERA_TLS_ACCEPTOR`, enforces `is_trusted_peer_ip()`,
+  and authenticates the stream with a 128-bit random hex `session_token` compared with `constant_time_eq()`.
+- **Known gap:** If loading/generating the TLS identity fails at daemon startup, `server.rs` currently logs a warning and
+  falls back to plaintext instead of aborting ([#8](https://github.com/HyperAfnan/Mconnect/issues/8)).
+
+### Network Boundary Enforcement (`is_trusted_peer_ip`)
+
+`linux/mconnect/src/server.rs` allows peer IPs only if they satisfy:
+- **IPv4:** `is_loopback()`, `is_private()`, or `is_link_local()` (including IPv4-mapped IPv6 addresses).
+- **IPv6:** `is_loopback()`, `is_unicast_link_local()`, or `is_unique_local()`.
+
+Public/routable addresses are dropped before TLS negotiation when `server.allow_only_private_network = true` (default).
+
+### Cryptographic Bearer Tokens, Out-of-Band Pairing & Revocation
+
+1. **Out-of-Band QR Code:** Pairing tokens (`<uuid>-<uuid>`) are shown via terminal ASCII QR, Dux popup, or a `0600` PNG
+   file — never broadcast over mDNS or UDP beacons.
+2. **Short-Lived Ephemeral Sessions:** Stored in memory and `~/.config/deck/active_pairing.json` (`0600`) with a 60-second
+   TTL; deleted immediately on consumption or via `mconnect pair --cancel` (symlink-safe).
+3. **Interactive Approval:** With `security.require_approval = true`, the operator must explicitly accept before a
+   permanent bearer token is written to `trusted_devices.toml` (`0600`).
+4. **Live Revocation:** Removing a device via `mconnect devices --revoke <id>` is detected within `500 ms` (and before
+   any new `hello`), immediately sending `auth_error("REVOKED", ...)` and terminating active sessions.
+5. **Android Keystore Storage:** `PairingManager` uses `MasterKey.KeyScheme.AES256_GCM` with `EncryptedSharedPreferences`
+   (`AES256_SIV` keys, `AES256_GCM` values) and refuses plaintext fallback if the Keystore is unavailable.
+
+### Frame Limits & Pre-Auth Guards
+
+- **Pre-auth text cap:** `64 KiB` (`PRE_AUTH_MAX_TEXT_BYTES`). Larger unauthenticated text frames receive
+  `auth_error("PAYLOAD_TOO_LARGE", ...)` and close.
+- **WebSocket frame/message cap:** Derived from `clipboard.max_size_bytes` (`ws_limits_for_clipboard()`):
+  `clamp(max_size_bytes + 256 KiB headroom, 64 KiB, 4 MiB)`. With the default `1 MiB` clipboard cap, both
+  `max_frame_size` and `max_message_size` are `1,310,720` bytes (`1.25 MiB`). When clipboard sync is disabled or `0`,
+  the limit falls back to `64 KiB`.
+- **Binary mic chunks:** Capped at `4,096` bytes (`4 KiB`).
 
 ### Strict Action Allowlisting
 
-The daemon refuses all arbitrary shell commands. `linux/mconnect/src/actions/mod.rs` evaluates commands through a sealed `match` expression:
-- `audio_volume_set`, `audio_mute_toggle`
-- `app_launch` (strictly maps to pre-approved binaries like `xdg-open`, browser, terminal)
-- `obs_set_scene`, `obs_toggle_record`
-- `camera_start`, `camera_stop`
-- `clipboard_set`
+`linux/mconnect/src/actions/mod.rs` dispatches commands via an exhaustive `match` expression with zero shell
+interpolation:
+
+- **Audio & Routing:** `audio_volume_up`, `audio_volume_down`, `audio_mute_toggle`, `audio_auto_route_toggle`,
+  `audio_route_bluetooth_now` / `audio_route_device_now`, `audio_auto_route_get_state`
+- **Apps & System:** `app_launch_browser`, `app_launch_terminal`, `system_lock`, `process_kill`
+- **OBS Studio:** `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`,
+  `obs_toggle_window`
+- **Discord & Phone Mic:** `discord_record_toggle`, `discord_record_start`, `discord_record_stop`,
+  `discord_mic_toggle`, `discord_mic_start`, `discord_mic_stop`, `discord_chunk_ack`
+- **Virtual Camera:** `camera_start`, `camera_stop`, `camera_set_control`, `camera_get_state`
+- **Notifications & Clipboard:** `notification_post`, `notification_remove`, `clipboard_set`, `clipboard_get`
+- **Wireless ADB & Screen Share:** `adb_wireless_connect`, `adb_wireless_disconnect`, `adb_wireless_get_state`,
+  `adb_wireless_report`, `adb_wireless_pair`, `screen_share_start`, `screen_share_stop`, `screen_share_get_state`
 
 ### Process Termination Protection
 
-`actions/processes.rs` validates every termination request before sending `SIGTERM` or `SIGKILL`:
-- Rejects PID ≤ 2 (`init`, `systemd`).
-- Rejects the daemon's own PID.
-- Rejects critical desktop infrastructure (`pipewire`, `wireplumber`, compositors like `niri`, `hyprland`, `kwin`, `gnome-shell`).
+`actions/processes.rs` validates every `process_kill` request before signalling:
+- Rejects PID ≤ 2 (`init`, `systemd`) and the daemon's own PID.
+- Rejects critical desktop infrastructure checked against `/proc/<pid>/comm` (e.g. `pipewire`, `pipewire-pulse`, `niri`,
+  `hyprland`).
 
-### Clipboard Privacy & Echo Suppression
+### Clipboard Privacy, Echo Suppression & Size Cap
 
-1. **Hash Verification:** Copy events are hashed with SHA-256 and checked against the last 5 synchronized snippets to prevent ping-pong reflection loops.
-2. **Payload Size Cap:** Maximum clipboard text payload is hardcoded to 256 KB to prevent buffer exhaustion and memory denial-of-service.
+1. **Echo Suppression:** Copy events are hashed with a single `u64` `std::collections::hash_map::DefaultHasher`
+   (`last_set_hash` with a `2000 ms` suppression window, plus `last_desktop_hash`) to prevent reflection loops.
+2. **Sensitive MIME Filtering:** `clip-hook` inspects `wl-paste --list-types` and skips selections containing
+   `passwordManagerHint`, `text/x-moz-password`, or `application/x-secret`.
+3. **Payload Size Cap:** `config.clipboard.max_size_bytes` defaults to `1,048,576` bytes (`1 MiB`), enforced in both
+   `set_clipboard_with_limit()` and the Android sender (`ClipboardSyncManager.kt`). The clipboard Unix socket
+   (`mconnect-clipboard.sock`) is bound with mode `0600` and refuses to remove symlinks.
+
+### Recording Chunk Validation (`discord_chunk_ack`)
+
+`actions/discord.rs` strictly validates `session_id` against `^vc_[0-9]{1,20}$` plus single `Component::Normal` check,
+verifies ownership against `OWNED_RECORDING_CHUNKS`, verifies regular-file / non-symlink metadata and canonical
+containment inside `/tmp/mconnect_recordings`, and parses non-negative `chunk_index` values before deletion.
+
+### Android Component Isolation
+
+- `DeckActionsWidgetProvider` is exported only for `APPWIDGET_UPDATE`.
+- All 5 custom `TOGGLE_*` widget actions are dispatched via explicit, package-scoped, `FLAG_IMMUTABLE` `PendingIntent`s
+  to `WidgetActionReceiver` (`android:exported="false"`, no intent filter).
+- `android:allowBackup="false"`, `android:fullBackupContent="false"`, and `android:usesCleartextTraffic="false"` are set
+  in `AndroidManifest.xml`.
 
 ---
 
 ## 4. Operational Hardening Recommendations
 
-1. **Private Subnet:** Do not expose ports 8765 or 8766 to the public internet or untrusted guest networks.
-2. **Host Firewall Configuration:** Restrict ingress to the daemon ports to trusted local IP subnets:
+1. **Private Subnet:** Do not expose ports `8765` or `8766` to the public internet or untrusted guest networks.
+2. **Host Firewall Configuration:** Restrict ingress to trusted local subnets:
    ```bash
    sudo ufw allow from 192.168.0.0/24 to any port 8765 proto tcp
    sudo ufw allow from 192.168.0.0/24 to any port 8766 proto tcp
    ```
-3. **Revocation Hygiene:** Use the Dux Shell Control Center or `mconnect devices --revoke <id>` to prune old or decommissioned phones.
+3. **Revocation Hygiene:** Use the Dux Shell Control Center or `mconnect devices --revoke <id>` to remove old devices.
+4. **Verify File Modes:** Confirm `~/.config/deck/{cert.pem,key.pem,identity.json,trusted_devices.toml}` and
+   `$XDG_RUNTIME_DIR/mconnect-*` remain mode `0600`.
 
 ---
 
 ## 5. Related Documentation
 
-- [`daemon.md`](./daemon.md) — Daemon storage and file permissions
-- [`connectivity.md`](./connectivity.md) — Discovery and cryptographic handshake sequence
+- [`daemon.md`](./daemon.md) — Daemon storage, sockets, and file permissions
+- [`connectivity.md`](./connectivity.md) — Discovery, TLS handshake, and pairing approval sequence
+- [`limitations.md`](./limitations.md) — Remaining open security and hardening items
 - [`operations.md`](./operations.md) — Service isolation and user lingering

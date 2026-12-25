@@ -1,11 +1,39 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 04:34:00 IST (Fixed `#56`, `#57`, `#58`: R8 Minification 14M→2.4M, Install/Uninstall Scripts, Repo Hygiene & Tests)
+2026-12-26 04:50:00 IST (Synced docs for `#59`, `#60`, `#61`, `#62`, `#63`, `#65` — committed locally, awaiting bulk push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`–`#53`, `#88`, `#92` closed; `#56`–`#58` fixed locally).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`, Docs `#59`–`#63` & `#65` (local)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (78 open before pushing `bb72949` + this docs commit; 69 after bulk push).
+
+## 📦 Session 2026-12-26 (71) [04:50 IST] — Documentation Sync (`#59`, `#60`, `#61`, `#62`, `#63`, `#65`)
+
+**Current State:**
+- Updated 6 foundation/camera documentation files against current `main` (`bb72949`) and verified every claim directly from Rust/Kotlin source, `AndroidManifest.xml`, `packaging/mconnect.service`, live file permissions, and open GitHub issues.
+- **Push status:** Committed **locally only** (not pushed yet per user's bulk-push policy to save GitHub CI cost). `main` is now **2 commits ahead of `origin/main`** (`bb72949` for `#56`–`#58`, plus this docs commit for `#59`–`#63`, `#65`).
+
+**Recent Changes:**
+1. **`docs/connectivity.md` (`#59`):** Rewrote for TLS/WSS + SHA-256 cert pinning, mDNS + UDP broadcast discovery, `MainActivity.onStop` keeping discovery alive under `DeckSession`, enforced `security.require_approval`, token persistence strictly after `pair_response("approved")`, `0600` `trusted_devices.toml` & TLS certs, `500 ms` live revocation watcher, `64 KiB` pre-auth cap, `45 s` idle timeout, and removal of stale `127.0.0.1` retry claim.
+2. **`docs/security.md` (`#60`):** Replaced wrong action names with the full allowlist from `actions/mod.rs`, documented TLS/cert pinning + `CAMERA_TLS_ACCEPTOR`, `is_trusted_peer_ip()`, `64 KiB` pre-auth / `1.25 MiB` default WS / `4 KiB` binary mic frame caps, single `u64` `DefaultHasher` echo suppression, `1 MiB` clipboard cap, `discord_chunk_ack` validation, and unexported `WidgetActionReceiver`.
+3. **`docs/daemon.md` (`#61`):** Added `tls.rs`, `context.rs`, `screen_share.rs`, `wireless_adb.rs`; documented `mconnect-state.json` (`0600`, `.tmp` suffix), `mconnect-control.sock` (`0600`), `cert.pem`/`key.pem` (`0600`), `graphical-session.target`, and full CLI reference (`pair --cancel`/`--approve`/`--deny`/`--list-pending`/`--qr-file`, `adb`, `screen`, `toggle`).
+4. **`docs/android-app.md` (`#62`):** Updated FGS type to `connectedDevice|microphone|camera`, moved `DeckNotificationListenerService` to `dev.desx.notifications`, added `adb`, `screen`, `camera`, `widget` (`WidgetActionReceiver`), `AutoConnectCoordinator`, `TlsPinningTrustManager`, `BootReceiver`, `ReconnectWorker`, R8 release minification (`14 MB → 2.4 MB`), and 8 unit test suites.
+5. **`docs/limitations.md` (`#63`):** Rebuilt from `bb72949` and current open GitHub issues (`HyperAfnan/Mconnect`), dropping resolved items (plaintext default, missing approval, `allowBackup`, zero tests, missing CI/`LICENSE`, `app-debug.apk`, etc.) and adding concise issue-linked tables.
+6. **`docs/features/camera.md` (`#65`):** Updated pipeline to H.264 Annex B over TLS TCP `:8766` → FFmpeg `yuyv422` → `v4l2loopback`, hardcoded `1920x1080` @ `30fps`, actual `CameraControlCard` controls & `"LIVE (1080p30)"` badge, fixed `ffplay` verification command (`-input_format yuyv422`), and moved unimplemented selectors/MJPEG/telemetry badges to a Planned Enhancements section.
+
+**Decisions & Rationales:**
+- Docs-only change — no code edits or rebuilds needed.
+- Kept `#8`, `#10`, `#18`, `#19`, `#6`, etc. transparently documented as open gaps with issue links where relevant.
+- Verified relative markdown links resolve to existing files in `docs/` and `protocol/`.
+
+**Next Steps:**
+1. Continue remaining docs drift batch if desired (`#64`, `#66`, `#67`, `#68`, `#69`, `#70`, `#71`, `#72`, `#73`, `#76`).
+2. When ready, bulk push `main` to `origin/main` so GitHub auto-closes `#56`–`#58`, `#59`–`#63`, and `#65`.
+3. Before cutting `v0.1.0`, sign and smoke-test the R8-minified release APK (`2.4M`) from `bb72949` on `realme RMX3868`.
+
+**Known Issues & Blockers:**
+- Unchanged: `cargo clippy --all-targets --locked` has ~42–43 pre-existing warnings (`cargo build --release --locked` has 0).
+- Open non-doc bugs remain tracked on GitHub (`HyperAfnan/Mconnect`).
 
 ## 📦 Session 2026-12-26 (70) [04:34 IST] — Fixed `#56`, `#57`, `#58`: R8 Minification, Packaging Scripts & Repo Hygiene
 

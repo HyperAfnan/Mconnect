@@ -4,10 +4,12 @@
 |---|---|
 | **Audience** | Contributors, system operators |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + Arch Linux (Linux 6.17-arch), 2026-11-11 |
+| **Verified against** | `bb72949` + Arch Linux, 2026-12-26 |
 | **Source of truth** | `linux/mconnect/src/`, `linux/mconnect/Cargo.toml`, `packaging/mconnect.service` |
 
-`mconnect` is an asynchronous, single-process Rust/Tokio daemon engineered specifically for Arch Linux. It handles device discovery, cryptographic pairing, persistent WebSocket communication, PipeWire audio routing, virtual webcam frame ingest, clipboard synchronization, and desktop notifications. It runs as an unprivileged systemd user service with an ultra-low memory footprint (~1.2MB–7.9MB RSS).
+`mconnect` is an asynchronous, single-process Rust/Tokio daemon built for Arch Linux. It handles device discovery, TLS
+WebSocket communication, interactive pairing approval, PipeWire audio routing, virtual webcam ingest, wireless ADB and
+`scrcpy` screen sharing, clipboard synchronization, and desktop notifications as an unprivileged systemd user service.
 
 ---
 
@@ -15,29 +17,33 @@
 
 ```
 linux/mconnect/
-├── Cargo.toml            Rust 2024 edition, ThinLTO, codegen-units=4, stripped
+├── Cargo.toml            Rust 2024 edition, ThinLTO, codegen-units=4, stripped (v0.1.0)
 └── src/
     ├── main.rs           CLI entry point, task supervision, graceful signal shutdown
     ├── config.rs         TOML configuration load/create (~/.config/deck/config.toml)
     ├── identity.rs       Persistent daemon UUID and hostname (identity.json, 0600)
-    ├── pairing.rs        Pairing session token generation, QR render, trusted devices
-    ├── discovery.rs      mDNS service advertisement & UDP broadcast discovery beacon
-    ├── server.rs         WebSocket listener (:8765), authentication, command dispatch
+    ├── tls.rs            Self-signed ECDSA P-256 cert/key (cert.pem/key.pem, 0600) & SHA-256 fingerprint
+    ├── pairing.rs        Pairing session token generation, ASCII/PNG QR render, trusted devices (0600)
+    ├── discovery.rs      mDNS service advertisement (_deck._tcp.local.) & UDP broadcast discovery beacon
+    ├── server.rs         TLS/WebSocket listener (:8765), control socket IPC, auth, command dispatch
     ├── protocol.rs       Strongly-typed wire protocol messages and payload serializers
-    ├── runtime_state.rs  Atomic state publisher ($XDG_RUNTIME_DIR/mconnect-state.json)
+    ├── runtime_state.rs  Atomic state publisher ($XDG_RUNTIME_DIR/mconnect-state.json, 0600)
     └── actions/
-        ├── mod.rs        Allowlist dispatcher & command execution routing
-        ├── apps.rs       Application launch, session lock (loginctl), terminal spawns
-        ├── audio.rs      PipeWire / PulseAudio volume & mute (wpctl, pactl)
-        ├── audio_router.rs Auto-routing worker (Bluetooth > USB > 3.5mm jack)
-        ├── camera.rs     V4L2 virtual camera ingest (/dev/video10) on port 8766
-        ├── clipboard.rs  Wayland wl-paste supervisor & Unix domain socket listener
-        ├── discord.rs    Discord VC detection, 48kHz Opus mic feeder, call recorder
+        ├── mod.rs           Allowlist dispatcher & command execution routing
+        ├── apps.rs          Application launch, session lock, terminal spawns
+        ├── audio.rs         PipeWire / PulseAudio volume & mute (wpctl, pactl)
+        ├── audio_router.rs  Auto-routing worker (Bluetooth > USB > 3.5mm jack)
+        ├── camera.rs        TLS TCP video ingest (:8766) -> FFmpeg H.264 -> V4L2 (/dev/video10)
+        ├── clipboard.rs     Wayland wl-paste supervisor & Unix domain socket listener
+        ├── context.rs       Android-package to desktop-window context matching rules
+        ├── discord.rs       Discord VC detection, 48kHz Opus mic feeder, call recorder
         ├── jitter_buffer.rs Single-mutex adaptive PCM jitter buffer
-        ├── metrics.rs    RAM telemetry broadcaster (/proc/meminfo)
-        ├── notifications.rs Desktop notification mirror & D-Bus action dispatcher
-        ├── obs.rs        OBS Studio WebSocket v5 client
-        └── processes.rs  Guarded /proc process scan and signal dispatcher
+        ├── metrics.rs       RAM telemetry broadcaster (/proc/meminfo)
+        ├── notifications.rs Desktop notification mirror & D-Bus pairing approval/actions
+        ├── obs.rs           OBS Studio WebSocket v5 client
+        ├── processes.rs     Guarded /proc process scan and signal dispatcher
+        ├── screen_share.rs  Wireless scrcpy session manager (start/stop/off/status)
+        └── wireless_adb.rs  Wireless Debugging discovery (tab-aware mDNS), pairing, and connect
 ```
 
 ---
@@ -51,57 +57,61 @@ sequenceDiagram
     participant OS as systemd / Shell
     participant Main as main.rs
     participant State as runtime_state.rs
-    participant Net as WebSocket & Video Sockets
+    participant Net as TLS/WS, Control & Video Sockets
     participant Workers as Background Workers
 
     OS->>Main: Execute mconnect
-    Main->>Main: Load config.toml & identity.json (0600)
-    Main->>State: Initialize $XDG_RUNTIME_DIR/mconnect-state.json
-    Main->>Net: Bind WebSocket listener (0.0.0.0:8765)
+    Main->>Main: Load config.toml, identity.json (0600), cert.pem/key.pem (0600)
+    Main->>State: Initialize $XDG_RUNTIME_DIR/mconnect-state.json (0600)
+    Main->>Net: Bind TLS/WebSocket listener (0.0.0.0:8765) & control socket (0600)
+    Main->>Workers: Spawn trusted_devices.toml watcher (500ms)
     Main->>Workers: Spawn Metrics (3s) & Audio Router (5s)
     Main->>Workers: Spawn Notification Router (D-Bus)
-    Main->>Workers: Spawn Clipboard Supervisor (mconnect-clipboard.sock)
+    Main->>Workers: Spawn Clipboard Supervisor (mconnect-clipboard.sock, 0600)
     Main->>Net: Start mDNS advertisement (_deck._tcp.local.) & UDP beacon
     Main->>OS: Listen for SIGINT / SIGTERM
     Note over Main: Server Accept Loop Active
 ```
 
-When receiving `SIGINT` or `SIGTERM`:
+On `SIGINT` or `SIGTERM`:
 1. Background tasks (`metrics`, `audio_router`, `clipboard`, `udp_beacon`) are aborted.
-2. The mDNS service registration is cleanly withdrawn.
+2. The mDNS service registration is withdrawn.
 3. `runtime_state::cleanup_runtime_state()` marks `running: false` and flushes `$XDG_RUNTIME_DIR/mconnect-state.json`.
-4. Process exits with code 0.
+4. Process exits with code `0`.
 
 ---
 
 ## 3. CLI Command Reference
 
-`mconnect` provides a comprehensive command-line interface powered by `clap`:
+`mconnect` uses `clap` with global flag `-c, --config <FILE>` (note: `--config` currently still resolves state/TLS/identity
+from the default config directory — tracked in [#4](https://github.com/HyperAfnan/Mconnect/issues/4)):
 
-| Command | Flags | Description |
+| Command | Subcommands / Flags | Description |
 |---|---|---|
 | `mconnect` | (none) | Starts the long-running daemon service. |
 | `mconnect status` | `[--json]` | Prints daemon UUID, friendly name, bind address, ports, and connected/paired client counts. |
-| `mconnect check` | (none) | Validates configuration integrity and file system permissions. |
-| `mconnect pair` | `[--json] [--endpoint HOST:PORT] [--timeout SECS]` | Generates a 60-second pairing session token. In text mode, renders an ASCII QR in terminal. With `--json`, outputs raw JSON for shell scripts / QML modals. |
-| `mconnect devices` | `[--json] [--revoke DEVICE_ID]` | Lists paired devices stored in `trusted_devices.toml`. `--revoke` invalidates a specific client UUID. |
-| `mconnect clip-hook` | (internal) | Internal hook spawned by `wl-paste --watch` to inject clipboard selections into `mconnect-clipboard.sock`. |
+| `mconnect check` | (none) | Validates configuration integrity and identity validity. |
+| `mconnect pair` | `[--endpoint HOST:PORT] [--timeout SECS] [--json] [--qr-file PATH] [--approve [ID]] [--deny [ID]] [--list-pending] [--cancel]` | Generates a 60 s pairing session (terminal ASCII QR, JSON, or `0600` PNG), lists/approves/denies pending requests over `mconnect-control.sock`, or cleans up active pairing artifacts (`--cancel`). |
+| `mconnect devices` | `[--json] [--revoke DEVICE_ID]` | Lists paired devices in `trusted_devices.toml` or revokes a device by ID (live-reloaded by the daemon). |
+| `mconnect adb` | `connect`, `disconnect`, `pair [CODE] [--stdin]`, `status [--json]` | Controls Android Wireless Debugging over the authenticated connection (`--stdin` avoids passing pairing codes in argv). |
+| `mconnect screen` | `start [options]`, `stop`, `off`, `status [--json]` | Launches/controls wireless `scrcpy`. `start` supports `--max-size`, `--max-fps`, `--bitrate`, `--no-audio`, `--turn-screen-off`, `--stay-awake`, `--view-only`, `--new-display`, and `--display-spec`. `off` stops sharing, sends power keyevent, and disables wireless ADB. |
+| `mconnect toggle` | `mic`, `record`, `camera` | Toggles phone microphone streaming, desktop VC/mic recording, or virtual camera streaming via `mconnect-control.sock`. |
+| `mconnect clip-hook` | (hidden/internal) | Invoked by `wl-paste --watch` to forward clipboard selections to `mconnect-clipboard.sock` (skips sensitive MIME hints). |
 
 ---
 
 ## 4. Atomic Runtime State Publishing
 
-To support zero-polling desktop shell integration (such as the native Dux Modular Shell plugin), `linux/mconnect/src/runtime_state.rs` publishes daemon state atomically via write-and-rename:
+To support zero-polling desktop shell integration (such as the Dux Modular Shell plugin),
+`linux/mconnect/src/runtime_state.rs` publishes daemon state atomically via write-and-rename:
 
-- **Target Path:** `$XDG_RUNTIME_DIR/mconnect-state.json` (typically `/run/user/1000/mconnect-state.json`).
-- **Atomic Semantics:** Data is written to `mconnect-state.json.tmp.<pid>` and renamed via `std::fs::rename`, ensuring readers never observe partial writes or broken JSON.
-- **Triggers:**
-  - Client authentication and disconnection.
-  - Virtual camera stream start / stop.
-  - Phone microphone stream start / stop.
-  - New clipboard text copied.
-  - Device pairing or revocation.
-  - Daemon startup and shutdown.
+- **Target Path:** `$XDG_RUNTIME_DIR/mconnect-state.json` (mode `0600`; falls back to private
+  `/tmp/mconnect-user-<uid>/` with mode `0700` if `XDG_RUNTIME_DIR` is unset).
+- **Atomic Semantics:** Writes JSON to `mconnect-state.json.tmp` with mode `0600`, flushes, calls `set_permissions(0600)`,
+  renames to `mconnect-state.json`, and enforces `0600` on the target path.
+- **Triggers:** Daemon startup/shutdown, client connect/disconnect, camera/mic/headphone/recording state changes,
+  pending pairing updates, wireless ADB & screen-share state transitions, clipboard snippets (truncated to 80 chars), and
+  paired device count changes.
 
 ---
 
@@ -111,11 +121,14 @@ To support zero-polling desktop shell integration (such as the native Dux Modula
 |---|---|---|---|
 | `~/.config/deck/config.toml` | TOML | `0644` | User daemon configuration. |
 | `~/.config/deck/identity.json` | JSON | `0600` | Persistent daemon UUID and hostname. |
+| `~/.config/deck/cert.pem` | PEM | `0600` | Self-signed ECDSA P-256 TLS certificate. |
+| `~/.config/deck/key.pem` | PEM | `0600` | TLS private key. |
 | `~/.config/deck/trusted_devices.toml` | TOML | `0600` | Authorized client device IDs and bearer tokens. |
-| `~/.config/deck/active_pairing.json` | JSON | `0600` | Ephemeral pairing token payload (deleted after 60s). |
-| `/run/user/<uid>/mconnect-state.json` | JSON | `0644` | Live runtime state for shell widgets and tools. |
-| `/run/user/<uid>/mconnect-clipboard.sock` | Socket | `0600` | Fast Unix domain socket for `wl-paste` events. |
-| `/tmp/desx_recordings/<session>/` | Opus files | `0700` | Audio recording segments awaiting client sync. |
+| `~/.config/deck/active_pairing.json` | JSON | `0600` | Ephemeral pairing token payload (removed on consume, expire, or `--cancel`). |
+| `$XDG_RUNTIME_DIR/mconnect-state.json` | JSON | `0600` | Live runtime state for shell widgets and CLI tools. |
+| `$XDG_RUNTIME_DIR/mconnect-control.sock` | Socket | `0600` | Local JSON-lines IPC socket for CLI commands (`pair`, `adb`, `screen`, `toggle`). |
+| `$XDG_RUNTIME_DIR/mconnect-clipboard.sock` | Socket | `0600` | Unix domain socket for `wl-paste --watch mconnect clip-hook`. |
+| `/tmp/mconnect_recordings/<session>/` | Opus files | default* | Audio recording segments awaiting client sync (*tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23)). |
 
 ---
 
@@ -123,11 +136,12 @@ To support zero-polling desktop shell integration (such as the native Dux Modula
 
 | Worker | Frequency | Resource Impact | Description |
 |---|---|---|---|
-| **Metrics Broadcaster** | 3 seconds | Minimal (<0.1% CPU) | Reads `/proc/meminfo`, queries OBS WebSocket, and broadcasts telemetry to connected phones. Suspends when no client is connected. |
-| **Audio Router** | 5 seconds | Low | Detects Bluetooth, USB, and 3.5mm audio endpoints via PipeWire `pactl` and auto-routes system default sink. |
-| **Mic Feeder** | 20 ms | Realtime | Pops decoded 48kHz PCM frames from jitter buffer and pipes them directly to `pacat` stdin. |
-| **Clipboard Supervisor** | Event-driven | Zero idle CPU | Supervises `wl-paste --watch` and forwards clipboard text with SHA-256 echo suppression. |
-| **Notification Listener** | Event-driven | Zero idle CPU | Watches D-Bus `org.freedesktop.Notifications` signals to mirror dismissals and reply actions. |
+| **Trusted Devices Watcher** | 500 ms | Minimal (stat mtime) | Reloads `trusted_devices.toml` on change and disconnects revoked clients immediately. |
+| **Metrics Broadcaster** | 3 seconds | Low | Reads `/proc/meminfo`, queries OBS WebSocket, and broadcasts telemetry events. |
+| **Audio Router** | 5 seconds | Low | Detects Bluetooth, USB, and 3.5mm audio endpoints via PipeWire `pactl` and auto-routes default sink. |
+| **Mic Feeder** | 20 ms | Realtime | Pops decoded 48 kHz PCM frames from jitter buffer and pipes them to `pacat` stdin. |
+| **Clipboard Supervisor** | Event-driven | Zero idle CPU | Supervises `wl-paste --watch mconnect clip-hook` with `DefaultHasher` `u64` echo suppression. |
+| **Notification Listener** | Event-driven | Zero idle CPU | Watches D-Bus `org.freedesktop.Notifications` signals for dismissal/action mirroring and pairing approvals. |
 
 ---
 
@@ -138,7 +152,7 @@ To support zero-polling desktop shell integration (such as the native Dux Modula
 ```ini
 [Unit]
 Description=MConnect Linux Control Deck Daemon
-After=default.target network.target pipewire.service
+After=graphical-session.target network.target pipewire.service
 Wants=pipewire.service
 StartLimitIntervalSec=0
 
@@ -151,7 +165,7 @@ Environment=RUST_LOG=info
 Slice=app.slice
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target
 ```
 
 Enable and start user service:
@@ -159,7 +173,7 @@ Enable and start user service:
 systemctl --user enable --now mconnect.service
 ```
 
-Enable user lingering to ensure the daemon stays active across terminal sessions:
+Enable user lingering if needed:
 ```bash
 loginctl enable-linger $USER
 ```
@@ -170,11 +184,12 @@ loginctl enable-linger $USER
 
 | Symptom | Cause | Diagnostic / Fix |
 |---|---|---|
-| `Address already in use` | Another instance or port conflict on 8765 / 8766 | Run `ss -lntp '( sport = :8765 or sport = :8766 )'` |
-| Client cannot discover deck | Firewall blocking UDP 5353 (mDNS) or UDP 8765 | Ensure `avahi-daemon` or mDNS is allowed in `ufw`/`nftables` |
-| Virtual camera device missing | `v4l2loopback` kernel module not loaded | Run `sudo modprobe v4l2loopback video_nr=10` |
+| `Address already in use` | Another instance or port conflict on `8765` / `8766` | Run `ss -lntp '( sport = :8765 or sport = :8766 )'` |
+| `mconnect-control.sock not found` | Daemon is not running | Start with `systemctl --user start mconnect.service` |
+| Client cannot discover deck | Firewall blocking UDP `5353` (mDNS) or UDP discovery port | Allow mDNS/local subnet traffic in `ufw`/`nftables` |
+| Virtual camera device missing | `v4l2loopback` kernel module not loaded | Run `sudo modprobe v4l2loopback video_nr=10 card_label="MConnect Virtual Camera" exclusive_caps=1` |
 | Clipboard sync fails | `wl-paste` or `wl-copy` not installed | Run `sudo pacman -S wl-clipboard` |
-| Mic stream has crackles / pops | Wi-Fi packet jitter | Jitter buffer adjusts automatically; ensure 5GHz Wi-Fi |
+| Mic stream has crackles / pops | Wi-Fi packet jitter | Ensure 5 GHz Wi-Fi; jitter buffer adapts automatically |
 
 ---
 
@@ -190,7 +205,9 @@ cat /run/user/$(id -u)/mconnect-state.json | jq .
 # 3. Verify CLI commands
 ~/.local/bin/mconnect status --json
 ~/.local/bin/mconnect devices --json
+~/.local/bin/mconnect adb status --json
+~/.local/bin/mconnect screen status --json
 
 # 4. Run test suite
-cd linux/mconnect && cargo test
+cd linux/mconnect && cargo test --locked
 ```
