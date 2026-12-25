@@ -60,7 +60,7 @@ fn candidate_niri_sockets() -> Vec<PathBuf> {
         }
     }
 
-    // Handle compositor restart after deckd started (stale NIRI_SOCKET env var).
+    // Handle compositor restart after mconnect started (stale NIRI_SOCKET env var).
     let runtime_dir = crate::runtime_state::resolve_secure_runtime_dir();
     if let Ok(entries) = fs::read_dir(&runtime_dir) {
         let mut discovered: Vec<(std::time::SystemTime, PathBuf)> = entries

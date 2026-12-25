@@ -6,7 +6,7 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/deckd
+ExecStart=%h/.local/bin/mconnect
 Restart=always
 RestartSec=2
 Environment=RUST_LOG=info

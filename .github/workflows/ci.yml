@@ -16,11 +16,11 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust (deckd)
+    name: Rust (mconnect)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: linux/deckd
+        working-directory: linux/mconnect
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -33,7 +33,7 @@ jobs:
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: linux/deckd
+          workspaces: linux/mconnect
 
       - name: Install native build dependencies (Opus)
         run: |

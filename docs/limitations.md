@@ -18,7 +18,7 @@ This is not the internal audit; it is the honest state of the product.
 | No certificate pinning / TLS | No protection against active interception | None |
 | No desktop approval during pairing | Scanning the QR immediately grants a permanent token | Keep the QR off shared screens; regenerate if exposed |
 | `trusted_devices.toml` is plaintext, default permissions | Local users/processes can read bearer tokens | `chmod 600`, restrict `~/.config/deck` |
-| Revocation requires a daemon restart | A revoked phone keeps working until restart | `deckd devices --revoke` then `systemctl --user restart deckd` |
+| Revocation requires a daemon restart | A revoked phone keeps working until restart | `mconnect devices --revoke` then `systemctl --user restart mconnect` |
 | Default bind is `0.0.0.0` | Reachable on every interface | Set `server.bind_address` or firewall the port |
 | No auth rate limiting / frame-size cap | Unthrottled token attempts; oversized frames accepted | Trusted networks only |
 | `allowBackup="true"` on Android | Encrypted prefs may be backed up without their Keystore key | Disable backup for the app |

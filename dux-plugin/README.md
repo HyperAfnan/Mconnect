@@ -2,7 +2,7 @@
 
 Desktop companion plugin for **MConnect** on [Dux Modular Shell](https://duxlabs.dev) (DMS / Quickshell on Wayland).
 
-Integrates the background `deckd` daemon and connected Android device directly into your desktop bar, dock, and control center.
+Integrates the background `mconnect` daemon and connected Android device directly into your desktop bar, dock, and control center.
 
 ---
 
@@ -21,7 +21,7 @@ Integrates the background `deckd` daemon and connected Android device directly i
   - Generates a one-time cryptographic pairing token and renders a crisp QR code directly inside the shell modal for effortless phone camera scanning.
   - Automatically closes upon successful authentication.
 - **Zero-Polling Performance:**
-  - Interacts with `$XDG_RUNTIME_DIR/deckd-state.json` via Linux `inotify` kernel events through `Quickshell.Io.FileView`.
+  - Interacts with `$XDG_RUNTIME_DIR/mconnect-state.json` via Linux `inotify` kernel events through `Quickshell.Io.FileView`.
   - Zero timer loops, zero unneeded polling, 0% idle CPU overhead.
 
 ---
@@ -30,7 +30,7 @@ Integrates the background `deckd` daemon and connected Android device directly i
 
 ### Requirements
 - **Dux Modular Shell:** `dms >= 2.0.0`
-- **MConnect Linux Daemon:** `deckd` (running as `systemd --user` service)
+- **MConnect Linux Daemon:** `mconnect` (running as `systemd --user` service)
 
 ### 1. Symlink Plugin
 Symlink this directory into your DMS plugins folder:

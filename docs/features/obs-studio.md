@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/actions/obs.rs`, `android/.../ui/DeckScreen.kt` (`ObsStudioCard`) |
+| **Source of truth** | `linux/mconnect/src/actions/obs.rs`, `android/.../ui/DeckScreen.kt` (`ObsStudioCard`) |
 
 Remote control of OBS Studio over its WebSocket v5 API: scenes, source visibility, recording, virtual camera, and
 window focus through the Niri compositor.
@@ -77,7 +77,7 @@ Action failures are currently swallowed by the card (`{ _, _ -> }`) and are not 
 ss -lntp | grep 4455
 
 # Watch daemon ↔ OBS traffic
-journalctl --user -u deckd -f | grep -i obs
+journalctl --user -u mconnect -f | grep -i obs
 ```
 
 ## Related

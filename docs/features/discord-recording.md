@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/actions/discord.rs`, `android/.../audio/OggOpusStitcher.kt`, `connection/DeckConnectionManager.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/discord.rs`, `android/.../audio/OggOpusStitcher.kt`, `connection/DeckConnectionManager.kt` |
 
 Records a Discord voice channel on the desktop, streams it to the phone in 10-second segments, and assembles a single
 `.opus` file in the phone's `Recordings/desx/` directory.
@@ -23,7 +23,7 @@ The detection is heuristic: if Discord renames its capture stream, the card will
 ```mermaid
 sequenceDiagram
     participant P as Phone
-    participant D as deckd
+    participant D as mconnect
     participant F as ffmpeg
     participant S as Phone storage
     P->>D: discord_record_toggle
@@ -93,7 +93,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 
 ```bash
 # Watch segment production and delivery
-journalctl --user -u deckd -f | grep -E "segment|Spawning ffmpeg|finalized"
+journalctl --user -u mconnect -f | grep -E "segment|Spawning ffmpeg|finalized"
 
 # Inspect the result on the phone
 adb shell ls -l /sdcard/Recordings/desx/

@@ -107,7 +107,7 @@ impl DiscoveryAdvertiser {
             let daemon_clone = daemon.clone();
             let base_info = service_info.clone();
             std::thread::Builder::new()
-                .name("deckd-mdns-monitor".to_string())
+                .name("mconnect-mdns-monitor".to_string())
                 .spawn(move || {
                     let mut last_reregister = Instant::now() - Duration::from_secs(10);
                     while let Ok(event) = events.recv() {

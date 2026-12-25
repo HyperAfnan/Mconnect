@@ -23,7 +23,7 @@ Whenever you work on this codebase, **you must maintain and update [`HANDOFF.md`
 ## 🏗️ 2. Project Architecture & Standards
 
 - **Project Name:** `MConnect`
-- **Linux Daemon (`linux/deckd`):**
+- **Linux Daemon (`linux/mconnect`):**
   - Language: Rust (Tokio runtime)
   - Focus: Minimal footprint (< 20MB idle RSS), zero unneeded polling, safe resource cleanup.
   - Configuration: TOML (`~/.config/deck/config.toml`).

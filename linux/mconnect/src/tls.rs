@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn test_load_or_generate_tls_identity_lifecycle() {
-        let temp_dir = std::env::temp_dir().join(format!("deckd-tls-test-{}", uuid::Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-tls-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::create_dir_all(&temp_dir);
 
         let identity1 = load_or_generate_tls_identity(&temp_dir, "test-host").expect("generate tls identity");
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn test_auto_migration_from_ed25519() {
-        let temp_dir = std::env::temp_dir().join(format!("deckd-migration-test-{}", uuid::Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-migration-test-{}", uuid::Uuid::new_v4()));
         let _ = fs::create_dir_all(&temp_dir);
 
         // Intentionally create legacy Ed25519 cert and key

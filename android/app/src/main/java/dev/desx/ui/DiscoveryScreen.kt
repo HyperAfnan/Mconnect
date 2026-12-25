@@ -301,7 +301,7 @@ fun EmptyDiscoveryState(isSearching: Boolean, onScanQr: () -> Unit) {
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(
-                text = "Ensure your laptop is on the same network and run:\ndeckd pair",
+                text = "Ensure your laptop is on the same network and run:\nmconnect pair",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -375,7 +375,7 @@ impl DeckServer {
         let control_state = Arc::clone(&self.state);
         tokio::spawn(async move {
             let runtime_dir = crate::runtime_state::resolve_secure_runtime_dir();
-            let sock_path = runtime_dir.join("deckd-control.sock");
+            let sock_path = runtime_dir.join("mconnect-control.sock");
             let _ = std::fs::remove_file(&sock_path);
             match tokio::net::UnixListener::bind(&sock_path) {
                     Ok(listener) => {
@@ -546,7 +546,7 @@ impl DeckServer {
                         }
                     }
                     Err(e) => {
-                        warn!(error = %e, "Failed to bind deckd-control.sock; CLI IPC disabled");
+                        warn!(error = %e, "Failed to bind mconnect-control.sock; CLI IPC disabled");
                     }
                 }
         });
@@ -972,7 +972,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_reload_trusted_devices_detects_revocation() {
-        let temp_dir = std::env::temp_dir().join(format!("deckd-server-test-{}", Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-server-test-{}", Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         let trusted_path = temp_dir.join(TrustedDevices::FILE_NAME);

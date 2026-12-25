@@ -106,7 +106,7 @@ fun PairingScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "Run 'deckd pair' in your terminal and point the camera at the QR code.",
+                text = "Run 'mconnect pair' in your terminal and point the camera at the QR code.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -130,7 +130,7 @@ fun PairingScreen(
                             val result = QrPayload.parse(raw)
                             result.onSuccess { payload ->
                                 if (payload.isExpired) {
-                                    scanError = "QR code has expired. Run 'deckd pair' again."
+                                    scanError = "QR code has expired. Run 'mconnect pair' again."
                                 } else {
                                     scanError = null
                                     scannedPayload = payload
@@ -258,7 +258,7 @@ fun PairingScreen(
                         val parsed = QrPayload.parse(manualTokenText.trim())
                         parsed.onSuccess { payload ->
                             if (payload.isExpired) {
-                                scanError = "QR code has expired. Run 'deckd pair' again."
+                                scanError = "QR code has expired. Run 'mconnect pair' again."
                             } else {
                                 scanError = null
                                 scannedPayload = payload

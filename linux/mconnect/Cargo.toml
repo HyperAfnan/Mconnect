@@ -1,5 +1,5 @@
 [package]
-name = "deckd"
+name = "mconnect"
 version = "0.1.0"
 edition = "2024"
 description = "MConnect Linux Control Daemon for Arch Linux"

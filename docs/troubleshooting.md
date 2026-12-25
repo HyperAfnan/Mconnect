@@ -11,7 +11,7 @@ When diagnosing MConnect issues, start by streaming live logs from both the desk
 
 ```bash
 # Terminal 1: Arch Linux daemon journal
-journalctl --user -u deckd -f
+journalctl --user -u mconnect -f
 
 # Terminal 2: Dux Modular Shell journal
 journalctl --user -u dms -f
@@ -28,7 +28,7 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
 
 1. **Verify daemon listener:**
    ```bash
-   systemctl --user status deckd.service
+   systemctl --user status mconnect.service
    ss -lntp '( sport = :8765 or sport = :8766 )'
    ```
 2. **Verify mDNS broadcast on Linux:**
@@ -45,8 +45,8 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
 
 ### Pairing token expired or rejected
 
-- Pairing QR codes generated via `deckd pair` or the Dux shell modal expire after **60 seconds**.
-- If expired, click **Pair Phone** in the Dux shell popout or run `deckd pair` again.
+- Pairing QR codes generated via `mconnect pair` or the Dux shell modal expire after **60 seconds**.
+- If expired, click **Pair Phone** in the Dux shell popout or run `mconnect pair` again.
 - If you see `UNAUTHORIZED` on reconnect, the client's token is not in `~/.config/deck/trusted_devices.toml`. Re-pair the device.
 
 ---
@@ -75,13 +75,13 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
 
 ### Widget displays "Offline" or red dot
 
-1. Check if `deckd-state.json` exists in your runtime dir:
+1. Check if `mconnect-state.json` exists in your runtime dir:
    ```bash
-   cat /run/user/$(id -u)/deckd-state.json | jq .
+   cat /run/user/$(id -u)/mconnect-state.json | jq .
    ```
 2. If `running` is false or the file is missing, restart the daemon:
    ```bash
-   systemctl --user restart deckd.service
+   systemctl --user restart mconnect.service
    ```
 
 ### QR Code in Pairing Modal fails to render
@@ -119,7 +119,7 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
 1. Ensure the camera stream is actively toggled on in the Android app's `CameraControlCard`.
 2. Inspect daemon video socket logs:
    ```bash
-   journalctl --user -u deckd | grep -i camera
+   journalctl --user -u mconnect | grep -i camera
    ```
 3. Test reading the raw device with `ffplay`:
    ```bash
@@ -138,17 +138,17 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
    ```
 2. Verify clipboard supervisor socket is active:
    ```bash
-   ls -la /run/user/$(id -u)/deckd-clipboard.sock
+   ls -la /run/user/$(id -u)/mconnect-clipboard.sock
    ```
 3. Ensure Android app is running with `DeckService` ongoing foreground notification visible. Android 10+ restricts background apps from reading the clipboard unless focused or granted foreground service privileges.
 
 ### Clipboard infinite loop
 
 If text keeps echoing back and forth between devices:
-1. Verify echo suppression SHA-256 hash caching in `linux/deckd/src/actions/clipboard.rs`.
+1. Verify echo suppression SHA-256 hash caching in `linux/mconnect/src/actions/clipboard.rs`.
 2. Restart the daemon to clear the session hash cache:
    ```bash
-   systemctl --user restart deckd.service
+   systemctl --user restart mconnect.service
    ```
 
 ---

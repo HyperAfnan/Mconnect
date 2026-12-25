@@ -5,7 +5,7 @@
 | **Audience** | Contributors, QA engineers |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + 44 Rust unit tests + live hardware, 2026-11-11 |
-| **Source of truth** | `linux/deckd/src/**/*.rs`, `dux-plugin/`, `android/` |
+| **Source of truth** | `linux/mconnect/src/**/*.rs`, `dux-plugin/`, `android/` |
 
 This document defines the testing strategy, test execution instructions, and manual QA matrices across the Arch Linux daemon, Android client, and Dux Modular Shell plugin.
 
@@ -15,7 +15,7 @@ This document defines the testing strategy, test execution instructions, and man
 
 | Layer | Subsystem | Test Harness | Status & Scope |
 |---|---|---|---|
-| **Rust Unit Tests** | `linux/deckd` | `cargo test` | **44 tests passing**: jitter buffer, audio router, camera detection, clipboard echo hashing, Discord VC tracker, UDP beacons, config serialization, atomic runtime state transitions. |
+| **Rust Unit Tests** | `linux/mconnect` | `cargo test` | **44 tests passing**: jitter buffer, audio router, camera detection, clipboard echo hashing, Discord VC tracker, UDP beacons, config serialization, atomic runtime state transitions. |
 | **Dux Plugin Integration** | `dux-plugin` | `dms ipc` | Verified live with DMS 2.1.0 runtime: inotify file watch, Control Center tile display, detail drawer expansion, dynamic QR rendering. |
 | **Android Unit Tests** | `android/` | `./gradlew testDebugUnitTest` | JVM test harness for state managers and payload serialization. |
 | **End-to-End Hardware QA** | Full Stack | Live Matrix | Verified against realme RMX3868 + Arch Linux desktop. |
@@ -24,12 +24,12 @@ This document defines the testing strategy, test execution instructions, and man
 
 ## 2. Executing Automated Tests
 
-### Rust Daemon (`linux/deckd`)
+### Rust Daemon (`linux/mconnect`)
 
 Run the complete test suite (44 unit tests):
 
 ```bash
-cd linux/deckd
+cd linux/mconnect
 cargo test
 ```
 
@@ -71,7 +71,7 @@ dms ipc call control-center toggle
 |---|---|---|
 | **mDNS Auto-Discovery** | Start daemon, open app | Desktop appears in Discovery list with friendly hostname and port. |
 | **QR Code Pairing** | Tap "Pair Phone" in Dux Control Center, scan with phone | Token validated, device stored in `trusted_devices.toml`, modal auto-dismisses. |
-| **Daemon Reconnection** | Restart `deckd.service` while phone is connected | Phone automatically reconnects within 1–2 seconds. |
+| **Daemon Reconnection** | Restart `mconnect.service` while phone is connected | Phone automatically reconnects within 1–2 seconds. |
 | **Client Revocation** | Click Revoke in Dux Paired Devices sheet | Phone is disconnected immediately and rejected on reconnect. |
 
 ### B. Virtual Camera (`/dev/video10`)
@@ -104,8 +104,8 @@ dms ipc call control-center toggle
 
 | Metric | Target Budget | Observed Production Value | Measurement Method |
 |---|---|---|---|
-| **Daemon Idle RSS** | < 20 MB | **~1.2 MB – 7.9 MB** | `ps -o rss= -p $(pgrep -x deckd)` |
-| **Daemon Idle CPU** | < 0.1% | **0.0%** | `pidstat -p $(pgrep -x deckd) 1 5` |
+| **Daemon Idle RSS** | < 20 MB | **~1.2 MB – 7.9 MB** | `ps -o rss= -p $(pgrep -x mconnect)` |
+| **Daemon Idle CPU** | < 0.1% | **0.0%** | `pidstat -p $(pgrep -x mconnect) 1 5` |
 | **Mic Latency** | < 120 ms | **60 ms – 90 ms** | `pw-top` + jitter buffer telemetry |
 | **Video Latency** | < 150 ms | **70 ms – 110 ms** | OBS frame timestamps |
 | **Shell Memory Impact** | Negligible | Inotify event-driven, zero polling | `dms` memory profiler |

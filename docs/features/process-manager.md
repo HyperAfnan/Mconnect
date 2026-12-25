@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/actions/processes.rs`, `android/.../ui/DeckScreen.kt` (`SystemMetricsSheet`) |
+| **Source of truth** | `linux/mconnect/src/actions/processes.rs`, `android/.../ui/DeckScreen.kt` (`SystemMetricsSheet`) |
 
 Lists the top memory consumers on the desktop and lets the phone terminate one, with hard guards against killing the
 system or the daemon itself.
@@ -26,8 +26,8 @@ system or the daemon itself.
 `process_kill { pid, force? }`:
 
 - Refuses `pid <= 2` ("Cannot terminate init or kernel tasks").
-- Refuses its own PID ("Refusing to terminate deckd daemon itself").
-- Refuses names in `CRITICAL_COMPONENTS`: `systemd`, `deckd`, `niri`, `sway`, `hyprland`, `waybar`, `pipewire`,
+- Refuses its own PID ("Refusing to terminate mconnect daemon itself").
+- Refuses names in `CRITICAL_COMPONENTS`: `systemd`, `mconnect`, `niri`, `sway`, `hyprland`, `waybar`, `pipewire`,
   `pipewire-pulse`, `wireplumber`, `dbus-daemon`, `dbus-broker`, `polkitd`, `login`, `agetty`, `init`.
 - Sends `kill -15` by default, `-9` when `force` is true, using the system `kill` binary.
 - Returns the daemon-side result; the phone hides the row on success.
@@ -58,7 +58,7 @@ There is currently no confirmation dialog before termination; the action runs im
 ps aux --sort=-rss | head -12
 
 # Watch the action
-journalctl --user -u deckd -f | grep -i terminating
+journalctl --user -u mconnect -f | grep -i terminating
 ```
 
 ## Related

@@ -5,7 +5,7 @@
 | **Audience** | Contributors, system developers |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `AGENTS.md`, `android/app/build.gradle.kts`, `linux/deckd/Cargo.toml`, `dux-plugin/plugin.json` |
+| **Source of truth** | `AGENTS.md`, `android/app/build.gradle.kts`, `linux/mconnect/Cargo.toml`, `dux-plugin/plugin.json` |
 
 This document details the toolchain requirements, repository structure, build instructions, test workflows, and coding conventions across the three MConnect tiers.
 
@@ -15,7 +15,7 @@ This document details the toolchain requirements, repository structure, build in
 
 | Component | Minimum Version | Notes |
 |---|---|---|
-| **Rust** | 1.85+ (Edition 2024) | Required for `deckd` daemon. Uses Tokio, ThinLTO, and stripped symbols. |
+| **Rust** | 1.85+ (Edition 2024) | Required for `mconnect` daemon. Uses Tokio, ThinLTO, and stripped symbols. |
 | **Android SDK / JDK** | JDK 17, SDK 34 (UpsideDownCake) | `minSdk 26` (Android 8.0), `targetSdk 34` (Android 14). Uses Kotlin 2.0 Compose compiler. |
 | **Gradle** | 8.7+ (Wrapper included) | Configured in `android/gradle/libs.versions.toml`. |
 | **Dux Shell / Qt** | DMS 2.1.0+, Qt 6.6+ | Quickshell QML runtime for `dux-plugin/`. |
@@ -28,11 +28,11 @@ This document details the toolchain requirements, repository structure, build in
 ```
 MConnect/
 ├── android/             Android application (Kotlin + Jetpack Compose M3)
-├── linux/deckd/         Arch Linux control daemon (Rust + Tokio)
+├── linux/mconnect/         Arch Linux control daemon (Rust + Tokio)
 ├── dux-plugin/          Dux Modular Shell plugin (QML + Quickshell)
 ├── protocol/v1.md       Normative wire protocol specification
 ├── docs/                Production-grade architecture, guides, and ADRs
-├── packaging/           systemd unit file (`deckd.service`) and installer scripts
+├── packaging/           systemd unit file (`mconnect.service`) and installer scripts
 ├── AGENTS.md            AI agent and developer workflow rules
 └── HANDOFF.md           Continuous rolling session handoff log
 ```
@@ -41,10 +41,10 @@ MConnect/
 
 ## 3. Build & Deployment Instructions
 
-### Linux Daemon (`deckd`)
+### Linux Daemon (`mconnect`)
 
 ```bash
-cd linux/deckd
+cd linux/mconnect
 
 # Debug build
 cargo build
@@ -53,9 +53,9 @@ cargo build
 cargo build --release
 
 # Install to user local bin and restart service
-systemctl --user stop deckd.service
-cp target/release/deckd ~/.local/bin/deckd
-systemctl --user start deckd.service
+systemctl --user stop mconnect.service
+cp target/release/mconnect ~/.local/bin/mconnect
+systemctl --user start mconnect.service
 ```
 
 ### Android Application (`dev.desx`)
@@ -93,7 +93,7 @@ dms ipc call plugins status mconnect
 The Rust test suite contains **44 unit tests** covering audio routing algorithms, camera detection, clipboard hashing, jitter buffer fragment reassembly, Discord frame classification, and atomic runtime state:
 
 ```bash
-cd linux/deckd
+cd linux/mconnect
 cargo test
 ```
 
@@ -108,8 +108,8 @@ cd android
 
 1. Verify daemon is active:
    ```bash
-   systemctl --user status deckd.service
-   cat /run/user/$(id -u)/deckd-state.json | jq .
+   systemctl --user status mconnect.service
+   cat /run/user/$(id -u)/mconnect-state.json | jq .
    ```
 2. Verify Control Center integration:
    ```bash
@@ -127,7 +127,7 @@ cd android
 1. **Strict Action Allowlisting:** Never expose arbitrary shell command execution over the wire. Actions must be strictly mapped to safe, validated handler functions in `actions/`.
 2. **Protocol Schema Synchronization:** Any wire protocol modification requires updating all 4 locations:
    - `protocol/v1.md` (Normative specification)
-   - `linux/deckd/src/protocol.rs` and `actions/mod.rs` (Daemon structs)
+   - `linux/mconnect/src/protocol.rs` and `actions/mod.rs` (Daemon structs)
    - `android/app/src/main/java/dev/desx/model/Protocol.kt` (Android models)
 3. **Zero-Polling Policy:** The desktop shell and UI components must never poll files or sockets in a timer loop. Use kernel inotify events (`Quickshell.Io.FileView`) and D-Bus signals.
 4. **Clean Resource Cleanup:** When an audio stream, camera session, or client connection disconnects, all allocated resources (`pacat` processes, `/dev/video10` handles, Unix sockets) must be cleaned up immediately.

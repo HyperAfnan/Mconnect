@@ -117,7 +117,7 @@ sequenceDiagram
     participant DSP as NoiseSuppressor / AcousticEchoCanceler
     participant Enc as libopus (20ms frames)
     participant WS as WebSocket (:8765)
-    participant Daemon as deckd Server
+    participant Daemon as mconnect Server
     participant Storage as MediaStore / Stitcher
 
     Mic->>DSP: Raw PCM Audio

@@ -69,7 +69,7 @@ Rectangle {
                     }
 
                     StyledText {
-                        text: isConnected ? ("Connected • " + MConnectService.clientIp) : (isRunning ? ("Listening on port " + MConnectService.port) : "deckd.service stopped")
+                        text: isConnected ? ("Connected • " + MConnectService.clientIp) : (isRunning ? ("Listening on port " + MConnectService.port) : "mconnect.service stopped")
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.surfaceVariantText
                     }

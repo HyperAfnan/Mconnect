@@ -5,11 +5,11 @@
 | **Audience** | Contributors, system architects |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `linux/deckd/src/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/`, `protocol/v1.md` |
+| **Source of truth** | `linux/mconnect/src/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/`, `protocol/v1.md` |
 
 MConnect is composed of three interconnected applications operating over a shared local-network protocol:
 1. **Android Application (`dev.desx`):** Kotlin / Jetpack Compose / Material 3 control deck, telemetry viewer, phone microphone streamer, and virtual webcam.
-2. **Arch Linux Daemon (`deckd`):** Minimal-footprint Rust / Tokio service managing allowlisted system actions, PipeWire audio routing, V4L2 virtual webcam ingest, clipboard synchronization, and atomic runtime state.
+2. **Arch Linux Daemon (`mconnect`):** Minimal-footprint Rust / Tokio service managing allowlisted system actions, PipeWire audio routing, V4L2 virtual webcam ingest, clipboard synchronization, and atomic runtime state.
 3. **Dux Modular Shell Plugin (`dux-plugin`):** Native QML / Quickshell extension providing real-time top bar indicators and Control Center management.
 
 ---
@@ -27,8 +27,8 @@ flowchart TD
         Stitch["OggOpusStitcher"]
     end
 
-    subgraph Desktop["Arch Linux Desktop (deckd & dux-plugin)"]
-        subgraph Daemon["Control Daemon (deckd)"]
+    subgraph Desktop["Arch Linux Desktop (mconnect & dux-plugin)"]
+        subgraph Daemon["Control Daemon (mconnect)"]
             WS["WebSocket Server (:8765)"]
             VS["Video Stream Server (:8766)"]
             PW["PipeWire / PulseAudio (desx_mic)"]
@@ -38,7 +38,7 @@ flowchart TD
         end
 
         subgraph Shell["Dux Modular Shell (dux-plugin)"]
-            StateFile["$XDG_RUNTIME_DIR/deckd-state.json"]
+            StateFile["$XDG_RUNTIME_DIR/mconnect-state.json"]
             Service["MConnectService.qml (FileView inotify)"]
             Bar["DankBar Pill Widget"]
             CC["Control Center Tile & Drawer"]
@@ -66,7 +66,7 @@ flowchart TD
     StateFile -->|inotify watchChanges| Service
     Service --> Bar
     Service --> CC
-    CC -->|deckd pair --json / dms qr| WS
+    CC -->|mconnect pair --json / dms qr| WS
 ```
 
 MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, external relays, or tracking services.
@@ -83,9 +83,9 @@ MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, ext
 | **DeckConnectionManager** | WebSocket lifecycle, command correlation, chunk reassembly | `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` |
 | **PhoneMicStreamer** | Low-latency 48kHz audio capture, hardware DSP, Opus encoding | `android/app/src/main/java/dev/desx/audio/PhoneMicStreamer.kt` |
 | **OggOpusStitcher** | Lossless stitcher writing unified audio files to MediaStore | `android/app/src/main/java/dev/desx/audio/OggOpusStitcher.kt` |
-| **deckd Daemon** | Async Rust daemon supervising all system integrations | `linux/deckd/src/main.rs`, `server.rs` |
-| **Runtime State** | Atomic publisher of `$XDG_RUNTIME_DIR/deckd-state.json` | `linux/deckd/src/runtime_state.rs` |
-| **actions/\*** | Allowlisted desktop actions (audio, apps, metrics, camera, OBS) | `linux/deckd/src/actions/` |
+| **mconnect Daemon** | Async Rust daemon supervising all system integrations | `linux/mconnect/src/main.rs`, `server.rs` |
+| **Runtime State** | Atomic publisher of `$XDG_RUNTIME_DIR/mconnect-state.json` | `linux/mconnect/src/runtime_state.rs` |
+| **actions/\*** | Allowlisted desktop actions (audio, apps, metrics, camera, OBS) | `linux/mconnect/src/actions/` |
 | **Dux Plugin Widget** | DankBar pill widget with status dot and peripheral badges | `dux-plugin/MConnectWidget.qml` |
 | **Control Center View** | Native Control Center tile and expandable detail drawer | `dux-plugin/MConnectWidget.qml` |
 | **MConnectService** | QML inotify file watcher and supervised CLI process runner | `dux-plugin/services/MConnectService.qml` |
@@ -103,7 +103,7 @@ MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, ext
 | Clipboard supervisor | Event-driven | `wl-paste --watch` child process connected via Unix domain socket |
 | Mic feeder | 20 ms | Pulls jitter-buffer PCM frames and feeds `pacat` stdin |
 | Notification D-Bus listener | Event-driven | Watches `ActionInvoked` and `NotificationClosed` on session bus |
-| Dux Shell `FileView` | Event-driven (inotify) | Reacts to `$XDG_RUNTIME_DIR/deckd-state.json` atomic rewrites |
+| Dux Shell `FileView` | Event-driven (inotify) | Reacts to `$XDG_RUNTIME_DIR/mconnect-state.json` atomic rewrites |
 | Android OkHttp reader | Event-driven | Reads incoming frames, dispatches results and recording chunks |
 | Android AudioRecord worker | 20 ms | Captures PCM audio, encodes with libopus, sends binary frames |
 
@@ -117,7 +117,7 @@ MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, ext
 sequenceDiagram
     participant UI as Compose M3 UI
     participant CM as DeckConnectionManager
-    participant D as deckd Server
+    participant D as mconnect Server
     participant Act as actions::execute_action
 
     UI->>CM: sendCommand("audio_volume_set", { "sink": "@DEFAULT_SINK@", "volume": 80 })
@@ -135,8 +135,8 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     participant Phone as Android Phone
-    participant D as deckd Daemon
-    participant State as /run/user/1000/deckd-state.json
+    participant D as mconnect Daemon
+    participant State as /run/user/1000/mconnect-state.json
     participant Dux as Dux Modular Shell (MConnectService)
     participant UI as Control Center / DankBar
 
@@ -154,7 +154,7 @@ sequenceDiagram
 ## 5. Security & Trust Boundaries
 
 1. **Local Network Exposure:** The daemon binds to the local interface. While discoverable over mDNS, unauthorized clients cannot execute commands without a valid bearer token.
-2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `deckd pair` live for 60 seconds and are verified against cryptographic UUIDs stored in `trusted_devices.toml`.
+2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `mconnect pair` live for 60 seconds and are verified against cryptographic UUIDs stored in `trusted_devices.toml`.
 3. **Strict Action Allowlisting:** There is no arbitrary shell execution over the wire. All actions (`audio_volume_set`, `app_launch`, `obs_set_scene`, etc.) are mapped to hardcoded, validated handler functions in `actions/`.
 4. **Echo Suppression:** Desktop and phone clipboards are hashed with SHA-256 before synchronization to eliminate infinite replication loops.
 

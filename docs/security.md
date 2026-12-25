@@ -5,7 +5,7 @@
 | **Audience** | Operators, security auditors, contributors |
 | **Status** | Implemented with Documented Scope |
 | **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `linux/deckd/src/{server,pairing,identity,config}.rs`, `android/.../pairing/PairingManager.kt` |
+| **Source of truth** | `linux/mconnect/src/{server,pairing,identity,config}.rs`, `android/.../pairing/PairingManager.kt` |
 
 This document defines the security architecture, implemented cryptographic controls, trust boundaries, threat model, and operational recommendations for MConnect.
 
@@ -32,7 +32,7 @@ This document defines the security architecture, implemented cryptographic contr
 | **Brute Force Pairing** | Attempts guessing pairing session tokens | Pairing tokens are 128-bit UUIDs expiring in 60 seconds. Ephemeral pairing session files are deleted immediately upon consumption. |
 | **Malicious Android App** | Attempts reading MConnect auth tokens on phone | Tokens are encrypted in Android Keystore via `EncryptedSharedPreferences` (AES-256-GCM / AES-256-SIV). |
 | **Rogue Inbound Commands** | Sends malicious shell strings or payloads | **Zero arbitrary shell execution.** All wire actions are strictly allowlisted against safe, hardcoded function handlers in `actions/`. |
-| **Privilege Escalation** | Targets host system processes | `deckd` runs as an unprivileged user (`systemd --user`). Process termination logic strictly refuses PIDs ≤ 2 and core system binaries. |
+| **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination logic strictly refuses PIDs ≤ 2 and core system binaries. |
 
 ---
 
@@ -51,7 +51,7 @@ This document defines the security architecture, implemented cryptographic contr
 
 ### Strict Action Allowlisting
 
-The daemon refuses all arbitrary shell commands. `linux/deckd/src/actions/mod.rs` evaluates commands through a sealed `match` expression:
+The daemon refuses all arbitrary shell commands. `linux/mconnect/src/actions/mod.rs` evaluates commands through a sealed `match` expression:
 - `audio_volume_set`, `audio_mute_toggle`
 - `app_launch` (strictly maps to pre-approved binaries like `xdg-open`, browser, terminal)
 - `obs_set_scene`, `obs_toggle_record`
@@ -80,7 +80,7 @@ The daemon refuses all arbitrary shell commands. `linux/deckd/src/actions/mod.rs
    sudo ufw allow from 192.168.0.0/24 to any port 8765 proto tcp
    sudo ufw allow from 192.168.0.0/24 to any port 8766 proto tcp
    ```
-3. **Revocation Hygiene:** Use the Dux Shell Control Center or `deckd devices --revoke <id>` to prune old or decommissioned phones.
+3. **Revocation Hygiene:** Use the Dux Shell Control Center or `mconnect devices --revoke <id>` to prune old or decommissioned phones.
 
 ---
 

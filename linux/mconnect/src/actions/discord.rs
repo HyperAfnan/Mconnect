@@ -934,7 +934,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
         }
     }
 
-    // Only unload dynamic fallback modules if they were loaded dynamically by deckd
+    // Only unload dynamic fallback modules if they were loaded dynamically by mconnect
     {
         let mut mod_lock = MIC_MODULE_IDS.lock().await;
         for mod_id in mod_lock.drain(..) {

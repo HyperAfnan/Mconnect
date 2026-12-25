@@ -5,7 +5,7 @@
 | **Audience** | Desktop operators, system administrators |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + Arch Linux (Linux 6.17-arch), 2026-11-11 |
-| **Source of truth** | `packaging/deckd.service`, `packaging/install.sh`, `linux/deckd/src/main.rs`, `dux-plugin/` |
+| **Source of truth** | `packaging/mconnect.service`, `packaging/install.sh`, `linux/mconnect/src/main.rs`, `dux-plugin/` |
 
 This guide covers deployment, lifecycle management, health checks, backup/restore, and recovery playbooks for MConnect across the Arch Linux desktop daemon, the Android mobile app, and the native Dux Modular Shell plugin.
 
@@ -20,7 +20,7 @@ This guide covers deployment, lifecycle management, health checks, backup/restor
 
 ---
 
-## 2. Installing the Daemon (`deckd`)
+## 2. Installing the Daemon (`mconnect`)
 
 ### Automatic Install via Script
 
@@ -29,15 +29,15 @@ cd /path/to/MConnect
 ./packaging/install.sh
 ```
 
-This compiles the release binary with ThinLTO, installs it to `~/.local/bin/deckd`, installs `~/.config/systemd/user/deckd.service`, and reloads systemd.
+This compiles the release binary with ThinLTO, installs it to `~/.local/bin/mconnect`, installs `~/.config/systemd/user/mconnect.service`, and reloads systemd.
 
 ### Manual Installation
 
 ```bash
-cd linux/deckd
+cd linux/mconnect
 cargo build --release
-install -m 755 target/release/deckd ~/.local/bin/deckd
-install -m 644 ../../packaging/deckd.service ~/.config/systemd/user/deckd.service
+install -m 755 target/release/mconnect ~/.local/bin/mconnect
+install -m 644 ../../packaging/mconnect.service ~/.config/systemd/user/mconnect.service
 systemctl --user daemon-reload
 ```
 
@@ -45,13 +45,13 @@ systemctl --user daemon-reload
 
 ```bash
 # Enable and start daemon user service
-systemctl --user enable --now deckd.service
+systemctl --user enable --now mconnect.service
 
 # Enable lingering so daemon starts at boot and survives terminal exits
 loginctl enable-linger "$USER"
 
 # Verify active status
-systemctl --user status deckd.service
+systemctl --user status mconnect.service
 ```
 
 ---
@@ -100,7 +100,7 @@ dms ipc call plugins reload mconnect
 1. **Initiate Pairing from Desktop:**
    - **Via Control Center:** Open Control Center (`dms ipc call control-center open`), tap MConnect, and click **Pair Phone**.
    - **Via DankBar:** Click the MConnect pill on the top bar and click **Pair Phone**.
-   - **Via Terminal:** Run `deckd pair` to render an ASCII QR code directly in the terminal.
+   - **Via Terminal:** Run `mconnect pair` to render an ASCII QR code directly in the terminal.
 2. **Scan on Android Phone:**
    - Open MConnect on the phone.
    - Tap **Scan QR Code** (or paste the JSON payload manually if camera permission is denied).
@@ -114,8 +114,8 @@ dms ipc call plugins reload mconnect
 
 ```bash
 # 1. Daemon service health
-systemctl --user status deckd.service
-journalctl --user -u deckd -n 30 --no-pager
+systemctl --user status mconnect.service
+journalctl --user -u mconnect -n 30 --no-pager
 
 # 2. Network listener verification
 ss -lntp '( sport = :8765 or sport = :8766 )'
@@ -124,7 +124,7 @@ ss -lntp '( sport = :8765 or sport = :8766 )'
 avahi-browse -rt _deck._tcp
 
 # 4. Atomic runtime state verification
-cat /run/user/$(id -u)/deckd-state.json | jq .
+cat /run/user/$(id -u)/mconnect-state.json | jq .
 
 # 5. Dux plugin IPC verification
 dms ipc call plugins status mconnect
@@ -146,7 +146,7 @@ Key state files in `~/.config/deck/`:
 - `trusted_devices.toml` (`0600`): Stores authorized client device IDs and bearer authentication tokens.
 - `config.toml`: Server port, bind address, and logging settings.
 
-To restore, extract the archive to `~/.config/deck/` and restart `deckd.service`.
+To restore, extract the archive to `~/.config/deck/` and restart `mconnect.service`.
 
 ---
 
@@ -168,25 +168,25 @@ pactl unload-module <module-id>
 ss -lntp | grep 8765
 # If occupied by another process, change port in ~/.config/deck/config.toml
 nano ~/.config/deck/config.toml
-systemctl --user restart deckd.service
+systemctl --user restart mconnect.service
 ```
 
 ### Corrupted State File
 
-If `deckd-state.json` contains malformed data:
+If `mconnect-state.json` contains malformed data:
 
 ```bash
-rm -f /run/user/$(id -u)/deckd-state.json*
-systemctl --user restart deckd.service
+rm -f /run/user/$(id -u)/mconnect-state.json*
+systemctl --user restart mconnect.service
 ```
 
 ### Reset All Pairings
 
 ```bash
-deckd devices --revoke all
+mconnect devices --revoke all
 # Or delete trusted devices file:
 rm -f ~/.config/deck/trusted_devices.toml
-systemctl --user restart deckd.service
+systemctl --user restart mconnect.service
 ```
 
 ---
@@ -195,9 +195,9 @@ systemctl --user restart deckd.service
 
 ```bash
 # Stop and disable daemon service
-systemctl --user disable --now deckd.service
-rm -f ~/.config/systemd/user/deckd.service
-rm -f ~/.local/bin/deckd
+systemctl --user disable --now mconnect.service
+rm -f ~/.config/systemd/user/mconnect.service
+rm -f ~/.local/bin/mconnect
 systemctl --user daemon-reload
 
 # Remove Dux plugin

@@ -161,7 +161,7 @@ fn get_current_uid() -> u32 {
 
 /// Resolves a secure, user-private runtime directory.
 /// Prefers `dirs::runtime_dir()` or `$XDG_RUNTIME_DIR`.
-/// If neither is set, safely isolates into a private `/tmp/deckd-user-<uid>/` with 0700 permissions.
+/// If neither is set, safely isolates into a private `/tmp/mconnect-user-<uid>/` with 0700 permissions.
 pub fn resolve_secure_runtime_dir() -> PathBuf {
     if let Some(runtime_dir) = dirs::runtime_dir() {
         return runtime_dir;
@@ -176,7 +176,7 @@ pub fn resolve_secure_runtime_dir() -> PathBuf {
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let uid = get_current_uid();
-        let fallback_dir = std::env::temp_dir().join(format!("deckd-user-{}", uid));
+        let fallback_dir = std::env::temp_dir().join(format!("mconnect-user-{}", uid));
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
         builder.mode(0o700);
@@ -187,14 +187,14 @@ pub fn resolve_secure_runtime_dir() -> PathBuf {
 
     #[cfg(not(unix))]
     {
-        let fallback_dir = std::env::temp_dir().join("deckd-runtime");
+        let fallback_dir = std::env::temp_dir().join("mconnect-runtime");
         let _ = std::fs::create_dir_all(&fallback_dir);
         fallback_dir
     }
 }
 
 pub fn get_state_file_path() -> PathBuf {
-    resolve_secure_runtime_dir().join("deckd-state.json")
+    resolve_secure_runtime_dir().join("mconnect-state.json")
 }
 
 fn write_state_file_atomic(state: &DaemonRuntimeState) {
@@ -473,6 +473,6 @@ mod tests {
         assert!(path.exists(), "State file must exist after writing");
         let meta = fs::metadata(&path).expect("failed to read metadata");
         let mode = meta.permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "deckd-state.json must have 0600 permissions");
+        assert_eq!(mode, 0o600, "mconnect-state.json must have 0600 permissions");
     }
 }

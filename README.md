@@ -2,7 +2,7 @@
 
 **MConnect** is a lightweight, wireless control deck that turns an Android phone into a dedicated physical-style macro and monitoring panel for your Arch Linux desktop/laptop.
 
-The system pairs a native Android application with a minimal, resource-conscious Rust daemon (`deckd`) running in user-space on Arch Linux.
+The system pairs a native Android application with a minimal, resource-conscious Rust daemon (`mconnect`) running in user-space on Arch Linux.
 
 ---
 
@@ -27,7 +27,7 @@ MConnect/
 ├── android/            # Android client (Kotlin + Jetpack Compose)
 │   └── app/
 ├── linux/              # Linux daemon (Rust + Tokio)
-│   └── deckd/
+│   └── mconnect/
 ├── protocol/           # Protocol specification (v1.md)
 ├── packaging/          # systemd unit and installation scripts
 ├── docs/               # Architecture and roadmap docs (docs/plan.md)

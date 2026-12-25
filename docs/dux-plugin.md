@@ -15,13 +15,13 @@ The MConnect Dux Modular Shell plugin is a native Qt 6 / QML extension for Dux M
 
 ```mermaid
 flowchart TD
-    subgraph Daemon["deckd (Rust)"]
+    subgraph Daemon["mconnect (Rust)"]
         RS["runtime_state.rs"]
-        CLI["deckd CLI (--json)"]
+        CLI["mconnect CLI (--json)"]
     end
 
     subgraph FileSystem["XDG_RUNTIME_DIR"]
-        StateFile["deckd-state.json (atomic write-and-rename)"]
+        StateFile["mconnect-state.json (atomic write-and-rename)"]
     end
 
     subgraph DuxPlugin["Dux Shell Plugin (dux-plugin)"]
@@ -38,9 +38,9 @@ flowchart TD
     Service --> CCWidget
     Service --> CCDetail
     Service --> Popout
-    CCDetail -->|deckd pair --json / dms qr| CLI
-    CCDetail -->|deckd devices --revoke| CLI
-    Popout -->|deckd pair --json / dms qr| CLI
+    CCDetail -->|mconnect pair --json / dms qr| CLI
+    CCDetail -->|mconnect devices --revoke| CLI
+    Popout -->|mconnect pair --json / dms qr| CLI
 ```
 
 The plugin exposes two presentation topologies in DMS:
@@ -65,7 +65,7 @@ In alignment with the MConnect core principle of minimal idle footprint (< 20MB 
 
 ### Runtime State Inotify via `Quickshell.Io.FileView`
 
-The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/deckd-state.json` using a temporary file and atomic rename:
+The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/mconnect-state.json` using a temporary file and atomic rename:
 
 ```json
 {
@@ -100,16 +100,16 @@ The daemon atomically publishes its state to `$XDG_RUNTIME_DIR/deckd-state.json`
 ```
 
 In `services/MConnectService.qml`:
-- `FileView` monitors `/run/user/<uid>/deckd-state.json` with `watchChanges: true`.
+- `FileView` monitors `/run/user/<uid>/mconnect-state.json` with `watchChanges: true`.
 - The Linux kernel triggers an inotify event upon file update, causing `onFileChanged` to parse the new JSON data instantly.
 - UI elements update reactively via property bindings.
 
 ### Subprocess Execution for Discrete Actions
 
 When interactive actions occur (pairing or device revocation), `MConnectService.qml` uses `Quickshell.Io.Process` to run short-lived CLI commands:
-- **List Paired Devices:** `deckd devices --json`
-- **Revoke Device:** `deckd devices --revoke <device_id> --json`
-- **Initiate Pairing:** `deckd pair --json`
+- **List Paired Devices:** `mconnect devices --json`
+- **Revoke Device:** `mconnect devices --revoke <device_id> --json`
+- **Initiate Pairing:** `mconnect pair --json`
 - **Render QR Code:** `dms qr "<qr_payload>" /tmp/mconnect_qr.png`
 
 ---
@@ -283,7 +283,7 @@ dms ipc call widget list
 
 | Symptom | Cause | Solution |
 |---|---|---|
-| Widget shows "Offline" / red dot | `deckd.service` is not running | Run `systemctl --user start deckd.service` |
+| Widget shows "Offline" / red dot | `mconnect.service` is not running | Run `systemctl --user start mconnect.service` |
 | QR Code does not render in Pairing Modal | `dms` CLI or temporary file write permission missing | Verify `dms qr --help` works and `/tmp` is writable |
 | Control Center tile does not appear | `plugin_mconnect` missing from `controlCenterWidgets` | Enable widget in DMS Control Center settings or add entry in `settings.json` |
 | QML syntax error on reload | Optional chaining (`?.`) or invalid anchor inside Column | Check `journalctl --user -u dms -f` for parser line errors |
@@ -292,7 +292,7 @@ dms ipc call widget list
 
 ## 8. Verification
 
-1. Start `deckd.service` and observe `/run/user/1000/deckd-state.json` generation.
+1. Start `mconnect.service` and observe `/run/user/1000/mconnect-state.json` generation.
 2. Run `dms ipc call plugins reload mconnect`.
 3. Open Control Center (`dms ipc call control-center open`): verify `MConnect` tile renders with phone icon.
 4. Click tile: verify full detail drawer expands displaying Virtual Webcam, Mic, and Clipboard sync cards.

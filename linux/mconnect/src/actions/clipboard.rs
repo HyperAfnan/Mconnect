@@ -43,7 +43,7 @@ pub fn compute_hash(s: &str) -> u64 {
 }
 
 pub fn get_socket_path() -> PathBuf {
-    crate::runtime_state::resolve_secure_runtime_dir().join("deckd-clipboard.sock")
+    crate::runtime_state::resolve_secure_runtime_dir().join("mconnect-clipboard.sock")
 }
 
 pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
@@ -201,7 +201,7 @@ pub async fn is_current_clipboard_sensitive() -> bool {
     false
 }
 
-/// Client hook: executed by `wl-paste --watch deckd clip-hook`.
+/// Client hook: executed by `wl-paste --watch mconnect clip-hook`.
 /// Reads stdin and streams it to the running daemon's Unix Domain Socket.
 pub async fn send_clip_hook() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sock_path = get_socket_path();
@@ -261,7 +261,7 @@ pub async fn run_clipboard_supervisor(
 
     // Spawn wl-paste --watch if on Wayland
     let watcher_child = if is_command_available("wl-paste").await {
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("deckd"));
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mconnect"));
         let current_exe_str = current_exe.to_string_lossy().to_string();
 
         match Command::new("wl-paste")

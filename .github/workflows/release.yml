@@ -67,8 +67,8 @@ jobs:
           echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
           echo "Resolved version=${VERSION}, version_code=${VERSION_CODE}, is_tag=${IS_TAG}"
 
-  build-deckd:
-    name: Build deckd (Linux x86_64)
+  build-mconnect:
+    name: Build mconnect (Linux x86_64)
     needs: meta
     runs-on: ubuntu-latest
     steps:
@@ -81,7 +81,7 @@ jobs:
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: linux/deckd
+          workspaces: linux/mconnect
 
       - name: Install native build dependencies (Opus)
         run: |
@@ -93,29 +93,29 @@ jobs:
             libopus-dev
 
       - name: Build release binary
-        working-directory: linux/deckd
+        working-directory: linux/mconnect
         run: cargo build --release --locked
 
       - name: Package release tarball
         env:
           VERSION: ${{ needs.meta.outputs.version }}
         run: |
-          PKG="deckd-${VERSION}-x86_64-linux"
+          PKG="mconnect-${VERSION}-x86_64-linux"
           mkdir -p "dist/${PKG}"
-          cp linux/deckd/target/release/deckd "dist/${PKG}/deckd"
-          cp packaging/deckd.service "dist/${PKG}/deckd.service"
+          cp linux/mconnect/target/release/mconnect "dist/${PKG}/mconnect"
+          cp packaging/mconnect.service "dist/${PKG}/mconnect.service"
           cp packaging/50-mconnect-mic.conf "dist/${PKG}/50-mconnect-mic.conf"
           cp packaging/install.sh "dist/${PKG}/install.sh"
-          chmod +x "dist/${PKG}/deckd" "dist/${PKG}/install.sh"
+          chmod +x "dist/${PKG}/mconnect" "dist/${PKG}/install.sh"
           cp LICENSE "dist/${PKG}/LICENSE"
           cp README.md "dist/${PKG}/README.md"
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
 
-      - name: Upload deckd artifact
+      - name: Upload mconnect artifact
         uses: actions/upload-artifact@v4
         with:
-          name: deckd-linux-x86_64
-          path: dist/deckd-${{ needs.meta.outputs.version }}-x86_64-linux.tar.gz
+          name: mconnect-linux-x86_64
+          path: dist/mconnect-${{ needs.meta.outputs.version }}-x86_64-linux.tar.gz
           if-no-files-found: error
 
   build-android:
@@ -235,7 +235,7 @@ jobs:
   release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [meta, build-deckd, build-android, build-dux-plugin]
+    needs: [meta, build-mconnect, build-android, build-dux-plugin]
     runs-on: ubuntu-latest
     permissions:
       contents: write

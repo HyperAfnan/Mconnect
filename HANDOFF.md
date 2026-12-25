@@ -1,11 +1,28 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-25 18:21:00 IST (GPL-3.0 License, Test CI, Release/Artifact CI & Dux Registry Metadata Added)
+2026-12-25 19:02:00 IST (Renamed `deckd` → `mconnect` Across Code, Packaging, CI, Docs & Local Service)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🔧 Session 2026-12-25 (60) [19:02 IST] — Renamed `deckd` → `mconnect`
+
+**Current State:**
+- Renamed `linux/deckd/` → `linux/mconnect/` and `packaging/deckd.service` → `packaging/mconnect.service`.
+- Replaced exact `deckd`/`DECKD`/`Deckd` across **48** active files (Rust crate/binary, sockets `mconnect-{control,clipboard}.sock`, state `mconnect-state.json`, thread/guard names, Dux plugin, Android CLI prompts in `DiscoveryScreen.kt` & `PairingScreen.kt`, `packaging/install.sh`, `.github/workflows/{ci,release}.yml`, `protocol/v1.md`, `README.md`, `AGENTS.md`, and active `docs/`).
+- Preserved `~/.config/deck/`, `_deck._tcp.local.`, `dev.desx`, `desx_mic`, Android `DeckDiscoveryService`/`DeckDarkBg`/`DeckDanger`, and historical logs (`HANDOFF.md`, `docs/plan.md`).
+- **Verified zero leftover references** (`git grep -n "deckd"` outside `HANDOFF.md`/`docs/plan.md` returned 0 hits; case-insensitive check returned only Android's `DeckDiscovery*`/`DeckDarkBg`/`DeckDanger`).
+- **Tests & Checks:** `cargo test --locked` (**83 passed, 0 failed, 1 ignored**), `cargo clippy --all-targets --locked` (exit `0`), `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew testDebugUnitTest --no-daemon` (**BUILD SUCCESSFUL**), `qmllint`, `bash -n`, JSON & YAML checks all passed.
+- **Local service migrated:** Stopped/removed old `deckd.service`, `~/.local/bin/deckd`, and stale `deckd-*` runtime files; installed & started `mconnect.service` (keeping `~/.config/deck/` intact, `paired_devices_count: 1`, `mconnect-{state.json,control.sock,clipboard.sock}` live at `0600`); `dms ipc call plugins reload mconnect` returned `PLUGIN_RELOAD_SUCCESS: mconnect`.
+
+**Next Steps:**
+1. Set up Linux **GPG release signing** (`SHA256SUMS.txt.asc` + tarball `.asc` in `.github/workflows/release.yml`) for Arch AUR / distro packaging repos.
+2. Commit and push the `deckd` → `mconnect` rename and verify `ci.yml` + `release.yml` pass under the new names.
+3. Capture Android + DMS screenshots for `README.md` (`#75`) and `dux-plugin/hyperafnan-mconnect.json`.
+
+---
 
 ## 🔧 Session 2026-12-25 (59) [18:21 IST] — GPL-3.0 Licensing, CI/Release Workflows & Dux Registry Metadata
 
@@ -18,6 +35,7 @@
 - Marked `test_phone_mic_lifecycle` in `linux/deckd/src/actions/discord.rs:1032` with `#[ignore = "requires live PipeWire"]` so plain `cargo test` is hermetic.
 - Renamed `dux-plugin/afnan-mconnect.json` → `dux-plugin/hyperafnan-mconnect.json` and fixed `repo` URL to `https://github.com/HyperAfnan/Mconnect`.
 - **Verified locally:** `cargo test --locked` (**83 passed, 0 failed, 1 ignored**), `cargo clippy --all-targets --locked` (exit `0`, 46 pre-existing warnings), `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./gradlew testDebugUnitTest --no-daemon` (**BUILD SUCCESSFUL**), `bash -n packaging/install.sh`, JSON/YAML parse checks, and `qmllint` (0 errors).
+- **Verified on GitHub Actions (`3320ffe`):** `ci.yml` **passed** (`3m28s`); `release.yml` `workflow_dispatch` run `51791353020` **passed** (`mconnect-android-apk` 12.49 MB signed, `deckd-linux-x86_64` 3.3 MB, `mconnect-dux-plugin` 0.02 MB; `Publish GitHub Release` skipped as expected on non-tag ref).
 
 **Known Blockers / User Action Needed:**
 - All 4 Android signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) are now configured on `HyperAfnan/Mconnect` (PKCS12 RSA-4096). Back up the keystore outside the repo.

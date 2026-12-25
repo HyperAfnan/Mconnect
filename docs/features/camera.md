@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + realme RMX3868 + Arch Linux `/dev/video10`, 2026-11-11 |
-| **Source of truth** | `linux/deckd/src/actions/camera.rs`, `android/app/src/main/java/dev/desx/ui/cards/CameraControlCard.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/camera.rs`, `android/app/src/main/java/dev/desx/ui/cards/CameraControlCard.kt` |
 
 MConnect allows streaming the Android phone's camera feed directly into a Linux virtual video device (`v4l2loopback`) over the local network. Desktop applications like OBS Studio, Discord, Zoom, and Google Chrome can open the virtual camera as a standard hardware webcam (`/dev/video10`).
 
@@ -21,7 +21,7 @@ flowchart LR
         NetTx["TCP Video Stream (Port 8766)"]
     end
 
-    subgraph Desktop["Arch Linux Desktop (deckd)"]
+    subgraph Desktop["Arch Linux Desktop (mconnect)"]
         NetRx["TCP Stream Ingest"]
         V4L2["v4l2loopback Device (/dev/video10)"]
         Apps["Desktop Apps (OBS, Discord, WebRTC)"]
@@ -35,13 +35,13 @@ flowchart LR
 
 1. **Kernel Driver:** Requires the `v4l2loopback` kernel module loaded with a dedicated card label (e.g., `card_label="MConnect Virtual Camera"`).
 2. **Dedicated Video Socket:** Port `8766` on the daemon accepts raw video stream frames independently from the main control WebSocket (port `8765`), ensuring telemetry and audio frames are never blocked by video buffers.
-3. **State Publishing:** Camera state transitions (active, resolution, FPS) are published atomically to `$XDG_RUNTIME_DIR/deckd-state.json` for live UI synchronization in the Dux shell plugin and Android cards.
+3. **State Publishing:** Camera state transitions (active, resolution, FPS) are published atomically to `$XDG_RUNTIME_DIR/mconnect-state.json` for live UI synchronization in the Dux shell plugin and Android cards.
 
 ---
 
 ## 2. Desktop Subsystem (`actions/camera.rs`)
 
-`linux/deckd/src/actions/camera.rs` manages the V4L2 virtual camera device and lifecycle:
+`linux/mconnect/src/actions/camera.rs` manages the V4L2 virtual camera device and lifecycle:
 
 - **Detection:** Probes `/sys/class/video4linux/video*/name` to automatically identify the `v4l2loopback` device associated with MConnect (default `/dev/video10`).
 - **Configuration:** Writes video format metadata (`V4L2_PIX_FMT_YUYV` or `V4L2_PIX_FMT_MJPEG`), frame dimensions (e.g. `1920x1080`), and target framerate (30 FPS or 60 FPS).
@@ -97,7 +97,7 @@ v4l2-ctl --list-devices
 1. Start camera streaming from the Android app `CameraControlCard`.
 2. Inspect daemon state:
    ```bash
-   cat /run/user/1000/deckd-state.json | jq .camera
+   cat /run/user/1000/mconnect-state.json | jq .camera
    ```
 3. Verify device stream on desktop using `ffplay`:
    ```bash

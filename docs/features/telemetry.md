@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/actions/metrics.rs`, `android/.../connection/DeckConnectionManager.kt`, `ui/DeckScreen.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/metrics.rs`, `android/.../connection/DeckConnectionManager.kt`, `ui/DeckScreen.kt` |
 
 Live RAM telemetry from the desktop: a percentage badge in the deck header and a bottom sheet listing the highest
 memory consumers.
@@ -61,7 +61,7 @@ memory consumers.
 
 ```bash
 # Watch the daemon produce a tick
-journalctl --user -u deckd -f | grep -i metrics
+journalctl --user -u mconnect -f | grep -i metrics
 
 # Compare with the host
 free -m

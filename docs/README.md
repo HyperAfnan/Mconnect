@@ -9,7 +9,7 @@
 
 MConnect turns an Android phone into an interactive control deck, low-latency microphone, virtual webcam, and notification mirror for an Arch Linux desktop. It is comprised of three unified tiers:
 1. **Android Application (`android/`):** Kotlin / Jetpack Compose with Material 3 design system, foreground service anchor, and low-latency audio/video pipelines.
-2. **Linux Daemon (`linux/deckd`):** Rust / Tokio daemon interfacing with PipeWire, V4L2loopback, D-Bus, and atomic runtime state.
+2. **Linux Daemon (`linux/mconnect`):** Rust / Tokio daemon interfacing with PipeWire, V4L2loopback, D-Bus, and atomic runtime state.
 3. **Dux Shell Plugin (`dux-plugin/`):** Native QML / Quickshell extension for Dux Modular Shell (DMS 2.1.0+), providing DankBar widgets and Control Center quick settings.
 
 This page serves as the master index for all project documentation.
@@ -21,7 +21,7 @@ This page serves as the master index for all project documentation.
 | Document | Audience | Scope & Purpose |
 |---|---|---|
 | [`architecture.md`](./architecture.md) | Contributors, architects | Three-tier architecture, system context, runtime concurrency, end-to-end data flows |
-| [`daemon.md`](./daemon.md) | Contributors, operators | `deckd` internals, CLI subcommands (`--json`), config, workers, atomic state publishing |
+| [`daemon.md`](./daemon.md) | Contributors, operators | `mconnect` internals, CLI subcommands (`--json`), config, workers, atomic state publishing |
 | [`android-app.md`](./android-app.md) | Android developers | Compose M3 architecture, dynamic theming, `DeckService` FGS, audio pipeline, permissions |
 | [`dux-plugin.md`](./dux-plugin.md) | Desktop users, shell developers | Dux Modular Shell plugin, zero-polling inotify integration, DankBar pills, Control Center |
 | [`../protocol/v1.md`](../protocol/v1.md) | Integrators | Normative wire protocol, commands, events, binary frames, error codes |
@@ -65,5 +65,5 @@ This page serves as the master index for all project documentation.
 Every document in this directory adheres to the following production standards:
 1. **Frontmatter Table:** Header specifies Audience, Status, Verified Against commit/date, and Source of Truth paths.
 2. **Visual Data Flows:** Uses Mermaid diagrams (`flowchart TD`, `sequenceDiagram`, `stateDiagram-v2`) for complex interactions.
-3. **Traceability:** Every claimed behavior references the implementing file in `linux/deckd/`, `android/app/`, or `dux-plugin/`.
+3. **Traceability:** Every claimed behavior references the implementing file in `linux/mconnect/`, `android/app/`, or `dux-plugin/`.
 4. **Maintenance Contract:** When any code behavior changes, its corresponding documentation and the **Verified against** row must be updated in the same commit.

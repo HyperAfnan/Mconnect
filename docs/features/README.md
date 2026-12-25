@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `linux/deckd/src/actions/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/` |
+| **Source of truth** | `linux/mconnect/src/actions/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/` |
 
 One page per user-facing capability. Each page follows the same structure: overview, user flow, protocol contract, implementation map, failure modes, and verification.
 
@@ -26,7 +26,7 @@ One page per user-facing capability. Each page follows the same structure: overv
 | System Telemetry & RAM | Implemented | `actions/metrics.rs` | `SystemMetricsSheet.kt` | `DeviceHeader.qml` | [`telemetry.md`](./telemetry.md) |
 | Process Manager & Task Killer | Implemented | `actions/processes.rs` | `SystemMetricsSheet.kt` | — | [`process-manager.md`](./process-manager.md) |
 | Discovery & Dynamic QR Pairing | Implemented | `discovery.rs`, `pairing.rs` | `DeckDiscoveryService`, `PairingScreen` | `PairingModal.qml` (`dms qr`) | [`../connectivity.md`](../connectivity.md) |
-| Dux Shell & Control Center | Implemented | `runtime_state.rs` (`deckd-state.json`) | — | `MConnectWidget.qml` | [`../dux-plugin.md`](../dux-plugin.md) |
+| Dux Shell & Control Center | Implemented | `runtime_state.rs` (`mconnect-state.json`) | — | `MConnectWidget.qml` | [`../dux-plugin.md`](../dux-plugin.md) |
 
 ---
 

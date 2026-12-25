@@ -9,7 +9,7 @@ Singleton {
 
     readonly property string stateFilePath: {
         const runtime = Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000";
-        return runtime + "/deckd-state.json";
+        return runtime + "/mconnect-state.json";
     }
 
     property var stateData: ({})
@@ -91,7 +91,7 @@ Singleton {
     // CLI Processes
     Process {
         id: listDevicesProc
-        command: ["deckd", "devices", "--json"]
+        command: ["mconnect", "devices", "--json"]
         running: false
         stdout: SplitParser {
             property string accumulator: ""
@@ -117,7 +117,7 @@ Singleton {
 
     Process {
         id: pairProc
-        command: ["deckd", "pair", "--json"]
+        command: ["mconnect", "pair", "--json"]
         running: false
         stdout: SplitParser {
             property string accumulator: ""
@@ -171,7 +171,7 @@ Singleton {
 
     Process {
         id: restartProc
-        command: ["systemctl", "--user", "restart", "deckd.service"]
+        command: ["systemctl", "--user", "restart", "mconnect.service"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -181,7 +181,7 @@ Singleton {
 
     Process {
         id: adbConnectProc
-        command: ["deckd", "adb", "connect"]
+        command: ["mconnect", "adb", "connect"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -190,7 +190,7 @@ Singleton {
 
     Process {
         id: adbDisconnectProc
-        command: ["deckd", "adb", "disconnect"]
+        command: ["mconnect", "adb", "disconnect"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -207,7 +207,7 @@ Singleton {
 
     Process {
         id: screenStartProc
-        command: ["deckd", "screen", "start"]
+        command: ["mconnect", "screen", "start"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -216,7 +216,7 @@ Singleton {
 
     Process {
         id: screenStopProc
-        command: ["deckd", "screen", "stop"]
+        command: ["mconnect", "screen", "stop"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -225,7 +225,7 @@ Singleton {
 
     Process {
         id: micToggleProc
-        command: ["deckd", "toggle", "mic"]
+        command: ["mconnect", "toggle", "mic"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -234,7 +234,7 @@ Singleton {
 
     Process {
         id: recordToggleProc
-        command: ["deckd", "toggle", "record"]
+        command: ["mconnect", "toggle", "record"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -243,7 +243,7 @@ Singleton {
 
     Process {
         id: cameraToggleProc
-        command: ["deckd", "toggle", "camera"]
+        command: ["mconnect", "toggle", "camera"]
         running: false
         onExited: {
             Qt.callLater(root.reloadState);
@@ -267,7 +267,7 @@ Singleton {
         if (!listDevicesProc.running) {
             root.isLoadingDevices = true;
             listDevicesProc.stdout.accumulator = "";
-            listDevicesProc.command = ["deckd", "devices", "--json"];
+            listDevicesProc.command = ["mconnect", "devices", "--json"];
             listDevicesProc.running = true;
         }
     }
@@ -276,7 +276,7 @@ Singleton {
         const timeout = timeoutSeconds || 60;
         root.qrImageReady = false;
         pairProc.stdout.accumulator = "";
-        pairProc.command = ["deckd", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"];
+        pairProc.command = ["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"];
         pairProc.running = true;
     }
 
@@ -287,16 +287,16 @@ Singleton {
     }
 
     function revokeDevice(deviceId) {
-        revokeProc.command = ["deckd", "devices", "--revoke", deviceId, "--json"];
+        revokeProc.command = ["mconnect", "devices", "--revoke", deviceId, "--json"];
         revokeProc.running = true;
     }
 
     function approvePairing(requestId) {
         const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
         if (id) {
-            approvePairingProc.command = ["deckd", "pair", "--approve", id];
+            approvePairingProc.command = ["mconnect", "pair", "--approve", id];
         } else {
-            approvePairingProc.command = ["deckd", "pair", "--approve"];
+            approvePairingProc.command = ["mconnect", "pair", "--approve"];
         }
         approvePairingProc.running = true;
     }
@@ -304,9 +304,9 @@ Singleton {
     function denyPairing(requestId) {
         const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
         if (id) {
-            denyPairingProc.command = ["deckd", "pair", "--deny", id];
+            denyPairingProc.command = ["mconnect", "pair", "--deny", id];
         } else {
-            denyPairingProc.command = ["deckd", "pair", "--deny"];
+            denyPairingProc.command = ["mconnect", "pair", "--deny"];
         }
         denyPairingProc.running = true;
     }
@@ -317,14 +317,14 @@ Singleton {
 
     function connectWirelessAdb() {
         if (!adbConnectProc.running && !adbDisconnectProc.running) {
-            adbConnectProc.command = ["deckd", "adb", "connect"];
+            adbConnectProc.command = ["mconnect", "adb", "connect"];
             adbConnectProc.running = true;
         }
     }
 
     function disconnectWirelessAdb() {
         if (!adbConnectProc.running && !adbDisconnectProc.running) {
-            adbDisconnectProc.command = ["deckd", "adb", "disconnect"];
+            adbDisconnectProc.command = ["mconnect", "adb", "disconnect"];
             adbDisconnectProc.running = true;
         }
     }
@@ -333,14 +333,14 @@ Singleton {
         const sanitized = (code || "").trim();
         if (!/^\d{6}$/.test(sanitized)) return;
         if (!adbPairProc.running) {
-            adbPairProc.command = ["deckd", "adb", "pair", sanitized];
+            adbPairProc.command = ["mconnect", "adb", "pair", sanitized];
             adbPairProc.running = true;
         }
     }
 
     function startScreenShare() {
         if (!screenStartProc.running && !screenStopProc.running) {
-            let args = ["deckd", "screen", "start"];
+            let args = ["mconnect", "screen", "start"];
             if (root.screenPreset === "smooth") {
                 args.push("--max-size", "720", "--max-fps", "60", "--bitrate", "6");
             } else if (root.screenPreset === "native") {
@@ -358,28 +358,28 @@ Singleton {
 
     function stopScreenShare() {
         if (!screenStartProc.running && !screenStopProc.running) {
-            screenStopProc.command = ["deckd", "screen", "stop"];
+            screenStopProc.command = ["mconnect", "screen", "stop"];
             screenStopProc.running = true;
         }
     }
 
     function toggleMic() {
         if (!micToggleProc.running) {
-            micToggleProc.command = ["deckd", "toggle", "mic"];
+            micToggleProc.command = ["mconnect", "toggle", "mic"];
             micToggleProc.running = true;
         }
     }
 
     function toggleRecord() {
         if (!recordToggleProc.running) {
-            recordToggleProc.command = ["deckd", "toggle", "record"];
+            recordToggleProc.command = ["mconnect", "toggle", "record"];
             recordToggleProc.running = true;
         }
     }
 
     function toggleCamera() {
         if (!cameraToggleProc.running) {
-            cameraToggleProc.command = ["deckd", "toggle", "camera"];
+            cameraToggleProc.command = ["mconnect", "toggle", "camera"];
             cameraToggleProc.running = true;
         }
     }

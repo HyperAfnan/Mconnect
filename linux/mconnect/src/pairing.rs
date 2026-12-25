@@ -267,7 +267,7 @@ mod tests {
     fn test_trusted_devices_file_permissions_0600() {
         use std::os::unix::fs::PermissionsExt;
 
-        let temp_dir = std::env::temp_dir().join(format!("deckd-test-perm-{}", Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-test-perm-{}", Uuid::new_v4()));
         let (trusted, path) = TrustedDevices::load_or_create(&temp_dir).expect("load_or_create failed");
 
         let meta = fs::metadata(&path).expect("failed to get metadata");

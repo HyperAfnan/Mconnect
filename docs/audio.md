@@ -5,7 +5,7 @@
 | **Audience** | Contributors, operators |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `android/.../audio/`, `linux/deckd/src/actions/{discord,jitter_buffer}.rs`, `protocol/v1.md` §8-9 |
+| **Source of truth** | `android/.../audio/`, `linux/mconnect/src/actions/{discord,jitter_buffer}.rs`, `protocol/v1.md` §8-9 |
 
 The phone can act as the desktop microphone and can record Discord voice-channel audio to the phone. Both features
 share the same capture, framing, and lifecycle rules. This page covers the full signal chain, the start/stop contract,
@@ -66,7 +66,7 @@ flowchart LR
 
 ## Jitter buffer and playback
 
-`linux/deckd/src/actions/jitter_buffer.rs`:
+`linux/mconnect/src/actions/jitter_buffer.rs`:
 
 - Frame size 1920 bytes, prebuffer target 3 frames (60 ms), maximum 8 frames (160 ms).
 - Before the prebuffer target is reached, consumers receive comfort silence.
@@ -78,7 +78,7 @@ flowchart LR
 
 ## PipeWire graph
 
-`start_phone_mic` (`linux/deckd/src/actions/discord.rs`):
+`start_phone_mic` (`linux/mconnect/src/actions/discord.rs`):
 
 1. Remove stale `pacat` processes and `desx_mic` modules.
 2. `module-null-sink sink_name=desx_mic_sink` (mono, 48 kHz).
@@ -99,7 +99,7 @@ sequenceDiagram
     participant U as UI
     participant S as DeckService
     participant C as DeckConnectionManager
-    participant D as deckd
+    participant D as mconnect
     participant M as PhoneMicStreamer
     U->>S: MIC_ON intent
     S->>S: startForeground(connectedDevice|microphone)
@@ -170,7 +170,7 @@ pactl list short sources | grep desx
 pactl get-default-source
 
 # Watch the daemon side of the pipeline
-journalctl --user -u deckd -f | grep -E "Phone microphone|Decoded Opus|queued_chunks"
+journalctl --user -u mconnect -f | grep -E "Phone microphone|Decoded Opus|queued_chunks"
 
 # Find orphaned capture processes after a crash
 pgrep -af 'pacat|ffmpeg.*desx_recordings'

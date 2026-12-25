@@ -22,7 +22,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilte
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "deckd",
+    name = "mconnect",
     author = "Afnan",
     version = env!("CARGO_PKG_VERSION"),
     about = "MConnect Linux Control Daemon — Arch Linux desktop controller",
@@ -201,9 +201,9 @@ pub(crate) fn get_local_ip() -> Option<std::net::IpAddr> {
 async fn send_control_command(cmd: serde_json::Value) -> Result<serde_json::Value, String> {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let runtime_dir = crate::runtime_state::resolve_secure_runtime_dir();
-    let sock_path = runtime_dir.join("deckd-control.sock");
+    let sock_path = runtime_dir.join("mconnect-control.sock");
     if !sock_path.exists() {
-        return Err("MConnect daemon is not running (deckd-control.sock not found)".to_string());
+        return Err("MConnect daemon is not running (mconnect-control.sock not found)".to_string());
     }
     let mut stream = tokio::net::UnixStream::connect(&sock_path)
         .await
@@ -281,7 +281,7 @@ async fn main() -> ExitCode {
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
                 } else {
                     println!("=========================================");
-                    println!(" MConnect Linux Daemon (deckd) Status");
+                    println!(" MConnect Linux Daemon (mconnect) Status");
                     println!("=========================================");
                     println!("Daemon ID:       {}", ident.daemon_id);
                     println!("Device Name:     {}", cfg.device.resolved_name());
@@ -603,7 +603,7 @@ async fn main() -> ExitCode {
                 println!(" MConnect Trusted Paired Devices (Total: {})", trusted.devices.len());
                 println!("=========================================");
                 if trusted.devices.is_empty() {
-                    println!("No devices paired yet. Run 'deckd pair' to pair a phone.");
+                    println!("No devices paired yet. Run 'mconnect pair' to pair a phone.");
                 } else {
                     for (i, dev) in trusted.devices.iter().enumerate() {
                         println!("{}. Name: {} | ID: {} | Paired: {}s ago",
@@ -801,7 +801,7 @@ async fn main() -> ExitCode {
         daemon_id = %identity_arc.daemon_id,
         friendly_name = %friendly_name,
         bind = format!("{}:{}", config_arc.server.bind_address, config_arc.server.port),
-        "Starting MConnect daemon (deckd)"
+        "Starting MConnect daemon (mconnect)"
     );
 
     info!(config = %config_path.display(), "Configuration active");
@@ -923,7 +923,7 @@ async fn main() -> ExitCode {
 
     crate::runtime_state::cleanup_runtime_state();
 
-    info!("Cleaning up resources and terminating deckd cleanly.");
+    info!("Cleaning up resources and terminating mconnect cleanly.");
     ExitCode::SUCCESS
 }
 

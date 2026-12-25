@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `linux/deckd/src/actions/audio_router.rs`, `android/.../ui/BluetoothAudioCard.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/audio_router.rs`, `android/.../ui/BluetoothAudioCard.kt` |
 
 Keeps desktop audio on the best connected output: Bluetooth first, then USB, then 3.5 mm wired headphones (detected
 through ALSA jack sense). Runs every 5 seconds on the daemon and surfaces a status card on the phone.
@@ -83,7 +83,7 @@ When nothing is connected, `is_connected` is false and `device_name` keeps the l
 pactl list sinks | grep -E "Name:|Description:|Active Port:|headphone"
 
 # Force a route and watch it
-journalctl --user -u deckd -f | grep -i routing
+journalctl --user -u mconnect -f | grep -i routing
 ```
 
 ## Related

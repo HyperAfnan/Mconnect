@@ -437,35 +437,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
-name = "deckd"
-version = "0.1.0"
-dependencies = [
- "clap",
- "dirs",
- "futures-util",
- "hostname",
- "image",
- "mdns-sd",
- "opus",
- "qrcode",
- "rcgen",
- "rustls-pemfile",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "toml",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "zbus",
-]
-
-[[package]]
 name = "der-parser"
 version = "10.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -895,6 +866,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
  "regex-automata",
+]
+
+[[package]]
+name = "mconnect"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "dirs",
+ "futures-util",
+ "hostname",
+ "image",
+ "mdns-sd",
+ "opus",
+ "qrcode",
+ "rcgen",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zbus",
 ]
 
 [[package]]

@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `android/.../ui/DeckScreen.kt`, `android/.../model/DeckTile.kt`, `linux/deckd/src/actions/mod.rs` |
+| **Source of truth** | `android/.../ui/DeckScreen.kt`, `android/.../model/DeckTile.kt`, `linux/mconnect/src/actions/mod.rs` |
 
 The control deck's primary surface: a two-column grid of macro tiles that dispatch allowlisted actions to the desktop
 and show a short success/failure state.
@@ -30,7 +30,7 @@ fires haptic feedback, and briefly shows the daemon's result message.
 sequenceDiagram
     participant T as Tile
     participant CM as DeckConnectionManager
-    participant D as deckd
+    participant D as mconnect
     T->>CM: sendCommand(action)
     CM->>D: command {id, action}
     D->>D: allowlist dispatch

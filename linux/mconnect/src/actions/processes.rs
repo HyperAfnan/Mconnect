@@ -13,7 +13,7 @@ pub struct ProcessTask {
 
 const CRITICAL_COMPONENTS: &[&str] = &[
     "systemd",
-    "deckd",
+    "mconnect",
     "niri",
     "sway",
     "hyprland",
@@ -128,7 +128,7 @@ pub async fn kill_process(params: &serde_json::Value) -> Result<String, String> 
     }
 
     if pid == std::process::id() {
-        return Err("Refusing to terminate deckd daemon itself".to_string());
+        return Err("Refusing to terminate mconnect daemon itself".to_string());
     }
 
     let comm_path = Path::new("/proc").join(pid.to_string()).join("comm");
@@ -191,6 +191,6 @@ mod tests {
         let params_self = serde_json::json!({ "pid": my_pid });
         let res_self = kill_process(&params_self).await;
         assert!(res_self.is_err());
-        assert!(res_self.unwrap_err().contains("deckd"));
+        assert!(res_self.unwrap_err().contains("mconnect"));
     }
 }

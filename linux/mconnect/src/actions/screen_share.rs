@@ -349,7 +349,7 @@ fn current_env_has_live_x11() -> bool {
 }
 
 /// Resolves live display environment variables for `scrcpy`, falling back to
-/// `systemctl --user show-environment` and Unix socket scanning when `deckd`
+/// `systemctl --user show-environment` and Unix socket scanning when `mconnect`
 /// started before the graphical session or after a compositor restart.
 async fn resolve_display_env() -> Result<Vec<(String, String)>, String> {
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
@@ -1017,7 +1017,7 @@ XDF_CURRENT_DESKTOP=COSMIC
     fn test_detect_display_sockets_skips_lock_and_finds_sockets() {
         use std::os::unix::net::UnixListener;
 
-        let base = std::env::temp_dir().join(format!("deckd-disp-test-{}", uuid::Uuid::new_v4()));
+        let base = std::env::temp_dir().join(format!("mconnect-disp-test-{}", uuid::Uuid::new_v4()));
         let rt = base.join("rt");
         let x11 = base.join("x11");
         std::fs::create_dir_all(&rt).unwrap();
