@@ -253,6 +253,58 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Sign release tarballs and checksums with GPG
+        id: gpg_sign
+        env:
+          GPG_PRIVATE_KEY_BASE64: ${{ secrets.GPG_PRIVATE_KEY_BASE64 }}
+          GPG_KEY_FINGERPRINT: ${{ secrets.GPG_KEY_FINGERPRINT }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          MISSING=()
+          [[ -z "${GPG_PRIVATE_KEY_BASE64}" ]] && MISSING+=("GPG_PRIVATE_KEY_BASE64")
+          [[ -z "${GPG_KEY_FINGERPRINT}" ]] && MISSING+=("GPG_KEY_FINGERPRINT")
+          [[ -z "${GPG_PASSPHRASE}" ]] && MISSING+=("GPG_PASSPHRASE")
+          if (( ${#MISSING[@]} > 0 )); then
+            echo "::error::Missing required GPG signing secrets: ${MISSING[*]}"
+            echo "::error::Add these secrets under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          GNUPGHOME="$(mktemp -d "${RUNNER_TEMP}/gnupg.XXXXXX")"
+          chmod 700 "${GNUPGHOME}"
+          export GNUPGHOME
+          echo "gnupghome=${GNUPGHOME}" >> "$GITHUB_OUTPUT"
+
+          printf '%s' "${GPG_PRIVATE_KEY_BASE64}" | base64 -d | gpg --batch --import
+
+          EXPECTED_FPR="$(printf '%s' "${GPG_KEY_FINGERPRINT}" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+          IMPORTED_FPR="$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print toupper($10)}')"
+          if ! grep -qxF "${EXPECTED_FPR}" <<< "${IMPORTED_FPR}"; then
+            echo "::error::Imported GPG key does not match GPG_KEY_FINGERPRINT."
+            exit 1
+          fi
+
+          cd dist
+          for f in *.tar.gz SHA256SUMS.txt; do
+            [[ -f "$f" ]] || continue
+            printf '%s' "${GPG_PASSPHRASE}" | gpg --batch --yes \
+              --pinentry-mode loopback \
+              --passphrase-fd 0 \
+              --local-user "${EXPECTED_FPR}" \
+              --digest-algo SHA256 \
+              --armor \
+              --detach-sign \
+              --output "${f}.asc" \
+              "${f}"
+            gpg --batch --verify "${f}.asc" "${f}"
+          done
+
+          ls -lh
+
+      - name: Remove ephemeral GPG keyring
+        if: always() && steps.gpg_sign.outputs.gnupghome != ''
+        run: rm -rf "${{ steps.gpg_sign.outputs.gnupghome }}"
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:

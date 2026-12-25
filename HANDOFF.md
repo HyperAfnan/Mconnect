@@ -1,11 +1,27 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-25 19:02:00 IST (Renamed `deckd` → `mconnect` Across Code, Packaging, CI, Docs & Local Service)
+2026-12-25 19:26:00 IST (Added Linux Ed25519 GPG Signing to Release CI & Verification Docs)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🔧 Session 2026-12-25 (61) [19:26 IST] — Linux Ed25519 GPG Release Signing Wired into CI
+
+**Current State:**
+- Updated `.github/workflows/release.yml` (`release` job, `v*` tags): fail-fast check for `GPG_PRIVATE_KEY_BASE64`, `GPG_KEY_FINGERPRINT`, and `GPG_PASSPHRASE`; imports into an ephemeral `mktemp -d` `GNUPGHOME` (`0700`); verifies imported key matches `GPG_KEY_FINGERPRINT`; creates detached SHA-256 ASCII-armored signatures (`*.tar.gz.asc` and `SHA256SUMS.txt.asc`, **no `.apk.asc`**) using `--passphrase-fd 0`; self-verifies every `.asc`; deletes ephemeral keyring in `if: always()`.
+- Added **Installation & Release Verification** section to `README.md` with manual `gpg --import`/`--verify`/`sha256sum -c` commands, prebuilt tarball install steps, Arch AUR note, and Fedora COPR note (Debian/Ubuntu deferred).
+- Previous rename commit `badabd4` is committed locally (not pushed yet).
+
+**Known Blockers / User Action Needed:**
+- None for signing! All 7 secrets (`ANDROID_KEYSTORE_*` x4 + `GPG_*` x3) are configured on `HyperAfnan/Mconnect`. Public Ed25519 key committed at `packaging/mconnect-release.asc` (`48E7A7B5F7A687E326BA425307A799A546977D88`). Back up the private key + revocation certificate offline.
+
+**Next Steps:**
+1. Verify `ci.yml` passes on `main` after pushing `badabd4` + GPG signing commit.
+2. Cut first signed tag release (`v0.1.0`) when ready (after Batch 1 security fixes `#1`, `#17`, `#48` and screenshots/README overhaul `#75`).
+
+---
 
 ## 🔧 Session 2026-12-25 (60) [19:02 IST] — Renamed `deckd` → `mconnect`
 

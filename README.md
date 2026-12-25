@@ -52,6 +52,39 @@ MConnect/
 
 ---
 
+## Installation & Release Verification
+
+Linux release tarballs and `SHA256SUMS.txt` are signed with an Ed25519 GPG key. Android APKs are signed with the project release keystore and covered by `SHA256SUMS.txt`.
+
+### Verify Downloaded Release Files
+
+Import the repository public key (`packaging/mconnect-release.asc`, fingerprint `48E7A7B5F7A687E326BA425307A799A546977D88`), then verify the signatures and checksums:
+
+```bash
+gpg --import packaging/mconnect-release.asc
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
+
+To verify the Linux tarball directly:
+
+```bash
+gpg --verify mconnect-<version>-x86_64-linux.tar.gz.asc mconnect-<version>-x86_64-linux.tar.gz
+```
+
+### Install the Prebuilt Linux Daemon
+
+```bash
+tar -xzf mconnect-<version>-x86_64-linux.tar.gz
+cd mconnect-<version>-x86_64-linux
+./install.sh
+systemctl --user enable --now mconnect
+```
+
+*(Arch AUR `PKGBUILD` verification uses `validpgpkeys` with the `.tar.gz.asc` signature. Fedora/RPM packages will use COPR signing.)*
+
+---
+
 ## 📋 Roadmap & Plan
 
 See the full implementation plan in [`docs/plan.md`](docs/plan.md).
