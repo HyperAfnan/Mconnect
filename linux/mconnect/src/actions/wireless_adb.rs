@@ -124,18 +124,60 @@ fn redact_pairing_code(text: &str, code: &str) -> String {
     }
 }
 
+/// Parses a single `adb devices` line into `(serial, status)`, preserving spaces in mDNS serials.
+fn parse_adb_device_line(line: &str) -> Option<(&str, &str)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*') {
+        return None;
+    }
+    if trimmed.contains('\t') {
+        let mut parts = trimmed.split('\t').map(str::trim).filter(|s| !s.is_empty());
+        let serial = parts.next()?;
+        let status = parts.next()?;
+        Some((serial, status))
+    } else {
+        let mut parts = trimmed.split_whitespace();
+        let serial = parts.next()?;
+        let status = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some((serial, status))
+    }
+}
+
+/// Parses a single `adb mdns services` line into `(instance, service_type, addr)`,
+/// preserving spaces inside collision-suffixed instance names (e.g., `adb-... (2)`).
+fn parse_adb_mdns_line(line: &str) -> Option<(&str, &str, &str)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with("List of discovered") || trimmed.starts_with('*') {
+        return None;
+    }
+    if trimmed.contains('\t') {
+        let mut parts = trimmed.split('\t').map(str::trim).filter(|s| !s.is_empty());
+        let instance = parts.next()?;
+        let service_type = parts.next()?;
+        let addr = parts.next()?;
+        Some((instance, service_type, addr))
+    } else {
+        let mut parts = trimmed.split_whitespace();
+        let instance = parts.next()?;
+        let service_type = parts.next()?;
+        let addr = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        Some((instance, service_type, addr))
+    }
+}
+
 /// Parses `adb mdns services` output for a specific service type (`_adb-tls-connect._tcp` or `_adb-tls-pairing._tcp`).
 fn parse_adb_mdns_services_for_type(output: &str, wanted_type: &str) -> HashMap<String, SocketAddr> {
     let mut map = HashMap::new();
     for line in output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of discovered") || trimmed.starts_with('*') {
+        let Some((instance, service_type, addr_str)) = parse_adb_mdns_line(line) else {
             continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(instance) = parts.next() else { continue };
-        let Some(service_type) = parts.next() else { continue };
-        let Some(addr_str) = parts.next() else { continue };
+        };
         if service_type != wanted_type {
             continue;
         }
@@ -165,10 +207,10 @@ pub fn find_mdns_pairing_port_for_ip(mdns_output: &str, target_ip: IpAddr) -> Op
 /// Returns true if `adb devices` output contains at least one active mDNS TLS serial (`device` state).
 fn has_mdns_tls_device_serial(devices_output: &str) -> bool {
     devices_output.lines().any(|line| {
-        let mut parts = line.trim().split_whitespace();
-        let Some(serial) = parts.next() else { return false };
-        let Some(status) = parts.next() else { return false };
-        status == "device" && serial.ends_with("._adb-tls-connect._tcp")
+        matches!(
+            parse_adb_device_line(line),
+            Some((serial, "device")) if serial.ends_with("._adb-tls-connect._tcp")
+        )
     })
 }
 
@@ -183,13 +225,9 @@ pub fn parse_all_adb_devices_with_mdns(
     let mdns_map = parse_adb_mdns_services(mdns_output);
     let mut matches = Vec::new();
     for line in devices_output.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("List of devices") || trimmed.starts_with('*') {
+        let Some((serial, status)) = parse_adb_device_line(line) else {
             continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let Some(serial) = parts.next() else { continue };
-        let Some(status) = parts.next() else { continue };
+        };
         if status != "device" {
             continue;
         }
@@ -257,13 +295,56 @@ pub fn parse_adb_devices_for_ip(output: &str, target_ip: IpAddr) -> Option<Strin
     parse_all_adb_devices_for_ip(output, target_ip).into_iter().next()
 }
 
-/// Extracts the first `_adb-tls-connect._tcp` port for `target_ip` from `adb mdns services` output.
-pub fn find_mdns_tls_port_for_ip(mdns_output: &str, target_ip: IpAddr) -> Option<u16> {
+/// Returns all unique `_adb-tls-connect._tcp` ports for `target_ip`, preferring collision-suffixed
+/// instances (e.g., ` (2)`) first since they represent newer re-advertisements after toggles.
+pub fn find_mdns_tls_ports_for_ip(mdns_output: &str, target_ip: IpAddr) -> Vec<u16> {
     let target = normalize_ip(target_ip);
-    parse_adb_mdns_services(mdns_output)
-        .into_values()
-        .find(|addr| normalize_ip(addr.ip()) == target && addr.port() > 0)
-        .map(|addr| addr.port())
+    let mut entries: Vec<(String, u16)> = parse_adb_mdns_services(mdns_output)
+        .into_iter()
+        .filter(|(_, addr)| normalize_ip(addr.ip()) == target && addr.port() > 0)
+        .map(|(service, addr)| {
+            let instance = service
+                .strip_suffix("._adb-tls-connect._tcp")
+                .unwrap_or(&service)
+                .to_string();
+            (instance, addr.port())
+        })
+        .collect();
+
+    entries.sort_by(|(a_name, a_port), (b_name, b_port)| {
+        let a_coll = a_name.ends_with(')');
+        let b_coll = b_name.ends_with(')');
+        b_coll
+            .cmp(&a_coll)
+            .then_with(|| b_name.cmp(a_name))
+            .then_with(|| b_port.cmp(a_port))
+    });
+
+    let mut ports = Vec::new();
+    for (_, port) in entries {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+/// Extracts the first preferred `_adb-tls-connect._tcp` port for `target_ip` from `adb mdns services` output.
+#[cfg(test)]
+pub fn find_mdns_tls_port_for_ip(mdns_output: &str, target_ip: IpAddr) -> Option<u16> {
+    find_mdns_tls_ports_for_ip(mdns_output, target_ip).into_iter().next()
+}
+
+fn is_retryable_port_error(state: &str, output: &str) -> bool {
+    if state == "pair_required" {
+        return false;
+    }
+    let lower = output.to_lowercase();
+    lower.contains("connection refused")
+        || lower.contains("failed to connect")
+        || lower.contains("cannot connect")
+        || lower.contains("unable to connect")
+        || lower.contains("timed out")
 }
 
 /// Classifies `adb connect` failures into a structured state string and readable message.
@@ -377,23 +458,25 @@ async fn send_set_enabled_event(enabled: bool) -> Result<(), String> {
 
 /// Checks `adb mdns services` first (instant, zero extra mDNS socket) and falls back to a
 /// short-lived, on-demand `mdns-sd` browse for the given mDNS service type matching `target_ip`.
-async fn discover_mdns_service_port(
+async fn discover_mdns_service_ports(
     target_ip: IpAddr,
     mdns_type: &'static str,
     local_service: &'static str,
     timeout: Duration,
     not_found_msg: String,
-) -> Result<u16, String> {
+) -> Result<Vec<u16>, String> {
     let target = normalize_ip(target_ip);
     if let Ok(mdns_out) = run_adb_command(&["mdns", "services"]).await {
-        let found = if mdns_type == "_adb-tls-pairing._tcp" {
+        let ports = if mdns_type == "_adb-tls-pairing._tcp" {
             find_mdns_pairing_port_for_ip(&mdns_out, target)
+                .into_iter()
+                .collect()
         } else {
-            find_mdns_tls_port_for_ip(&mdns_out, target)
+            find_mdns_tls_ports_for_ip(&mdns_out, target)
         };
-        if let Some(port) = found {
-            debug!(ip = %target, port = port, service = mdns_type, "Resolved wireless ADB port via adb mdns services");
-            return Ok(port);
+        if !ports.is_empty() {
+            debug!(ip = %target, ports = ?ports, service = mdns_type, "Resolved wireless ADB port(s) via adb mdns services");
+            return Ok(ports);
         }
     }
     tokio::task::spawn_blocking(move || {
@@ -440,15 +523,15 @@ async fn discover_mdns_service_port(
         let _ = daemon.stop_browse(local_service);
         let _ = daemon.shutdown();
 
-        found_port.ok_or(not_found_msg)
+        found_port.map(|p| vec![p]).ok_or(not_found_msg)
     })
     .await
     .map_err(|e| format!("mDNS discovery task failed: {e}"))?
 }
 
-async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u16, String> {
+async fn discover_adb_tls_ports(target_ip: IpAddr, timeout: Duration) -> Result<Vec<u16>, String> {
     let target = normalize_ip(target_ip);
-    discover_mdns_service_port(
+    discover_mdns_service_ports(
         target,
         "_adb-tls-connect._tcp",
         ADB_TLS_CONNECT_SERVICE,
@@ -462,7 +545,7 @@ async fn discover_adb_tls_port(target_ip: IpAddr, timeout: Duration) -> Result<u
 
 async fn discover_adb_pairing_port(target_ip: IpAddr, timeout: Duration) -> Result<u16, String> {
     let target = normalize_ip(target_ip);
-    discover_mdns_service_port(
+    let ports = discover_mdns_service_ports(
         target,
         "_adb-tls-pairing._tcp",
         ADB_TLS_PAIRING_SERVICE,
@@ -471,7 +554,11 @@ async fn discover_adb_pairing_port(target_ip: IpAddr, timeout: Duration) -> Resu
             "Pairing dialog not detected for {target}. Open Developer Options → Wireless Debugging → Pair device with pairing code."
         ),
     )
-    .await
+    .await?;
+    ports
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("Pairing dialog not detected for {target}."))
 }
 
 /// Pairs the host's ADB key with the authenticated phone via `_adb-tls-pairing._tcp`,
@@ -607,8 +694,7 @@ pub async fn get_state(peer_ip: Option<IpAddr>) -> WirelessAdbState {
                 .await
                 .map(|out| {
                     out.lines().any(|line| {
-                        let mut parts = line.trim().split_whitespace();
-                        parts.next() == Some(serial) && parts.next() == Some("device")
+                        matches!(parse_adb_device_line(line), Some((s, "device")) if s == serial)
                     })
                 })
                 .unwrap_or(false),
@@ -656,8 +742,8 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
     })
     .await;
 
-    let port = match discover_adb_tls_port(normalized, MDNS_DISCOVER_TIMEOUT).await {
-        Ok(p) => p,
+    let candidate_ports = match discover_adb_tls_ports(normalized, MDNS_DISCOVER_TIMEOUT).await {
+        Ok(ports) => ports,
         Err(err) => {
             publish_state(WirelessAdbState {
                 enabled: false,
@@ -689,25 +775,107 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
         return Ok(msg);
     }
 
-    let endpoint = validate_endpoint(normalized, port)?.to_string();
+    let mut last_endpoint: Option<String> = None;
+    let mut last_error: Option<(&'static str, String)> = None;
+    let mut connected_output: Option<(String, String)> = None;
+    let mut ports_to_try = candidate_ports;
 
-    publish_state(WirelessAdbState {
-        enabled: true,
-        connected: false,
-        endpoint: Some(endpoint.clone()),
-        state: "connecting".to_string(),
-        message: Some(format!("Connecting to {endpoint}...")),
-    })
-    .await;
+    // Allow one retry pass after a brief wait in case adbd is still finishing
+    // TLS startup or mDNS still held a stale port right after toggling Wireless Debugging.
+    for attempt in 0..2 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            if let Some(matched) = check_already_connected(normalized).await {
+                set_connected_serial(Some(matched.serial)).await;
+                let msg = format!("Connected to {}", matched.endpoint);
+                info!(endpoint = %matched.endpoint, "Reused mDNS auto-connected wireless ADB transport on retry");
+                publish_state(WirelessAdbState {
+                    enabled: true,
+                    connected: true,
+                    endpoint: Some(matched.endpoint),
+                    state: "connected".to_string(),
+                    message: Some(msg.clone()),
+                })
+                .await;
+                return Ok(msg);
+            }
+            if let Ok(refreshed) = discover_adb_tls_ports(normalized, Duration::from_secs(3)).await {
+                ports_to_try = refreshed;
+            }
+        }
 
-    let connect_output = match run_adb_command(&["connect", &endpoint]).await {
-        Ok(out) => out,
-        Err((_, out)) => {
-            let (err_state, err_msg) = classify_adb_connect_error(&out);
+        let mut fatal = false;
+        for (idx, port) in ports_to_try.iter().copied().enumerate() {
+            let endpoint = validate_endpoint(normalized, port)?.to_string();
+            last_endpoint = Some(endpoint.clone());
+
             publish_state(WirelessAdbState {
                 enabled: true,
                 connected: false,
-                endpoint: Some(endpoint),
+                endpoint: Some(endpoint.clone()),
+                state: "connecting".to_string(),
+                message: Some(format!("Connecting to {endpoint}...")),
+            })
+            .await;
+
+            let connect_output = match run_adb_command(&["connect", &endpoint]).await {
+                Ok(out) => out,
+                Err((_, out)) => {
+                    let (err_state, err_msg) = classify_adb_connect_error(&out);
+                    if is_retryable_port_error(err_state, &out) {
+                        info!(endpoint = %endpoint, error = %err_msg, attempt = attempt + 1, "Wireless ADB port failed; trying next mDNS candidate");
+                        last_error = Some((err_state, err_msg));
+                        let has_more = idx + 1 < ports_to_try.len();
+                        if !has_more && attempt == 0 {
+                            break;
+                        }
+                        continue;
+                    }
+                    last_error = Some((err_state, err_msg));
+                    fatal = true;
+                    break;
+                }
+            };
+
+            // `adb connect` exits 0 even on failures like "failed to connect to ..."
+            let lower = connect_output.to_lowercase();
+            if lower.contains("failed to connect")
+                || lower.contains("cannot connect")
+                || lower.contains("unable to connect")
+                || lower.contains("connection refused")
+                || lower.contains("failed to authenticate")
+            {
+                let (err_state, err_msg) = classify_adb_connect_error(&connect_output);
+                if is_retryable_port_error(err_state, &connect_output) {
+                    info!(endpoint = %endpoint, error = %err_msg, attempt = attempt + 1, "Wireless ADB port refused connection; trying next mDNS candidate");
+                    last_error = Some((err_state, err_msg));
+                    continue;
+                }
+                last_error = Some((err_state, err_msg));
+                fatal = true;
+                break;
+            }
+
+            connected_output = Some((endpoint, connect_output));
+            break;
+        }
+
+        if connected_output.is_some() || fatal {
+            break;
+        }
+    }
+
+    let (endpoint, connect_output) = match connected_output {
+        Some(pair) => pair,
+        None => {
+            let (err_state, err_msg) = last_error.unwrap_or((
+                "error",
+                "Wireless Debugging refused connection on all discovered ports.".to_string(),
+            ));
+            publish_state(WirelessAdbState {
+                enabled: true,
+                connected: false,
+                endpoint: last_endpoint,
                 state: err_state.to_string(),
                 message: Some(err_msg.clone()),
             })
@@ -715,26 +883,6 @@ pub async fn connect_for_peer(peer_ip: IpAddr) -> Result<String, String> {
             return Err(err_msg);
         }
     };
-
-    // `adb connect` exits 0 even on failures like "failed to connect to ..."
-    let lower = connect_output.to_lowercase();
-    if lower.contains("failed to connect")
-        || lower.contains("cannot connect")
-        || lower.contains("unable to connect")
-        || lower.contains("connection refused")
-        || lower.contains("failed to authenticate")
-    {
-        let (err_state, err_msg) = classify_adb_connect_error(&connect_output);
-        publish_state(WirelessAdbState {
-            enabled: true,
-            connected: false,
-            endpoint: Some(endpoint),
-            state: err_state.to_string(),
-            message: Some(err_msg.clone()),
-        })
-        .await;
-        return Err(err_msg);
-    }
 
     let all_matches = list_connected_for_peer(normalized).await.unwrap_or_default();
     let (verified, redundant_serials) = match select_primary_and_redundant_serials(&all_matches) {
@@ -1003,9 +1151,12 @@ pub async fn ensure_connected_serial(
 /// Validates an `adb -s <serial>` argument (non-empty, no leading `-`, no whitespace or control chars).
 pub fn validate_adb_serial(serial: &str) -> Result<&str, String> {
     let trimmed = serial.trim();
+    let allow_spaces = trimmed.ends_with("._adb-tls-connect._tcp");
     if trimmed.is_empty()
         || trimmed.starts_with('-')
-        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+        || trimmed.chars().any(|c| {
+            c.is_control() || (c.is_whitespace() && !(allow_spaces && c == ' '))
+        })
     {
         return Err("Invalid ADB device serial".to_string());
     }
@@ -1029,8 +1180,7 @@ pub async fn resolve_connected_device(peer_ip: Option<IpAddr>) -> Result<Matched
     if let Some(serial) = cached_serial {
         if let Ok(out) = run_adb_command(&["devices"]).await {
             let still_active = out.lines().any(|line| {
-                let mut parts = line.trim().split_whitespace();
-                parts.next() == Some(serial.as_str()) && parts.next() == Some("device")
+                matches!(parse_adb_device_line(line), Some((s, "device")) if s == serial.as_str())
             });
             if still_active {
                 let endpoint = cached_endpoint.unwrap_or_else(|| serial.clone());
@@ -1199,9 +1349,46 @@ adb-LBN75TE6ZXMFDAYD-offline\t_adb-tls-connect._tcp\t192.168.29.40:47000
             validate_adb_serial("adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp").unwrap(),
             "adb-LBN75TE6ZXMFDAYD-j5EzQt._adb-tls-connect._tcp"
         );
+        assert_eq!(
+            validate_adb_serial("adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp").unwrap(),
+            "adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp"
+        );
         assert!(validate_adb_serial("").is_err());
         assert!(validate_adb_serial("-d").is_err());
+        assert!(validate_adb_serial("-foo._adb-tls-connect._tcp").is_err());
         assert!(validate_adb_serial("192.168.29.40:46247 shell").is_err());
+        assert!(validate_adb_serial("adb-foo (2)._adb-tls-connect._tcp\tdevice").is_err());
+    }
+
+    #[test]
+    fn test_parse_mdns_and_devices_with_spaced_collision_instance() {
+        let mdns = "\
+List of discovered mdns services
+adb-LBN75TE6ZXMFDAYD-j5EzQt (2)\t_adb-tls-connect._tcp\t172.17.125.51:42151
+adb-LBN75TE6ZXMFDAYD-j5EzQt\t_adb-tls-connect._tcp\t172.17.125.51:33763
+";
+        let devices = "\
+List of devices attached
+LBN75TE6ZXMFDAYD\tdevice
+adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp\tdevice
+";
+        let target = IpAddr::from_str("172.17.125.51").unwrap();
+
+        assert_eq!(find_mdns_tls_ports_for_ip(mdns, target), vec![42151, 33763]);
+        assert_eq!(find_mdns_tls_port_for_ip(mdns, target), Some(42151));
+        assert!(has_mdns_tls_device_serial(devices));
+
+        let matched = parse_all_adb_devices_with_mdns(devices, mdns, target);
+        assert_eq!(
+            matched,
+            vec![MatchedAdbDevice {
+                serial: "adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp".to_string(),
+                endpoint: "172.17.125.51:42151".to_string(),
+            }]
+        );
+
+        assert!(is_retryable_port_error("error", "failed to connect to 172.17.125.51:33763: Connection refused"));
+        assert!(!is_retryable_port_error("pair_required", "failed to authenticate"));
     }
 
     #[test]

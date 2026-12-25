@@ -1,11 +1,38 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 03:44:00 IST (Fixed Issue #50: Dux Plugin Subprocess Error Capture & ErrorBanner)
+2026-12-26 03:54:00 IST (Fixed Wireless ADB Spaced mDNS Names, Stale Port Fallback & Retry Race)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, closed), W4-B03 (`#50`, fixed locally)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48` closed; `#50` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02, W4-B04..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, closed), W4-B03 (`#50`, closed), Wireless ADB spaced mDNS/stale port fallback (fixed & deployed locally)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`, `#50` closed): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02, W4-B04..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 📡 Session 2026-12-26 (68) [03:54 IST] — Fixed Wireless ADB Spaced mDNS Names, Stale Port Fallback & Retry Race
+
+**Current State:**
+- Debugged live via wired ADB (`LBN75TE6ZXMFDAYD`), fixed in `linux/mconnect/src/actions/wireless_adb.rs`, rebuilt (`0` release warnings), and deployed to `~/.local/bin/mconnect` (PID `346682`). Not committed/pushed yet.
+- Previous `#50` fix committed as `a3b2e7b` and closed on GitHub.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **91 passed, 0 failed, 1 ignored** (all 10 `wireless_adb` tests passed).
+  - `cargo clippy --all-targets --locked`: exit `0` (43 pre-existing warnings); `cargo build --release --locked`: **0 warnings** (`41.42s`).
+  - **Live wired + wireless ADB (`realme RMX3868`):**
+    - Recognized and disconnected spaced collision serial `adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp`.
+    - Two consecutive full cold `mconnect adb disconnect` → `mconnect adb connect` cycles succeeded cleanly (`38783` → `36817` → `43231`), ending `connected=true`.
+
+**Recent Changes:**
+1. **`linux/mconnect/src/actions/wireless_adb.rs`:**
+   - Added tab-aware `parse_adb_device_line()` and `parse_adb_mdns_line()` and replaced all 5 `split_whitespace()` sites (`parse_adb_mdns_services_for_type`, `has_mdns_tls_device_serial`, `parse_all_adb_devices_with_mdns`, `get_state`, `resolve_connected_device`).
+   - Added `find_mdns_tls_ports_for_ip()` (collision-suffixed instances like ` (2)` sorted first), `discover_mdns_service_ports()`, `discover_adb_tls_ports()`, and `is_retryable_port_error()`.
+   - Updated `connect_for_peer()` to try all candidate ports and perform 1 retry pass after `800ms` (refreshing mDNS) for transient `adbd` TLS startup races.
+   - Updated `validate_adb_serial()` to permit ASCII `' '` only inside `._adb-tls-connect._tcp` mDNS serials while still rejecting leading `'-'`, control chars/tabs, and spaces in non-mDNS serials.
+   - Marked `find_mdns_tls_port_for_ip` `#[cfg(test)]` for 0 release warnings.
+   - Added `test_parse_mdns_and_devices_with_spaced_collision_instance` and extended `test_validate_adb_serial`.
+
+**Next Steps:**
+1. Commit/push the `wireless_adb.rs` fix (optionally filing a GitHub issue if desired).
+2. Continue with remaining `severity:high` issues (e.g., `#49`, `#23`, `#2`).
+
+---
 
 ## 🧯 Session 2026-12-26 (67) [03:44 IST] — Fixed Issue #50 (`W4-B03`): Dux Plugin CLI Error Capture & Dismissible Banner
 
