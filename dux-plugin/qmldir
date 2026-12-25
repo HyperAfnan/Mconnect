@@ -1,5 +1,7 @@
 module MConnect
 singleton MConnectService 1.0 services/MConnectService.qml
+CliProcess 1.0 services/CliProcess.qml
+ErrorBanner 1.0 components/ErrorBanner.qml
 DeviceHeader 1.0 components/DeviceHeader.qml
 HardwareStatusCard 1.0 components/HardwareStatusCard.qml
 PairingModal 1.0 components/PairingModal.qml

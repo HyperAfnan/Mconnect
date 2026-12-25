@@ -88,164 +88,266 @@ Singleton {
         return runtime + "/mconnect-qr.png";
     }
 
-    // CLI Processes
-    Process {
+    // Reactive CLI error state (auto-dismisses after 10s)
+    property string lastError: ""
+    property string lastErrorAction: ""
+    property int lastErrorCode: 0
+    readonly property bool hasError: lastError.length > 0
+
+    Timer {
+        id: errorDismissTimer
+        interval: 10000
+        repeat: false
+        running: false
+        onTriggered: root.clearError()
+    }
+
+    function formatErrorMessage(actionLabel, rawStderr, exitCode) {
+        const label = actionLabel || "Command";
+        const lines = (rawStderr || "").split(/\r?\n/);
+        let firstLine = "";
+        for (let i = 0; i < lines.length; i++) {
+            const trimmed = lines[i].trim();
+            if (trimmed.length > 0) {
+                firstLine = trimmed;
+                break;
+            }
+        }
+        let message = firstLine.length > 0 ? firstLine : (label + " failed (exit " + exitCode + ")");
+        if (message.length > 240) {
+            message = message.slice(0, 239) + "…";
+        }
+        return message;
+    }
+
+    function reportError(actionLabel, rawStderr, exitCode) {
+        const label = actionLabel || "Command";
+        const message = root.formatErrorMessage(label, rawStderr, exitCode);
+        root.lastErrorAction = label;
+        root.lastErrorCode = exitCode;
+        root.lastError = message;
+        errorDismissTimer.restart();
+        console.warn("[MConnect]", label, "failed (exit " + exitCode + "):", message);
+    }
+
+    function clearError() {
+        errorDismissTimer.stop();
+        root.lastError = "";
+        root.lastErrorAction = "";
+        root.lastErrorCode = 0;
+    }
+
+    function clearErrorIfAction(actionLabel) {
+        if (root.hasError && root.lastErrorAction === actionLabel) {
+            root.clearError();
+        }
+    }
+
+    // CLI Processes (all capture stderr and exit code)
+    CliProcess {
         id: listDevicesProc
-        command: ["mconnect", "devices", "--json"]
-        running: false
-        stdout: SplitParser {
-            property string accumulator: ""
-            onRead: line => {
-                accumulator += line + "\n";
-            }
-        }
-        onExited: exitCode => {
+        actionLabel: "Load paired devices"
+        onSucceeded: output => {
             root.isLoadingDevices = false;
-            if (exitCode === 0) {
-                try {
-                    const text = listDevicesProc.stdout.accumulator.trim();
-                    if (text.length > 0) {
-                        root.pairedDevices = JSON.parse(text);
-                    }
-                } catch (e) {
-                    console.warn("[MConnect] Error parsing paired devices JSON:", e);
+            try {
+                const text = output.trim();
+                if (text.length > 0) {
+                    root.pairedDevices = JSON.parse(text);
                 }
+                root.clearErrorIfAction(actionLabel);
+            } catch (e) {
+                root.reportError(actionLabel, "Invalid JSON response: " + e, -1);
             }
-            listDevicesProc.stdout.accumulator = "";
+        }
+        onFailed: (label, err, code) => {
+            root.isLoadingDevices = false;
+            root.reportError(label, err, code);
         }
     }
 
-    Process {
+    CliProcess {
         id: pairProc
-        command: ["mconnect", "pair", "--json"]
-        running: false
-        stdout: SplitParser {
-            property string accumulator: ""
-            onRead: line => {
-                accumulator += line + "\n";
-            }
-        }
-        onExited: exitCode => {
-            if (exitCode === 0) {
-                try {
-                    const text = pairProc.stdout.accumulator.trim();
-                    if (text.length > 0) {
-                        const parsed = JSON.parse(text);
-                        root.pairingSession = parsed;
-                        root.pairingQrPayload = parsed.qr_payload || "";
-                        root.pairingToken = parsed.pairing_token || "";
-                        root.pairingExpiresAt = parsed.expires_at || 0;
-                        root.isPairing = true;
-                        root.qrImageReady = true;
-                    }
-                } catch (e) {
-                    console.warn("[MConnect] Error parsing pair JSON:", e);
+        actionLabel: "Start pairing"
+        onSucceeded: output => {
+            try {
+                const text = output.trim();
+                if (text.length > 0) {
+                    const parsed = JSON.parse(text);
+                    root.pairingSession = parsed;
+                    root.pairingQrPayload = parsed.qr_payload || "";
+                    root.pairingToken = parsed.pairing_token || "";
+                    root.pairingExpiresAt = parsed.expires_at || 0;
+                    root.isPairing = true;
+                    root.qrImageReady = true;
                 }
+                root.clearErrorIfAction(actionLabel);
+            } catch (e) {
+                root.isPairing = false;
+                root.qrImageReady = false;
+                root.reportError(actionLabel, "Invalid JSON response: " + e, -1);
             }
-            pairProc.stdout.accumulator = "";
+        }
+        onFailed: (label, err, code) => {
+            root.isPairing = false;
+            root.qrImageReady = false;
+            root.reportError(label, err, code);
         }
     }
 
-    Process {
+    CliProcess {
         id: revokeProc
-        running: false
-        onExited: root.refreshDevices()
+        actionLabel: "Revoke device"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            root.refreshDevices();
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
+            root.refreshDevices();
+        }
     }
 
-    Process {
+    CliProcess {
         id: approvePairingProc
-        running: false
-        onExited: {
+        actionLabel: "Approve pairing"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
             Qt.callLater(root.reloadState);
             Qt.callLater(root.refreshDevices);
         }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
+            Qt.callLater(root.reloadState);
+        }
     }
 
-    Process {
+    CliProcess {
         id: denyPairingProc
-        running: false
-        onExited: {
+        actionLabel: "Deny pairing"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: restartProc
-        command: ["systemctl", "--user", "restart", "mconnect.service"]
-        running: false
-        onExited: {
+        actionLabel: "Restart daemon"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
             Qt.callLater(root.reloadState);
             Qt.callLater(root.refreshDevices);
         }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
+            Qt.callLater(root.reloadState);
+        }
     }
 
-    Process {
+    CliProcess {
         id: adbConnectProc
-        command: ["mconnect", "adb", "connect"]
-        running: false
-        onExited: {
+        actionLabel: "Wireless ADB connect"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: adbDisconnectProc
-        command: ["mconnect", "adb", "disconnect"]
-        running: false
-        onExited: {
+        actionLabel: "Wireless ADB disconnect"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: adbPairProc
-        running: false
-        onExited: {
+        actionLabel: "Wireless ADB pair"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: screenStartProc
-        command: ["mconnect", "screen", "start"]
-        running: false
-        onExited: {
+        actionLabel: "Start screen share"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: screenStopProc
-        command: ["mconnect", "screen", "stop"]
-        running: false
-        onExited: {
+        actionLabel: "Stop screen share"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: micToggleProc
-        command: ["mconnect", "toggle", "mic"]
-        running: false
-        onExited: {
+        actionLabel: "Toggle phone mic"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: recordToggleProc
-        command: ["mconnect", "toggle", "record"]
-        running: false
-        onExited: {
+        actionLabel: "Toggle recording"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
 
-    Process {
+    CliProcess {
         id: cameraToggleProc
-        command: ["mconnect", "toggle", "camera"]
-        running: false
-        onExited: {
+        actionLabel: "Toggle virtual camera"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
             Qt.callLater(root.reloadState);
         }
     }
@@ -264,20 +366,15 @@ Singleton {
     }
 
     function refreshDevices() {
-        if (!listDevicesProc.running) {
+        if (listDevicesProc.run(["mconnect", "devices", "--json"])) {
             root.isLoadingDevices = true;
-            listDevicesProc.stdout.accumulator = "";
-            listDevicesProc.command = ["mconnect", "devices", "--json"];
-            listDevicesProc.running = true;
         }
     }
 
     function startPairing(timeoutSeconds) {
         const timeout = timeoutSeconds || 60;
         root.qrImageReady = false;
-        pairProc.stdout.accumulator = "";
-        pairProc.command = ["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"];
-        pairProc.running = true;
+        pairProc.run(["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"]);
     }
 
     function cancelPairing() {
@@ -287,55 +384,47 @@ Singleton {
     }
 
     function revokeDevice(deviceId) {
-        revokeProc.command = ["mconnect", "devices", "--revoke", deviceId, "--json"];
-        revokeProc.running = true;
+        revokeProc.run(["mconnect", "devices", "--revoke", deviceId, "--json"]);
     }
 
     function approvePairing(requestId) {
         const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
         if (id) {
-            approvePairingProc.command = ["mconnect", "pair", "--approve", id];
+            approvePairingProc.run(["mconnect", "pair", "--approve", id]);
         } else {
-            approvePairingProc.command = ["mconnect", "pair", "--approve"];
+            approvePairingProc.run(["mconnect", "pair", "--approve"]);
         }
-        approvePairingProc.running = true;
     }
 
     function denyPairing(requestId) {
         const id = requestId || (root.pendingPairing ? root.pendingPairing.request_id : "");
         if (id) {
-            denyPairingProc.command = ["mconnect", "pair", "--deny", id];
+            denyPairingProc.run(["mconnect", "pair", "--deny", id]);
         } else {
-            denyPairingProc.command = ["mconnect", "pair", "--deny"];
+            denyPairingProc.run(["mconnect", "pair", "--deny"]);
         }
-        denyPairingProc.running = true;
     }
 
     function restartDaemon() {
-        restartProc.running = true;
+        restartProc.run(["systemctl", "--user", "restart", "mconnect.service"]);
     }
 
     function connectWirelessAdb() {
         if (!adbConnectProc.running && !adbDisconnectProc.running) {
-            adbConnectProc.command = ["mconnect", "adb", "connect"];
-            adbConnectProc.running = true;
+            adbConnectProc.run(["mconnect", "adb", "connect"]);
         }
     }
 
     function disconnectWirelessAdb() {
         if (!adbConnectProc.running && !adbDisconnectProc.running) {
-            adbDisconnectProc.command = ["mconnect", "adb", "disconnect"];
-            adbDisconnectProc.running = true;
+            adbDisconnectProc.run(["mconnect", "adb", "disconnect"]);
         }
     }
 
     function pairWirelessAdb(code) {
         const sanitized = (code || "").trim();
         if (!/^\d{6}$/.test(sanitized)) return;
-        if (!adbPairProc.running) {
-            adbPairProc.command = ["mconnect", "adb", "pair", sanitized];
-            adbPairProc.running = true;
-        }
+        adbPairProc.run(["mconnect", "adb", "pair", sanitized]);
     }
 
     function startScreenShare() {
@@ -351,37 +440,26 @@ Singleton {
             if (!root.screenAudio) args.push("--no-audio");
             if (root.screenTurnOff) args.push("--turn-screen-off");
             if (root.screenNewDisplay) args.push("--new-display");
-            screenStartProc.command = args;
-            screenStartProc.running = true;
+            screenStartProc.run(args);
         }
     }
 
     function stopScreenShare() {
         if (!screenStartProc.running && !screenStopProc.running) {
-            screenStopProc.command = ["mconnect", "screen", "stop"];
-            screenStopProc.running = true;
+            screenStopProc.run(["mconnect", "screen", "stop"]);
         }
     }
 
     function toggleMic() {
-        if (!micToggleProc.running) {
-            micToggleProc.command = ["mconnect", "toggle", "mic"];
-            micToggleProc.running = true;
-        }
+        micToggleProc.run(["mconnect", "toggle", "mic"]);
     }
 
     function toggleRecord() {
-        if (!recordToggleProc.running) {
-            recordToggleProc.command = ["mconnect", "toggle", "record"];
-            recordToggleProc.running = true;
-        }
+        recordToggleProc.run(["mconnect", "toggle", "record"]);
     }
 
     function toggleCamera() {
-        if (!cameraToggleProc.running) {
-            cameraToggleProc.command = ["mconnect", "toggle", "camera"];
-            cameraToggleProc.running = true;
-        }
+        cameraToggleProc.run(["mconnect", "toggle", "camera"]);
     }
 
     Component.onCompleted: {

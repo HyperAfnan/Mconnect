@@ -70,6 +70,11 @@ PluginComponent {
                 width: parent.width
                 spacing: Theme.spacingM
 
+                // Dismissible banner for failed CLI actions (auto-clears after 10s)
+                ErrorBanner {
+                    width: parent.width
+                }
+
                 // Interactive Accept/Reject prompt when a phone requests pairing
                 PendingPairingCard {
                     visible: MConnectService.hasPendingPairing
@@ -133,6 +138,16 @@ PluginComponent {
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.withAlpha(Theme.widgetIconColor, 0.4);
                 }
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            // CLI Error Indicator Dot (visible while a recent action error is active)
+            Rectangle {
+                visible: MConnectService.hasError
+                width: 6
+                height: 6
+                radius: 3
+                color: Theme.error
                 Layout.alignment: Qt.AlignVCenter
             }
 
@@ -301,6 +316,11 @@ PluginComponent {
             Column {
                 width: parent.width
                 spacing: Theme.spacingM
+
+                // Dismissible banner for failed CLI actions (auto-clears after 10s)
+                ErrorBanner {
+                    width: parent.width
+                }
 
                 // Interactive Accept/Reject prompt when a phone requests pairing
                 PendingPairingCard {

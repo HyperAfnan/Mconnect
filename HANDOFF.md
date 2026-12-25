@@ -1,11 +1,39 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 03:18:00 IST (All 3 `severity:critical` Bugs Fixed: `#1`, `#17`, `#48`)
+2026-12-26 03:44:00 IST (Fixed Issue #50: Dux Plugin Subprocess Error Capture & ErrorBanner)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, fixed locally)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` and `#17` closed, `#48` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, closed), W4-B03 (`#50`, fixed locally)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48` closed; `#50` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02, W4-B04..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🧯 Session 2026-12-26 (67) [03:44 IST] — Fixed Issue #50 (`W4-B03`): Dux Plugin CLI Error Capture & Dismissible Banner
+
+**Current State:**
+- Fixed `HyperAfnan/Mconnect#50` locally (not committed/pushed yet). All 3 `severity:critical` issues (`#1`, `#17`, `#48`) are committed, pushed, and closed (`0d6d6d4`, `68daf2a`, `003af1f`).
+- **Verified:**
+  - `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: **0 errors**.
+  - Headless Quickshell PoC against failing `mconnect`/`systemctl` stubs: confirmed **all 14/14 runners** emit `failed` with exact `exitCode` (`code=1`, camera `code=2`), capture stderr (capped at 240 chars with `…`), never leak `adb pair` 6-digit code, and clear cleanly via `clearError()`.
+  - Caught & fixed property ordering bug in `reportError()` (`lastErrorAction` & `lastErrorCode` now updated **before** `lastError` so `onLastErrorChanged` observers see consistent state).
+  - Restarted `dms.service` (required after adding new `.qml` files under `components/`/`services/`) and re-enabled `mconnect`: **`PLUGIN_ENABLE_SUCCESS: mconnect` / `mconnect [loaded]`**, zero QML errors.
+
+**Recent Changes:**
+1. **`dux-plugin/services/CliProcess.qml` (new):** Reusable `Process` wrapper capturing `stdout`/`stderr` via `SplitParser`, emitting `succeeded(stdout)` / `failed(actionLabel, stderr, exitCode)`, clearing buffers on exit, and never echoing raw command args.
+2. **`dux-plugin/services/MConnectService.qml`:**
+   - Added reactive `lastError`, `lastErrorAction`, `lastErrorCode`, `hasError`, `formatErrorMessage()` (240-char cap), `reportError()`, `clearError()`, `clearErrorIfAction()`, and `10s` auto-dismiss `Timer`.
+   - Replaced all **14** `Process` blocks (`listDevicesProc`, `pairProc`, `revokeProc`, `approvePairingProc`, `denyPairingProc`, `restartProc`, `adbConnectProc`, `adbDisconnectProc`, `adbPairProc`, `screenStartProc`, `screenStopProc`, `micToggleProc`, `recordToggleProc`, `cameraToggleProc`) with `CliProcess` wired to `reportError()`.
+3. **`dux-plugin/components/ErrorBanner.qml` (new):** Dismissible `Theme.error` banner displaying `lastErrorAction`, wrapped `lastError` (max 3 lines), and close button.
+4. **`dux-plugin/MConnectWidget.qml`:** Added `ErrorBanner` at the top of both `ccDetailContent` and `popoutContent`, plus a `6x6` `Theme.error` indicator dot on `horizontalBarPill` while `MConnectService.hasError` is true.
+5. **`dux-plugin/qmldir`:** Registered `CliProcess` and `ErrorBanner`.
+
+**Decisions & Rationales:**
+- User confirmed: (1) `10s` auto-dismiss banner, (2) `Theme.error` dot on horizontal bar pill, (3) cover all 14 runners in `MConnectService.qml`.
+
+**Next Steps:**
+1. Commit/push `#50` fix (`Fixes #50`) and verify it closes on GitHub.
+2. Continue with remaining `severity:high` issues (e.g., `#49` `adb pair` `--stdin`, `#23` private `0700` recordings dir, `#2` `clipboard_get` contract).
+
+---
 
 ## 🔐 Session 2026-12-26 (66) [03:18 IST] — Fixed Issue #48 (`W4-B01`): Unexported Widget Toggle Receiver
 
