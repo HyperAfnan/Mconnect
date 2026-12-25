@@ -1,11 +1,32 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 01:33:00 IST (Added AUR `mconnect-bin` Packaging & CI Publish Job)
+2026-12-26 02:13:00 IST (README Overhaul, Live Screenshots & Dux Plugin Docs Complete)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
 > **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 📸 Session 2026-12-26 (63) [02:13 IST] — `README.md` Overhaul, Live Screenshots & Dux Plugin Docs
+
+**Current State:**
+- Updated `.gitignore` with `!docs/assets/*.png` so README screenshots are tracked while keeping stray root PNGs ignored.
+- Captured live screenshots via wireless ADB (`mconnect adb connect` → `172.17.125.51:40845`) and `grim` (DMS Control Center + expanded MConnect panel via `openWith plugin_mconnect`, tightly cropped), optimized with `magick` (`760 KB` total, metadata stripped):
+  - `docs/assets/android-tools.png`, `android-macro.png`, `android-metrics.png`
+  - `docs/assets/dms-control-center-dark.png` & `dms-control-center-light.png` (`<picture>`)
+  - `docs/assets/dms-expanded-dark.png` & `dms-expanded-light.png` (`<picture>`, clipboard snippet line Gaussian-blurred)
+- Privacy verified visually: clipboard card screenshot with sensitive text was discarded; phone `uimode night` restored to `auto` and DMS theme restored to `dark`. Note: Android `MConnectTheme` (`Theme.kt`) currently ships dark-only (`dynamicDarkColorScheme` / `M3DarkColorScheme`).
+- Rewrote `README.md` (closes `#75` once pushed): centered logo, real screenshots, no badges until `v0.1.0`, Mermaid architecture diagram, full Feature Matrix, Prerequisites, AUR + prebuilt GPG-verified install + Android + DMS + source Quick Start, honest Security Model linking `#17`/`#48`/`#78`, updated repo layout, doc index, GPL-3.0-only license. No emoji headings, no em dashes.
+- Updated `dux-plugin/README.md` (closes `#74` once pushed): corrected `1500ms` timer description (removed false zero-polling claim), added `<picture>` DMS screenshot and distribution section.
+- Added `"screenshot"` raw GitHub URL to `dux-plugin/hyperafnan-mconnect.json`.
+- **Verified:** All relative links, image references, JSON manifest, and em-dash checks passed.
+
+**Next Steps:**
+1. Commit and push README/assets changes, then close `#74` and `#75`.
+2. Fix Batch 1 critical/security bugs (`#1`, `#17`, `#48`) before cutting `v0.1.0` (which will also publish GitHub Release, GPG-signed tarballs, signed APK, and `mconnect-bin` on AUR).
+3. Submit PR to `duxlabs-dev/dux-plugin-registry` with `dux-plugin/hyperafnan-mconnect.json` once pushed.
+
+---
 
 ## 📦 Session 2026-12-26 (62) [01:33 IST] — AUR `mconnect-bin` Packaging & CI Publish Job
 

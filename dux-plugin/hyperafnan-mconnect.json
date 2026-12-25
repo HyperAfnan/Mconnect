@@ -9,5 +9,6 @@
     "description": "Desktop companion for MConnect: monitor phone connection, webcam, mic, clipboard sync, and instant QR pairing",
     "dependencies": ["mconnect"],
     "compositors": ["any"],
-    "distro": ["arch", "any"]
+    "distro": ["arch", "any"],
+    "screenshot": "https://raw.githubusercontent.com/HyperAfnan/Mconnect/main/docs/assets/dms-expanded-dark.png"
 }

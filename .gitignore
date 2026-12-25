@@ -18,5 +18,6 @@ local.properties
 *.swp
 *~
 *.png
+!docs/assets/*.png
 bugs.md
 .commandcode/

@@ -2,62 +2,54 @@
 
 Desktop companion plugin for **MConnect** on [Dux Modular Shell](https://duxlabs.dev) (DMS / Quickshell on Wayland).
 
-Integrates the background `mconnect` daemon and connected Android device directly into your desktop bar, dock, and control center.
+Connects the `mconnect` background daemon and your paired Android phone to your DankBar and Control Center.
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/dms-expanded-dark.png">
+    <img src="../docs/assets/dms-expanded-light.png" alt="Expanded MConnect panel in Dux Modular Shell Control Center" width="420">
+  </picture>
+</p>
 
-## ✨ Features
+## Features
 
-- **DankBar Widget (Top Bar / Panel & Dock):**
-  - Instant status pill (🟢 Connected, ⚪ Ready / Disconnected, 🟡 Pairing).
-  - Displays connected phone model name (e.g. `realme RMX3868`).
-  - Active hardware indicator badges (📷 Virtual Webcam streaming, 🎙️ Phone Microphone routed into PipeWire).
-- **Popout Control Deck:**
-  - Phone telemetry & IP connection address.
-  - Peripheral statuses: V4L2 virtual camera node (`/dev/video10`), PipeWire mic stream (`desx_mic`), bidirectional clipboard sync state with preview of the last snippet.
-  - Trusted devices manager with one-click revocation.
-  - One-click daemon diagnostics & restart button.
-- **Dynamic In-Shell QR Pairing:**
-  - Generates a one-time cryptographic pairing token and renders a crisp QR code directly inside the shell modal for effortless phone camera scanning.
-  - Automatically closes upon successful authentication.
-- **Zero-Polling Performance:**
-  - Interacts with `$XDG_RUNTIME_DIR/mconnect-state.json` via Linux `inotify` kernel events through `Quickshell.Io.FileView`.
-  - Zero timer loops, zero unneeded polling, 0% idle CPU overhead.
+- **DankBar widget:** Status indicator (connected, listening, pairing), optional device name, and quick toggles/badges for virtual mic, recording, and webcam.
+- **Control Center tile:** Shows connected phone name and opens device controls.
+- **Popout control deck:** Displays host telemetry, peripheral statuses (V4L2 camera, PipeWire mic `desx_mic`, clipboard state), trusted device revocation, wireless ADB / screen-share triggers, and daemon restart.
+- **In-shell QR pairing:** Runs `mconnect pair --qr-file` and displays the pairing QR modal until approved or cancelled.
+- **State syncing:** Watches `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` and refreshes on a `1500ms` timer in `MConnectService.qml`.
 
----
-
-## 🚀 Installation & Local Development
+## Installation & Local Development
 
 ### Requirements
-- **Dux Modular Shell:** `dms >= 2.0.0`
-- **MConnect Linux Daemon:** `mconnect` (running as `systemd --user` service)
 
-### 1. Symlink Plugin
-Symlink this directory into your DMS plugins folder:
-```bash
-ln -sf "$(pwd)" ~/.config/dms/plugins/mconnect
-```
+- Dux Modular Shell (`dms >= 2.0.0`)
+- `mconnect` daemon running as a `systemd --user` service (`mconnect.service`)
 
-### 2. Hot-Reload Plugin in DMS
-Reload the plugin dynamically without restarting your shell or compositor:
+### Symlink & Hot-Reload
+
 ```bash
+ln -sf "$(pwd)/dux-plugin" ~/.config/dms/plugins/mconnect
 dms ipc call plugins reload mconnect
 ```
 
-### 3. Check Plugin Status
+Check plugin status:
+
 ```bash
 dms ipc call plugins status mconnect
 dms ipc call plugins list
 ```
 
----
+### Configuration
 
-## 🛠️ Configuration
-Open **DMS Settings → Plugins → MConnect** to configure:
-- **Show Device Name in Bar:** Toggle between icon-only and full device name.
-- **Hide When Disconnected:** Automatically hide the bar pill when no phone is active.
+Open **DMS Settings -> Plugins -> MConnect** to toggle:
+- Show device name in bar
+- Hide widget when disconnected
 
----
+## Distribution
 
-## 📄 License
-GPL-3.0
+Registry metadata lives at [`hyperafnan-mconnect.json`](hyperafnan-mconnect.json) for submission to [`duxlabs-dev/dux-plugin-registry`](https://github.com/duxlabs-dev/dux-plugin-registry). Offline tarballs (`mconnect-dux-plugin-<version>.tar.gz`) are also attached to GitHub Releases.
+
+## License
+
+GNU General Public License v3.0 only ([`../LICENSE`](../LICENSE)).
