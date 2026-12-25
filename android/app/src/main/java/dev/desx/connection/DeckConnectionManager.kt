@@ -37,6 +37,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 enum class ConnectionStatus {
     DISCONNECTED,
@@ -58,17 +59,23 @@ class DeckConnectionManager(
     private val _lastSavedRecording = MutableStateFlow<String?>(null)
     val lastSavedRecording: StateFlow<String?> = _lastSavedRecording.asStateFlow()
 
-    private var pendingCertFingerprint: String? = null
+    private data class TlsDeckState(
+        val deck: PairedDeck? = null,
+        val pendingFingerprint: String? = null
+    )
+
+    private val tlsDeckState = AtomicReference(TlsDeckState())
 
     private val pinnedTrustManager = TlsPinningTrustManager {
-        activeDeck?.certFingerprintSha256 ?: pendingCertFingerprint
+        val snap = tlsDeckState.get()
+        snap.deck?.certFingerprintSha256 ?: snap.pendingFingerprint
     }
     private val sslContext = TlsPinningTrustManager.createSslContext(pinnedTrustManager)
 
     private val client = OkHttpClient.Builder()
         .sslSocketFactory(sslContext.socketFactory, pinnedTrustManager)
         .hostnameVerifier(TlsPinningTrustManager.AllowAllHostnameVerifier)
-        .pingInterval(10, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -76,7 +83,6 @@ class DeckConnectionManager(
     private val json = Json { ignoreUnknownKeys = true }
 
     private var activeWebSocket: WebSocket? = null
-    private var activeDeck: PairedDeck? = null
     private val chunkSaveMutex = Mutex()
 
     private val _status = MutableStateFlow(ConnectionStatus.DISCONNECTED)
@@ -165,7 +171,8 @@ class DeckConnectionManager(
             }
         },
         sslSocketFactoryProvider = {
-            if (activeDeck?.certFingerprintSha256 != null || pendingCertFingerprint != null) {
+            val snap = tlsDeckState.get()
+            if (snap.deck?.certFingerprintSha256 != null || snap.pendingFingerprint != null) {
                 sslContext.socketFactory
             } else {
                 null
@@ -192,7 +199,7 @@ class DeckConnectionManager(
     private var reconnectJob: Job? = null
     @Volatile private var isUserInitiatedDisconnect = false
 
-    val currentDeck: PairedDeck? get() = activeDeck
+    val currentDeck: PairedDeck? get() = tlsDeckState.get().deck
     val isUserDisconnected: Boolean get() = isUserInitiatedDisconnect
     var onConnectionDroppedListener: (() -> Unit)? = null
 
@@ -231,10 +238,9 @@ class DeckConnectionManager(
 
     fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {
         isUserInitiatedDisconnect = false
-        activeDeck = deck
+        tlsDeckState.set(TlsDeckState(deck = deck, pendingFingerprint = deck.certFingerprintSha256))
         isPairingSession = isPairing
         pendingPairingToken = pairingToken
-        pendingCertFingerprint = deck.certFingerprintSha256
         _lastErrorMessage.value = null
         reconnectAttempt = 0
         reconnectJob?.cancel()
@@ -386,15 +392,19 @@ class DeckConnectionManager(
                         Log.i(TAG, "Pairing approved, received permanent token")
                         isPairingSession = false
                         pendingPairingToken = null
-                        val active = activeDeck
-                        if (active != null) {
-                            val updatedDeck = active.copy(
-                                authToken = resp.permanentToken,
-                                certFingerprintSha256 = active.certFingerprintSha256 ?: pendingCertFingerprint
-                            )
-                            activeDeck = updatedDeck
-                            pairingManager.updatePairedDeck(updatedDeck)
+                        val updatedState = tlsDeckState.updateAndGet { snap ->
+                            val active = snap.deck
+                            if (active != null) {
+                                val updatedDeck = active.copy(
+                                    authToken = resp.permanentToken,
+                                    certFingerprintSha256 = active.certFingerprintSha256 ?: snap.pendingFingerprint
+                                )
+                                TlsDeckState(deck = updatedDeck, pendingFingerprint = updatedDeck.certFingerprintSha256)
+                            } else {
+                                snap
+                            }
                         }
+                        updatedState.deck?.let { pairingManager.updatePairedDeck(it) }
                     } else {
                         Log.e(TAG, "Pairing rejected by daemon: ${resp?.status}")
                         _lastErrorMessage.value = "Pairing rejected by daemon: ${resp?.status ?: "denied"}"
@@ -681,7 +691,7 @@ class DeckConnectionManager(
     }
 
     private fun scheduleReconnect() {
-        val deck = activeDeck ?: return
+        val deck = tlsDeckState.get().deck ?: return
         if (isUserInitiatedDisconnect) return
         reconnectJob?.cancel()
 
@@ -893,7 +903,14 @@ class DeckConnectionManager(
             return
         }
         sendCommand("clipboard_get", null) { result ->
-            onOutcome.invoke(result.success, result.message)
+            if (!result.success) {
+                onOutcome.invoke(false, result.message)
+                return@sendCommand
+            }
+            val text = result.data?.let {
+                runCatching { json.decodeFromJsonElement<ClipboardGetResult>(it).text }.getOrNull()
+            } ?: result.message
+            onOutcome.invoke(true, text)
         }
     }
 
@@ -1032,13 +1049,17 @@ class DeckConnectionManager(
             return
         }
 
-        val deck = activeDeck
+        val deck = tlsDeckState.get().deck
         if (deck == null) {
             fail("No active host paired")
             return
         }
 
-        val host = deck.lastKnownEndpoint.substringBefore(":")
+        val host = DiscoveredDeck.extractHost(deck.lastKnownEndpoint)
+        if (host == null) {
+            fail("Invalid daemon endpoint: ${deck.lastKnownEndpoint}")
+            return
+        }
 
         val startParams = buildJsonObject {
             put("resolution", "1920x1080")

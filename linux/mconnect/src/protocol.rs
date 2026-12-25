@@ -61,6 +61,8 @@ pub struct CommandResultPayload {
     pub success: bool,
     pub action: String,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 
 impl WireMessage {
@@ -110,11 +112,23 @@ impl WireMessage {
         }
     }
 
+    #[cfg(test)]
     pub fn command_result(id: Option<String>, action: &str, success: bool, message: &str) -> Self {
+        Self::command_result_with_data(id, action, success, message, None)
+    }
+
+    pub fn command_result_with_data(
+        id: Option<String>,
+        action: &str,
+        success: bool,
+        message: &str,
+        data: Option<serde_json::Value>,
+    ) -> Self {
         let payload = CommandResultPayload {
             success,
             action: action.to_string(),
             message: message.to_string(),
+            data,
         };
         Self {
             msg_type: "result".to_string(),

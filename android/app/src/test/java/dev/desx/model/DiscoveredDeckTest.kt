@@ -57,4 +57,21 @@ class DiscoveredDeckTest {
         )
         assertNull(DiscoveredDeck.pickBestHostAddress(listOf(ipv6LinkLocal)))
     }
+
+    @Test
+    fun testExtractHostHandlesIpv4HostnameAndBracketedIpv6() {
+        assertEquals("192.168.29.224", DiscoveredDeck.extractHost("192.168.29.224:8765"))
+        assertEquals("192.168.29.224", DiscoveredDeck.extractHost("wss://192.168.29.224:8765/"))
+        assertEquals("archlinux.local", DiscoveredDeck.extractHost("archlinux.local:8765"))
+        assertEquals("archlinux.local", DiscoveredDeck.extractHost("archlinux.local"))
+        assertEquals("fd00::1", DiscoveredDeck.extractHost("[fd00::1]:8765"))
+        assertEquals("fd00::1", DiscoveredDeck.extractHost("wss://[fd00::1]:8765/"))
+
+        assertNull(DiscoveredDeck.extractHost(""))
+        assertNull(DiscoveredDeck.extractHost("[]"))
+        assertNull(DiscoveredDeck.extractHost("[fd00::1"))
+        assertNull(DiscoveredDeck.extractHost("[fe80::1%wlan0]:8765"))
+        assertNull(DiscoveredDeck.extractHost("fd00::1"))
+        assertNull(DiscoveredDeck.extractHost("fd00::1:8765"))
+    }
 }

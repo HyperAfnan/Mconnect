@@ -69,7 +69,8 @@ data class CommandPayload(
 data class CommandResultPayload(
     val success: Boolean,
     val action: String,
-    val message: String
+    val message: String,
+    val data: JsonElement? = null
 )
 
 @Serializable

@@ -88,7 +88,7 @@ max_size_bytes = 1048576     # 1 MiB default cap
 | Desktop copy does not sync to phone | `wl-paste` binary missing on Arch Linux | Run `sudo pacman -S wl-clipboard` |
 | Oversized clipboard rejected | Payload exceeds `1 MiB` UTF-8 or `1.25 MiB` wire cap | Copy smaller text or raise `clipboard.max_size_bytes` (up to `4 MiB` WS ceiling) |
 | Android refuses clipboard access in background | Android 10+ background clipboard restrictions | Focus MConnect or trigger push via foreground service notification |
-| `clipboard_get` schema mismatch | Daemon currently embeds JSON string inside `result.payload.message` | Tracked in [#2](https://github.com/HyperAfnan/Mconnect/issues/2) |
+| `clipboard_get` returns structured `data` | Matches `protocol/v1.md` §12.1 (`result.payload.data.{text, timestamp}`) | Fallback to `result.message` kept for older daemons |
 
 ---
 

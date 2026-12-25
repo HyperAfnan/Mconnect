@@ -1,11 +1,49 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 05:13:00 IST (Fixed Batch 3 `#5`, `#14`, `#7`, `#16` — deployed locally, awaiting push)
+2026-12-26 05:19:00 IST (Fixed Batch 4 `#2`, `#6`, `#12`, `#81` — Wave 1 complete, deployed locally, awaiting push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local), Batch 3 (`#5`, `#14`, `#7`, `#16`, local)**.
-> **Confirmed Open:** Remaining 46 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 4–17 (next up: **B4**: `#2`, `#6`, `#12`, `#81`).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local), Batch 3 (`#5`, `#14`, `#7`, `#16`, local), Batch 4 (`#2`, `#6`, `#12`, `#81`, local)**.
+> **Confirmed Open:** Remaining 42 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 5–17 (all Wave 1 bugs cleared; next up: **B5**: `#23`, `#28`, `#85`).
+
+## 🔗 Session 2026-12-26 (76) [05:19 IST] — Fixed Batch 4 (`#2`, `#6`, `#12`, `#81`) — Wave 1 Bugs Complete!
+
+**Current State:**
+- Fixed Batch 4 (`#2`, `#6`, `#12`, `#81`) across Rust (`protocol.rs`, `clipboard.rs`, `server.rs`), Android (`Protocol.kt`, `DiscoveredDeck.kt`, `DeckConnectionManager.kt`), `protocol/v1.md`, and docs (`camera.md`, `clipboard.md`, `limitations.md`).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **103 passed, 0 failed, 1 ignored** (`1.02s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0`.
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (after marking test-only `WireMessage::command_result` `#[cfg(test)]`).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon`: **BUILD SUCCESSFUL** (`55s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service`.
+- **Push status:** Committed **locally only** (`main` now **4 commits ahead of `origin/main`**, not pushed).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/protocol.rs`, `actions/clipboard.rs`, `server.rs` (`#2`):**
+   - Added optional `data: Option<serde_json::Value>` to `CommandResultPayload` and `WireMessage::command_result_with_data(...)` (marking `command_result()` `#[cfg(test)]`).
+   - Added `clipboard::get_clipboard_data()` returning structured `{ text, timestamp }` JSON (`get_clipboard()` delegates to it).
+   - Routed `clipboard_get` in `server.rs` to return `message: "Clipboard retrieved"` + `data: { text, timestamp }` (and reject when clipboard sync is disabled).
+   - Added `test_clipboard_get_returns_structured_data`.
+2. **`android/app/src/main/java/dev/desx/model/Protocol.kt` & `DeckConnectionManager.kt` (`#2`):**
+   - Added `val data: JsonElement? = null` to `CommandResultPayload` and decoded `result.data` as `ClipboardGetResult` in `clipboard_get` handler (falling back to `result.message` for older daemons).
+   - Added `ProtocolSerializationTest.kt`.
+3. **`android/app/src/main/java/dev/desx/model/DiscoveredDeck.kt` & `DeckConnectionManager.kt` (`#6`):**
+   - Added `DiscoveredDeck.extractHost()` handling IPv4, hostnames, and bracketed IPv6 (`wss://[fd00::1]:8765/` → `fd00::1`) while rejecting scope IDs/malformed endpoints; replaced `substringBefore(":")` in `startCamera()`.
+   - Extended `DiscoveredDeckTest.kt`.
+4. **`android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` (`#12`):**
+   - Replaced mutable `activeDeck` + `pendingCertFingerprint` with `AtomicReference(TlsDeckState(deck, pendingFingerprint))` so OkHttp's network thread always reads a consistent pinning snapshot.
+5. **Heartbeat standardization (`#81`):**
+   - Updated OkHttp `pingInterval` (`10s` → `20s`) and server `WS_IDLE_TIMEOUT` (`45s` → `50s`), keeping legacy JSON `ping`/`pong` deprecated post-auth only.
+   - Updated `protocol/v1.md` (§4, §6.2, §12.1), `docs/features/camera.md`, `docs/features/clipboard.md`, and `docs/limitations.md`.
+
+**Next Steps:**
+1. Continue with **Wave 2 / Batch 5 (`#23`, `#28`, `#85`)**: private `0700` recordings state dir + collision-proof `session_id`, stop re-broadcasting sent chunks & deleting after raw concat fallback.
+2. Push `main` only when the user asks (will auto-close `#8`, `#3`, `#10`, `#37`, `#4`, `#9`, `#11`, `#13`, `#5`, `#14`, `#7`, `#16`, `#2`, `#6`, `#12`, `#81`).
+
+**Known Issues & Blockers:**
+- Release signing secrets are not present in this shell; Android changes were verified via `testDebugUnitTest`.
+- Remaining 42 non-doc GitHub issues open across Batches 5–17.
 
 ## 🔒 Session 2026-12-26 (75) [05:13 IST] — Fixed Batch 3 (`#5`, `#14`, `#7`, `#16`)
 

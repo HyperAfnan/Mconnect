@@ -82,7 +82,7 @@ flowchart LR
 - Configurable FPS cap selector (`30` / `60`).
 - MJPEG encoder / input format option.
 - Live bitrate and dropped-frame telemetry badge.
-- Bracketed IPv6 endpoint parsing in `startCamera()` (tracked in [#6](https://github.com/HyperAfnan/Mconnect/issues/6)).
+- Bracketed IPv6 endpoint parsing in `startCamera()` now uses `DiscoveredDeck.extractHost()`.
 
 ---
 

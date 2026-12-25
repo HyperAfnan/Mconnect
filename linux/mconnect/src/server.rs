@@ -647,7 +647,7 @@ async fn handle_control_client(
 }
 
 const WS_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(50);
 const MIN_CONTROL_FRAME_BYTES: usize = 64 * 1024;
 const PRE_AUTH_MAX_TEXT_BYTES: usize = 64 * 1024;
 const WS_CLIPBOARD_HEADROOM_BYTES: usize = 256 * 1024;
@@ -1162,26 +1162,35 @@ async fn run_ws_session(
                                     .and_then(|p| p.get("params"))
                                     .unwrap_or_else(|| wire.payload.as_ref().unwrap_or(&default_params));
 
-                                let (success, message) = if action == "clipboard_set" {
+                                let (success, message, data) = if action == "clipboard_set" {
                                     if !state.config.clipboard.enabled {
-                                        (false, "Clipboard sync is disabled on desktop".to_string())
+                                        (false, "Clipboard sync is disabled on desktop".to_string(), None)
                                     } else {
                                         match crate::actions::clipboard::set_clipboard_with_limit(
                                             params,
                                             state.config.clipboard.max_size_bytes,
                                         ).await {
-                                            Ok(msg) => (true, msg),
-                                            Err(err) => (false, err),
+                                            Ok(msg) => (true, msg, None),
+                                            Err(err) => (false, err, None),
+                                        }
+                                    }
+                                } else if action == "clipboard_get" {
+                                    if !state.config.clipboard.enabled {
+                                        (false, "Clipboard sync is disabled on desktop".to_string(), None)
+                                    } else {
+                                        match crate::actions::clipboard::get_clipboard_data().await {
+                                            Ok(val) => (true, "Clipboard retrieved".to_string(), Some(val)),
+                                            Err(err) => (false, err, None),
                                         }
                                     }
                                 } else {
                                     match crate::actions::execute_action_for_peer(action, params, Some(peer_addr.ip())).await {
-                                        Ok(msg) => (true, msg),
-                                        Err(err) => (false, err),
+                                        Ok(msg) => (true, msg, None),
+                                        Err(err) => (false, err, None),
                                     }
                                 };
 
-                                let result = WireMessage::command_result(wire.id, action, success, &message);
+                                let result = WireMessage::command_result_with_data(wire.id, action, success, &message, data);
                                 ws.send(Message::Text(serde_json::to_string(&result)?.into())).await?;
                             }
                             other => {
@@ -1920,5 +1929,33 @@ mod tests {
         assert!(lines.next_line().await.unwrap().is_none());
 
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_clipboard_get_returns_structured_data() {
+        let result = WireMessage::command_result_with_data(
+            Some("clip-get-1".to_string()),
+            "clipboard_get",
+            true,
+            "Clipboard retrieved",
+            Some(serde_json::json!({ "text": "hello", "timestamp": 1715421235000u64 })),
+        );
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["type"], "result");
+        assert_eq!(json["id"], "clip-get-1");
+        assert_eq!(json["payload"]["action"], "clipboard_get");
+        assert_eq!(json["payload"]["success"], true);
+        assert_eq!(json["payload"]["message"], "Clipboard retrieved");
+        assert_eq!(json["payload"]["data"]["text"], "hello");
+        assert_eq!(json["payload"]["data"]["timestamp"], 1715421235000u64);
+
+        let without_data = WireMessage::command_result(
+            Some("cmd-1".to_string()),
+            "audio_mute_toggle",
+            true,
+            "Toggled",
+        );
+        let json_plain = serde_json::to_value(&without_data).unwrap();
+        assert!(json_plain["payload"].get("data").is_none());
     }
 }

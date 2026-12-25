@@ -89,5 +89,37 @@ data class DiscoveredDeck(
             val port = withoutScheme.substring(lastColon + 1).toIntOrNull() ?: return false
             return port in 1..65535
         }
+
+        /**
+         * Extracts an unbracketed host or IP literal from `host:port`, `[ipv6]:port`,
+         * or a URL such as `wss://[fd00::1]:8765/`. Returns null on malformed input,
+         * `%` scope IDs, or unbracketed IPv6 literals.
+         */
+        fun extractHost(endpoint: String): String? {
+            val trimmed = endpoint.trim()
+            if (trimmed.isEmpty() || trimmed.contains('%')) return null
+            val withoutScheme = trimmed
+                .removePrefix("wss://")
+                .removePrefix("ws://")
+                .trimEnd('/')
+            if (withoutScheme.isEmpty()) return null
+
+            if (withoutScheme.startsWith("[")) {
+                val closeBracket = withoutScheme.indexOf(']')
+                if (closeBracket <= 1) return null
+                val host = withoutScheme.substring(1, closeBracket)
+                val rest = withoutScheme.substring(closeBracket + 1)
+                if (rest.isNotEmpty() && !rest.startsWith(":")) return null
+                return host.takeIf { it.isNotEmpty() && !it.contains('%') }
+            }
+
+            val firstColon = withoutScheme.indexOf(':')
+            val lastColon = withoutScheme.lastIndexOf(':')
+            return when {
+                firstColon == -1 -> withoutScheme
+                firstColon > 0 && firstColon == lastColon -> withoutScheme.substring(0, firstColon)
+                else -> null
+            }
+        }
     }
 }

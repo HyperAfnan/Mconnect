@@ -21,7 +21,9 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > `10s` handshake timeout (`#9`), atomic `trusted_devices.toml` writes & safe revocation `mtime` tracking (`#11`),
 > control-socket JSON error reply & `5s` read timeout (`#13`), `--config` directory derivation (`#4`), session-keyed
 > multi-client runtime state & last-client teardown (`#5`), clearing `last_clipboard_snippet` when disconnected (`#14`),
-> UDP discovery respecting `server.bind_address` (`#7`), and `mconnect-<host>` CN + 10-year TLS cert validity (`#16`).
+> UDP discovery respecting `server.bind_address` (`#7`), `mconnect-<host>` CN + 10-year TLS cert validity (`#16`),
+> structured `clipboard_get` `result.payload.data` (`#2`), IPv6-safe `DiscoveredDeck.extractHost()` (`#6`),
+> `AtomicReference` TLS pinning state (`#12`), and RFC 6455 Ping/Pong keepalive standardization (`#81`).
 
 ---
 
@@ -29,7 +31,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| Non-volatile TLS pinning fields on Android | Potential cross-thread visibility race on reconnect | Reconnect if a pinning mismatch occurs immediately after pairing | [#12](https://github.com/HyperAfnan/Mconnect/issues/12) |
 | Default bind is `0.0.0.0` | Reachable on all local interfaces (filtered by `is_trusted_peer_ip()`) | Set `server.bind_address` or restrict ports `8765`/`8766` via firewall | — |
 | One-way TLS + static bearer token | Not yet upgraded to mutual TLS (mTLS) | Use on trusted networks; revoke unused devices | [#78](https://github.com/HyperAfnan/Mconnect/issues/78) |
 | `EncryptedSharedPreferences` deprecated | Planned migration to Jetpack DataStore + Google Tink | None required today | [#77](https://github.com/HyperAfnan/Mconnect/issues/77) |
@@ -47,7 +48,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | Camera codec/resolution/FPS hardcoded to H.264 `1920x1080` @ `30fps` | No UI selector for `720p`/`480p`, `60fps`, or MJPEG | Use 5 GHz Wi-Fi or USB tethering for bandwidth | — |
 | Unvalidated `preferred_device`, `fps`, and `port` in `camera_start` | Invalid values fail in FFmpeg or bind calls | Use defaults from Android app | [#18](https://github.com/HyperAfnan/Mconnect/issues/18) |
 | Camera ingest listener exits on first bad connection & broadcasts `session_token` | Failed probe requires restarting camera stream | Restart camera from app | [#19](https://github.com/HyperAfnan/Mconnect/issues/19) |
-| IPv6 camera endpoint parsing breaks on bracketed addresses | Virtual camera connection fails over literal IPv6 endpoints | Connect via IPv4 LAN address | [#6](https://github.com/HyperAfnan/Mconnect/issues/6) |
 | `PhoneMicStreamer.stopStreaming()` / `PhoneCameraStreamer.stopStreaming()` races | Rare double-release on rapid toggle; lens switch drops custom res | Re-toggle mic/camera if it fails to restart | [#20](https://github.com/HyperAfnan/Mconnect/issues/20), [#30](https://github.com/HyperAfnan/Mconnect/issues/30) |
 | `OpusEncoderWrapper` drops/shifts frames on `INFO_OUTPUT_FORMAT_CHANGED` | Brief glitch at stream start | None | [#21](https://github.com/HyperAfnan/Mconnect/issues/21) |
 | Recordings use `/tmp/mconnect_recordings` without explicit `0700` & 1 s IDs | World-readable parent dir risk; back-to-back calls within 1 s collide | Avoid starting two recordings in the same second | [#23](https://github.com/HyperAfnan/Mconnect/issues/23), [#85](https://github.com/HyperAfnan/Mconnect/issues/85) |
@@ -72,7 +72,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | Unconditional `FLAG_KEEP_SCREEN_ON` & redundant `promoteForeground` calls | Extra battery usage while app stays foregrounded | Background or lock screen when not interacting | [#15](https://github.com/HyperAfnan/Mconnect/issues/15) |
 | Notification Privacy Mode leaks title/subtext; unbounded debounce cache | Sensitive notification preview text can appear on desktop | Disable notifications for sensitive apps in filter sheet | [#36](https://github.com/HyperAfnan/Mconnect/issues/36), [#41](https://github.com/HyperAfnan/Mconnect/issues/41), [#44](https://github.com/HyperAfnan/Mconnect/issues/44) |
 | D-Bus notification listener does not reconnect on bus restart; Mute App not persisted | Desktop mute rules reset on restart | Re-mute or configure `ignored_packages` in `config.toml` | [#39](https://github.com/HyperAfnan/Mconnect/issues/39), [#40](https://github.com/HyperAfnan/Mconnect/issues/40) |
-| `clipboard_get` wire response schema mismatch | Diverges from `protocol/v1.md` contract | Both sides currently interoperate; fix tracked | [#2](https://github.com/HyperAfnan/Mconnect/issues/2) |
 | Android clipboard echo hashes lack TTL; `set_clipboard` lacks utility timeout | Repeated identical copy may suppress until another copy | Copy a different value or re-paste | [#42](https://github.com/HyperAfnan/Mconnect/issues/42) |
 | `obs.rs` opens fresh WS every 3 s without timeouts; Niri-only window focus | Extra OBS log noise and no-op focus button outside Niri | Close OBS card/ignore focus button on other compositors | [#35](https://github.com/HyperAfnan/Mconnect/issues/35), [#47](https://github.com/HyperAfnan/Mconnect/issues/47), [#89](https://github.com/HyperAfnan/Mconnect/issues/89) |
 | `process_kill` has no confirmation dialog & blocks Tokio briefly | Accidental tap kills process immediately | Choose rows carefully | [#38](https://github.com/HyperAfnan/Mconnect/issues/38), [#45](https://github.com/HyperAfnan/Mconnect/issues/45) |

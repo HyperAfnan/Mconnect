@@ -132,8 +132,8 @@ pub async fn set_clipboard_with_limit(
     Err("Neither wl-copy nor xclip is available on host system".to_string())
 }
 
-/// Reads the current desktop clipboard contents.
-pub async fn get_clipboard() -> Result<String, String> {
+/// Reads the current desktop clipboard contents as a structured JSON object `{ text, timestamp }`.
+pub async fn get_clipboard_data() -> Result<serde_json::Value, String> {
     if is_command_available("wl-paste").await {
         let output = tokio::time::timeout(
             Duration::from_millis(800),
@@ -150,11 +150,10 @@ pub async fn get_clipboard() -> Result<String, String> {
                 .unwrap_or_default()
                 .as_millis() as u64;
 
-            let result = json!({
+            return Ok(json!({
                 "text": text,
                 "timestamp": now,
-            });
-            return Ok(result.to_string());
+            }));
         }
     }
 
@@ -174,11 +173,10 @@ pub async fn get_clipboard() -> Result<String, String> {
                 .unwrap_or_default()
                 .as_millis() as u64;
 
-            let result = json!({
+            return Ok(json!({
                 "text": text,
                 "timestamp": now,
-            });
-            return Ok(result.to_string());
+            }));
         }
     }
 
@@ -188,11 +186,15 @@ pub async fn get_clipboard() -> Result<String, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    let result = json!({
+    Ok(json!({
         "text": state.last_desktop_text,
         "timestamp": now,
-    });
-    Ok(result.to_string())
+    }))
+}
+
+/// Reads the current desktop clipboard contents encoded as a JSON string.
+pub async fn get_clipboard() -> Result<String, String> {
+    get_clipboard_data().await.map(|v| v.to_string())
 }
 
 /// Helper to determine if a set of MIME types contains password manager hints.
