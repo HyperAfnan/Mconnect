@@ -7,10 +7,8 @@ import Quickshell.Io
 Singleton {
     id: root
 
-    readonly property string stateFilePath: {
-        const runtime = Quickshell.env("XDG_RUNTIME_DIR") || "/run/user/1000";
-        return runtime + "/mconnect-state.json";
-    }
+    readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") || ""
+    readonly property string stateFilePath: runtimeDir.length > 0 ? (runtimeDir + "/mconnect-state.json") : ""
 
     property var stateData: ({})
     property string lastStateRaw: ""
@@ -19,7 +17,7 @@ Singleton {
         id: stateWatcher
         path: root.stateFilePath
         blockAllReads: true
-        watchChanges: true
+        watchChanges: root.runtimeDir.length > 0
         printErrors: false
         onFileChanged: root.reloadState()
     }
@@ -83,10 +81,8 @@ Singleton {
     property int pairingExpiresAt: 0
     property bool qrImageReady: false
 
-    readonly property string qrImagePath: {
-        const runtime = Quickshell.env("XDG_RUNTIME_DIR") || "/tmp";
-        return runtime + "/mconnect-qr.png";
-    }
+    readonly property string qrImagePath: runtimeDir.length > 0 ? (runtimeDir + "/mconnect-qr.png") : ""
+    property var pendingRevokeQueue: []
 
     // Reactive CLI error state (auto-dismisses after 10s)
     property string lastError: ""
@@ -195,15 +191,30 @@ Singleton {
     }
 
     CliProcess {
+        id: cancelPairingProc
+        actionLabel: "Cancel pairing"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
+        }
+    }
+
+    CliProcess {
         id: revokeProc
         actionLabel: "Revoke device"
         onSucceeded: {
             root.clearErrorIfAction(actionLabel);
-            root.refreshDevices();
+            if (!root.processNextRevoke()) {
+                root.refreshDevices();
+            }
         }
         onFailed: (label, err, code) => {
             root.reportError(label, err, code);
-            root.refreshDevices();
+            if (!root.processNextRevoke()) {
+                root.refreshDevices();
+            }
         }
     }
 
@@ -353,6 +364,7 @@ Singleton {
     }
 
     function reloadState() {
+        if (root.runtimeDir.length === 0) return;
         try {
             stateWatcher.reload();
             const raw = stateWatcher.text();
@@ -372,6 +384,10 @@ Singleton {
     }
 
     function startPairing(timeoutSeconds) {
+        if (root.runtimeDir.length === 0) {
+            root.reportError("Start pairing", "XDG_RUNTIME_DIR is not set; cannot store QR pairing image.", -1);
+            return;
+        }
         const timeout = timeoutSeconds || 60;
         root.qrImageReady = false;
         pairProc.run(["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"]);
@@ -381,10 +397,29 @@ Singleton {
         root.isPairing = false;
         root.pairingSession = null;
         root.pairingQrPayload = "";
+        root.pairingToken = "";
+        root.pairingExpiresAt = 0;
+        root.qrImageReady = false;
+        cancelPairingProc.run(["mconnect", "pair", "--cancel"]);
+    }
+
+    function processNextRevoke() {
+        if (revokeProc.running || root.pendingRevokeQueue.length === 0) return false;
+        const queue = root.pendingRevokeQueue.slice();
+        const nextId = queue.shift();
+        root.pendingRevokeQueue = queue;
+        return revokeProc.run(["mconnect", "devices", "--revoke", nextId, "--json"]);
     }
 
     function revokeDevice(deviceId) {
-        revokeProc.run(["mconnect", "devices", "--revoke", deviceId, "--json"]);
+        const id = (deviceId || "").trim();
+        if (id.length === 0) return;
+        if (root.pendingRevokeQueue.indexOf(id) === -1) {
+            const queue = root.pendingRevokeQueue.slice();
+            queue.push(id);
+            root.pendingRevokeQueue = queue;
+        }
+        root.processNextRevoke();
     }
 
     function approvePairing(requestId) {
@@ -424,7 +459,7 @@ Singleton {
     function pairWirelessAdb(code) {
         const sanitized = (code || "").trim();
         if (!/^\d{6}$/.test(sanitized)) return;
-        adbPairProc.run(["mconnect", "adb", "pair", sanitized]);
+        adbPairProc.run(["mconnect", "adb", "pair", "--stdin"], sanitized + "\n");
     }
 
     function startScreenShare() {
@@ -463,7 +498,11 @@ Singleton {
     }
 
     Component.onCompleted: {
-        reloadState();
+        if (root.runtimeDir.length === 0) {
+            root.reportError("Runtime directory", "XDG_RUNTIME_DIR is not set; daemon state and QR pairing are unavailable.", -1);
+        } else {
+            reloadState();
+        }
         refreshDevices();
     }
 }

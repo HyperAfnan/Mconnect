@@ -15,6 +15,16 @@ Rectangle {
     border.color: Theme.withAlpha(Theme.outline, 0.15)
     border.width: 1
 
+    function formatCameraBadge(res) {
+        const raw = (res || "").trim();
+        if (raw === "1920x1080") return "LIVE 1080p";
+        if (raw === "1280x720") return "LIVE 720p";
+        if (raw === "3840x2160") return "LIVE 4K";
+        const m = raw.match(/^\d+x(\d+)$/);
+        if (m) return "LIVE " + m[1] + "p";
+        return raw.length > 0 ? ("LIVE " + raw) : "LIVE";
+    }
+
     ColumnLayout {
         id: col
         anchors.fill: parent
@@ -68,7 +78,7 @@ Rectangle {
                     StyledText {
                         id: camText
                         anchors.centerIn: parent
-                        text: MConnectService.cameraActive ? "LIVE 1080p" : "STANDBY"
+                        text: MConnectService.cameraActive ? root.formatCameraBadge(MConnectService.cameraResolution) : "STANDBY"
                         font.pixelSize: Theme.fontSizeSmall - 2
                         font.weight: Font.Bold
                         color: MConnectService.cameraActive ? Theme.surface : Theme.surfaceVariantText
@@ -326,6 +336,7 @@ Rectangle {
                     Rectangle {
                         visible: MConnectService.connected
                         enabled: !adbRow.isBusy
+                        opacity: enabled ? 1.0 : 0.45
                         radius: 4
                         color: MConnectService.adbConnected
                             ? Theme.withAlpha(Theme.error, 0.16)
@@ -344,7 +355,7 @@ Rectangle {
 
                         MouseArea {
                             anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
+                            cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
                                 if (MConnectService.adbConnected) {
                                     MConnectService.disconnectWirelessAdb();
@@ -514,6 +525,7 @@ Rectangle {
                     Rectangle {
                         visible: MConnectService.connected || MConnectService.screenShareActive
                         enabled: !screenRow.isBusy
+                        opacity: enabled ? 1.0 : 0.45
                         radius: 4
                         color: MConnectService.screenShareActive
                             ? Theme.withAlpha(Theme.error, 0.16)
@@ -532,7 +544,7 @@ Rectangle {
 
                         MouseArea {
                             anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
+                            cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                             onClicked: {
                                 if (MConnectService.screenShareActive) {
                                     MConnectService.stopScreenShare();

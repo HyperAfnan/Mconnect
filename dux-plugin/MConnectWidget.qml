@@ -109,6 +109,50 @@ PluginComponent {
         }
     }
 
+    component BarToggleButton: Rectangle {
+        id: btn
+        property string iconName: ""
+        property bool active: false
+        property bool danger: false
+        property string tooltipText: ""
+        signal clicked()
+
+        radius: 5
+        color: {
+            if (btn.active) {
+                return Theme.withAlpha(btn.danger ? Theme.error : Theme.success, btnMouse.containsMouse ? 0.30 : 0.20);
+            }
+            return btnMouse.containsMouse ? Theme.withAlpha(Theme.widgetIconColor, 0.14) : "transparent";
+        }
+        implicitWidth: Math.max(24, Theme.barIconSize(root.barThickness, 6))
+        implicitHeight: Math.max(24, Theme.barIconSize(root.barThickness, 6))
+
+        DIcon {
+            anchors.centerIn: parent
+            name: btn.iconName
+            size: Theme.barIconSize(root.barThickness, -4)
+            color: {
+                if (btn.active) return btn.danger ? Theme.error : Theme.success;
+                return btnMouse.containsMouse ? Theme.widgetIconColor : Theme.withAlpha(Theme.widgetIconColor, 0.65);
+            }
+        }
+
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: mouse => {
+                mouse.accepted = true;
+                btn.clicked();
+            }
+        }
+
+        ToolTip.visible: btnMouse.containsMouse && btn.tooltipText.length > 0
+        ToolTip.text: btn.tooltipText
+        ToolTip.delay: 350
+    }
+
     // ─────────────────────────────────────────────────────────────
     // Horizontal Bar Pill (Top Bar / Panel)
     // ─────────────────────────────────────────────────────────────
@@ -164,106 +208,61 @@ PluginComponent {
                 Layout.alignment: Qt.AlignVCenter
             }
 
-            // Screen Share Badge (when scrcpy screen sharing is active)
-            DIcon {
-                visible: MConnectService.screenShareActive
-                name: "screen_share"
-                size: Theme.barIconSize(root.barThickness, -4)
-                color: Theme.success
+            // Screen Share Toggle Button on Bar
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.screenShareActive
+                active: MConnectService.screenShareActive
+                iconName: MConnectService.screenShareActive ? "stop_screen_share" : "screen_share"
+                tooltipText: MConnectService.screenShareActive ? "Stop Screen Share" : "Start Screen Share"
                 Layout.alignment: Qt.AlignVCenter
+                onClicked: {
+                    if (MConnectService.screenShareActive) MConnectService.stopScreenShare();
+                    else MConnectService.startScreenShare();
+                }
             }
 
-            // Wireless ADB Badge (when wireless debugging is connected)
-            DIcon {
-                visible: MConnectService.adbConnected
-                name: "developer_mode"
-                size: Theme.barIconSize(root.barThickness, -4)
-                color: Theme.success
+            // Wireless ADB Toggle Button on Bar
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.adbConnected
+                active: MConnectService.adbConnected
+                iconName: "developer_mode"
+                tooltipText: MConnectService.adbConnected ? "Disconnect Wireless ADB" : "Connect Wireless ADB"
                 Layout.alignment: Qt.AlignVCenter
+                onClicked: {
+                    if (MConnectService.adbConnected) MConnectService.disconnectWirelessAdb();
+                    else MConnectService.connectWirelessAdb();
+                }
             }
 
             // Camera Toggle Button on Bar
-            Rectangle {
+            BarToggleButton {
                 visible: MConnectService.connected || MConnectService.cameraActive
-                radius: 4
-                color: MConnectService.cameraActive
-                    ? Theme.withAlpha(Theme.success, 0.2)
-                    : "transparent"
-                implicitWidth: Theme.barIconSize(root.barThickness, 2)
-                implicitHeight: Theme.barIconSize(root.barThickness, 2)
+                active: MConnectService.cameraActive
+                iconName: MConnectService.cameraActive ? "videocam" : "videocam_off"
+                tooltipText: MConnectService.cameraActive ? "Stop Virtual Camera" : "Start Virtual Camera"
                 Layout.alignment: Qt.AlignVCenter
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: MConnectService.cameraActive ? "videocam" : "videocam_off"
-                    size: Theme.barIconSize(root.barThickness, -4)
-                    color: MConnectService.cameraActive ? Theme.success : Theme.withAlpha(Theme.widgetIconColor, 0.65)
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: mouse => {
-                        mouse.accepted = true;
-                        MConnectService.toggleCamera();
-                    }
-                }
+                onClicked: MConnectService.toggleCamera()
             }
 
             // Mic Toggle Button on Bar
-            Rectangle {
+            BarToggleButton {
                 visible: MConnectService.connected || MConnectService.micActive
-                radius: 4
-                color: MConnectService.micActive
-                    ? Theme.withAlpha(Theme.success, 0.2)
-                    : "transparent"
-                implicitWidth: Theme.barIconSize(root.barThickness, 2)
-                implicitHeight: Theme.barIconSize(root.barThickness, 2)
+                active: MConnectService.micActive
+                iconName: MConnectService.micActive ? "mic" : "mic_off"
+                tooltipText: MConnectService.micActive ? "Stop Phone Mic" : "Start Phone Mic"
                 Layout.alignment: Qt.AlignVCenter
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: MConnectService.micActive ? "mic" : "mic_off"
-                    size: Theme.barIconSize(root.barThickness, -4)
-                    color: MConnectService.micActive ? Theme.success : Theme.withAlpha(Theme.widgetIconColor, 0.65)
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: mouse => {
-                        mouse.accepted = true;
-                        MConnectService.toggleMic();
-                    }
-                }
+                onClicked: MConnectService.toggleMic()
             }
 
             // Recording Toggle Button on Bar
-            Rectangle {
+            BarToggleButton {
                 visible: MConnectService.connected || MConnectService.recordingActive
-                radius: 4
-                color: MConnectService.recordingActive
-                    ? Theme.withAlpha(Theme.error, 0.22)
-                    : "transparent"
-                implicitWidth: Theme.barIconSize(root.barThickness, 2)
-                implicitHeight: Theme.barIconSize(root.barThickness, 2)
+                active: MConnectService.recordingActive
+                danger: true
+                iconName: "fiber_manual_record"
+                tooltipText: MConnectService.recordingActive ? "Stop Recording" : "Start Recording"
                 Layout.alignment: Qt.AlignVCenter
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "fiber_manual_record"
-                    size: Theme.barIconSize(root.barThickness, -4)
-                    color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.widgetIconColor, 0.65)
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: mouse => {
-                        mouse.accepted = true;
-                        MConnectService.toggleRecord();
-                    }
-                }
+                onClicked: MConnectService.toggleRecord()
             }
         }
     }
@@ -297,6 +296,67 @@ PluginComponent {
                     return Theme.withAlpha(Theme.widgetIconColor, 0.4);
                 }
                 Layout.alignment: Qt.AlignHCenter
+            }
+
+            Rectangle {
+                visible: MConnectService.hasError
+                width: 6
+                height: 6
+                radius: 3
+                color: Theme.error
+                Layout.alignment: Qt.AlignHCenter
+            }
+
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.screenShareActive
+                active: MConnectService.screenShareActive
+                iconName: MConnectService.screenShareActive ? "stop_screen_share" : "screen_share"
+                tooltipText: MConnectService.screenShareActive ? "Stop Screen Share" : "Start Screen Share"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: {
+                    if (MConnectService.screenShareActive) MConnectService.stopScreenShare();
+                    else MConnectService.startScreenShare();
+                }
+            }
+
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.adbConnected
+                active: MConnectService.adbConnected
+                iconName: "developer_mode"
+                tooltipText: MConnectService.adbConnected ? "Disconnect Wireless ADB" : "Connect Wireless ADB"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: {
+                    if (MConnectService.adbConnected) MConnectService.disconnectWirelessAdb();
+                    else MConnectService.connectWirelessAdb();
+                }
+            }
+
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.cameraActive
+                active: MConnectService.cameraActive
+                iconName: MConnectService.cameraActive ? "videocam" : "videocam_off"
+                tooltipText: MConnectService.cameraActive ? "Stop Virtual Camera" : "Start Virtual Camera"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: MConnectService.toggleCamera()
+            }
+
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.micActive
+                active: MConnectService.micActive
+                iconName: MConnectService.micActive ? "mic" : "mic_off"
+                tooltipText: MConnectService.micActive ? "Stop Phone Mic" : "Start Phone Mic"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: MConnectService.toggleMic()
+            }
+
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.recordingActive
+                active: MConnectService.recordingActive
+                danger: true
+                iconName: "fiber_manual_record"
+                tooltipText: MConnectService.recordingActive ? "Stop Recording" : "Start Recording"
+                Layout.alignment: Qt.AlignHCenter
+                onClicked: MConnectService.toggleRecord()
             }
         }
     }

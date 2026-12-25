@@ -70,6 +70,9 @@ enum Commands {
         /// List currently pending pairing requests
         #[arg(long)]
         list_pending: bool,
+        /// Cancel active pairing session and remove temporary pairing artifacts
+        #[arg(long)]
+        cancel: bool,
     },
     /// List or manage trusted paired devices
     Devices {
@@ -308,7 +311,30 @@ async fn main() -> ExitCode {
                 approve,
                 deny,
                 list_pending,
+                cancel,
             } => {
+                if cancel {
+                    let runtime_dir = dirs::runtime_dir().or_else(|| {
+                        std::env::var_os("XDG_RUNTIME_DIR")
+                            .filter(|v| !v.is_empty())
+                            .map(PathBuf::from)
+                    });
+                    match cleanup_pairing_artifacts(&config_dir, runtime_dir.as_deref()) {
+                        Ok(removed) => {
+                            if json {
+                                println!("{}", serde_json::json!({ "status": "ok", "removed": removed }));
+                            } else {
+                                println!("Pairing artifacts cleaned up.");
+                            }
+                            return ExitCode::SUCCESS;
+                        }
+                        Err(e) => {
+                            eprintln!("Failed to cancel pairing: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+
                 if list_pending {
                     match send_control_command(serde_json::json!({ "action": "list_pending" })).await {
                         Ok(resp) => {
@@ -938,4 +964,79 @@ async fn wait_for_sigterm() {
 #[cfg(not(unix))]
 async fn wait_for_sigterm() {
     std::future::pending::<()>().await;
+}
+
+fn remove_regular_file_no_symlink(path: &std::path::Path) -> Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Failed to inspect {}: {e}", path.display())),
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(format!("Refusing to remove non-regular or symlinked file: {}", path.display()));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Failed to remove {}: {e}", path.display())),
+    }
+}
+
+/// Removes `active_pairing.json` from `config_dir` and `mconnect-qr.png` from `runtime_dir` (if provided).
+fn cleanup_pairing_artifacts(
+    config_dir: &std::path::Path,
+    runtime_dir: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
+    let mut removed = Vec::new();
+    let pairing_file = config_dir.join(PairingSession::FILE_NAME);
+    if remove_regular_file_no_symlink(&pairing_file)? {
+        removed.push(PairingSession::FILE_NAME.to_string());
+    }
+    if let Some(rt) = runtime_dir {
+        let qr_file = rt.join("mconnect-qr.png");
+        if remove_regular_file_no_symlink(&qr_file)? {
+            removed.push("mconnect-qr.png".to_string());
+        }
+    }
+    Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cleanup_pairing_artifacts_removes_regular_files_and_rejects_symlinks() {
+        let root = std::env::temp_dir().join(format!("mconnect-cancel-{}", uuid::Uuid::new_v4()));
+        let cfg_dir = root.join("cfg");
+        let rt_dir = root.join("rt");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        let pairing_file = cfg_dir.join(PairingSession::FILE_NAME);
+        let qr_file = rt_dir.join("mconnect-qr.png");
+        std::fs::write(&pairing_file, b"{}").unwrap();
+        std::fs::write(&qr_file, b"png").unwrap();
+
+        let removed = cleanup_pairing_artifacts(&cfg_dir, Some(&rt_dir)).unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(!pairing_file.exists());
+        assert!(!qr_file.exists());
+
+        // Idempotent when already absent
+        let removed_again = cleanup_pairing_artifacts(&cfg_dir, Some(&rt_dir)).unwrap();
+        assert!(removed_again.is_empty());
+
+        #[cfg(unix)]
+        {
+            let target = root.join("target.txt");
+            std::fs::write(&target, b"keep").unwrap();
+            std::os::unix::fs::symlink(&target, &qr_file).unwrap();
+            let err = cleanup_pairing_artifacts(&cfg_dir, Some(&rt_dir)).unwrap_err();
+            assert!(err.contains("symlink"));
+            assert!(target.exists(), "symlink target must remain intact");
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

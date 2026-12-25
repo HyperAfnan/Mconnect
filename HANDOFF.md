@@ -1,11 +1,42 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 03:54:00 IST (Fixed Wireless ADB Spaced mDNS Names, Stale Port Fallback & Retry Race)
+2026-12-26 04:20:30 IST (Fixed All Remaining Dux Plugin Issues: `#49`, `#51`, `#52`, `#53`, `#88`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`, closed), W2-B01 (`#17`, closed), W4-B01 (`#48`, closed), W4-B03 (`#50`, closed), Wireless ADB spaced mDNS/stale port fallback (fixed & deployed locally)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`, `#50` closed): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B02..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B02, W4-B04..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`, local), W4-B03 (`#50`), W4-B04 (`#51`, local), W4-B05 (`#52`, local), W4-B06 (`#53`, local), A12 (`#88`, local), `#92`**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (`#1`, `#17`, `#48`, `#50`, `#92` closed; `#49`, `#51`, `#52`, `#53`, `#88` fixed locally).
+
+## 🧩 Session 2026-12-26 (69) [04:20 IST] — Fixed All Remaining Dux Issues (`#49`, `#51`, `#52`, `#53`, `#88`)
+
+**Current State:**
+- Fixed `#49`, `#51`, `#52`, `#53`, and umbrella `#88` locally; deployed `~/.local/bin/mconnect` (0 release warnings); reloaded live DMS plugin (**`PLUGIN_RELOAD_SUCCESS: mconnect` / `mconnect [loaded]`**). Not committed/pushed yet.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **92 passed, 0 failed, 1 ignored** (including `test_cleanup_pairing_artifacts_removes_regular_files_and_rejects_symlinks`).
+  - `cargo clippy --all-targets --locked`: exit `0`; `cargo build --release --locked`: **0 warnings** (`42.52s`).
+  - `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: **0 errors**.
+  - Live Quickshell tests: `#49` passed `["adb", "pair", "--stdin"]` with `123456` on stdin only (never argv); `#51` `cancelPairing()` invoked `pair --cancel` and unset `XDG_RUNTIME_DIR` yielded empty paths + `hasError=true` (no `/run/user/1000` or `/tmp` fallback); `#52` drained rapid `revokeDevice("dev-alpha")` + `revokeDevice("dev-beta")` sequentially.
+  - Live daemon test: `mconnect pair --timeout 15 --qr-file $XDG_RUNTIME_DIR/mconnect-qr.png --json` → `mconnect pair --cancel --json` printed `{"removed":["active_pairing.json","mconnect-qr.png"],"status":"ok"}` and removed both files.
+
+**Recent Changes:**
+1. **`linux/mconnect/src/main.rs` (`#51`):** Added `mconnect pair --cancel` with symlink-safe `cleanup_pairing_artifacts()` / `remove_regular_file_no_symlink()` removing `active_pairing.json` and `$XDG_RUNTIME_DIR/mconnect-qr.png` (plus unit test).
+2. **`dux-plugin/services/CliProcess.qml` (`#49`, `#88`):** Added `pendingStdin`, dynamic `stdinEnabled`, and `run(args, stdinData)` writing stdin payload via `Process.write()` on start and clearing buffers/stdin on exit without logging secrets.
+3. **`dux-plugin/services/MConnectService.qml` (`#49`, `#51`, `#52`, `#88`):**
+   - `pairWirelessAdb()` now calls `adbPairProc.run(["mconnect", "adb", "pair", "--stdin"], sanitized + "\n")`.
+   - Removed `/run/user/1000` and `/tmp` fallbacks; derives `stateFilePath`/`qrImagePath` strictly from `XDG_RUNTIME_DIR` and reports an error when unset.
+   - Added `cancelPairingProc` calling `["mconnect", "pair", "--cancel"]` on cancel/close/expiry/post-pair success.
+   - Added FIFO `pendingRevokeQueue` + `processNextRevoke()` so rapid `revokeDevice()` calls execute sequentially without overwriting `command`.
+4. **`dux-plugin/components/HardwareStatusCard.qml` (`#53`):** Added `formatCameraBadge()` replacing hardcoded `"LIVE 1080p"`; added `opacity: enabled ? 1.0 : 0.45` and dynamic `cursorShape` on ADB Connect and Screen Share Start buttons.
+5. **`dux-plugin/MConnectWidget.qml` (`#53`):** Added inline `BarToggleButton` with enlarged hit target (`max(24, barIconSize+6)`), hover tint, and `ToolTip`; made Screen Share & Wireless ADB clickable toggles on `horizontalBarPill`; brought full 5-toggle + error-dot parity to `verticalBarPill`.
+
+**Decisions & Rationales:**
+- User confirmed: (1) Rust `mconnect pair --cancel` cleanup, (2) all 5 quick toggles on both horizontal and vertical bars, (3) closing `#88` alongside `#49`/`#51`/`#52`/`#53` (keeping per-action `CliProcess` instances for concurrency).
+
+**Next Steps:**
+1. Commit/push with `Fixes #49`, `Fixes #51`, `Fixes #52`, `Fixes #53`, `Fixes #88` and verify all 5 close on GitHub.
+2. Move on to next `severity:high` batch (`#3`, `#4`, `#7`–`#10`, `#18`, `#19`, `#23`, `#32`, `#36`, `#37`).
+
+---
 
 ## 📡 Session 2026-12-26 (68) [03:54 IST] — Fixed Wireless ADB Spaced mDNS Names, Stale Port Fallback & Retry Race
 
