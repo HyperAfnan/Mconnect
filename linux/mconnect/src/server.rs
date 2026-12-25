@@ -19,6 +19,8 @@ use uuid::Uuid;
 pub enum ServerError {
     #[error("I/O error binding TCP server: {0}")]
     Io(#[from] std::io::Error),
+    #[error("TLS initialization failed: {0}")]
+    Tls(String),
 }
 
 /// Validates whether a peer IP belongs to a private LAN, link-local, or loopback network.
@@ -306,6 +308,23 @@ impl DeckServer {
         identity: Arc<DeviceIdentity>,
         config_dir: PathBuf,
     ) -> Result<Self, ServerError> {
+        let (tls_acceptor, cert_fingerprint) = if config.server.tls_enabled {
+            let ident = crate::tls::load_or_generate_tls_identity(
+                &config_dir,
+                &config.device.resolved_name(),
+            )
+            .map_err(|e| ServerError::Tls(e.to_string()))?;
+            info!(
+                fingerprint = %ident.cert_fingerprint_sha256,
+                "TLS encryption active; certificate fingerprint loaded"
+            );
+            let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
+            crate::actions::camera::set_camera_tls_acceptor(Some(acceptor.clone()));
+            (Some(acceptor), Some(ident.cert_fingerprint_sha256))
+        } else {
+            (None, None)
+        };
+
         let bind_addr = format!("{}:{}", config.server.bind_address, config.server.port);
         let listener = TcpListener::bind(&bind_addr).await?;
 
@@ -313,23 +332,6 @@ impl DeckServer {
         let mtime = std::fs::metadata(&trusted_path).ok().and_then(|m| m.modified().ok());
         let (event_tx, _) = broadcast::channel(64);
         let (disconnect_tx, _) = broadcast::channel(16);
-
-        let (tls_acceptor, cert_fingerprint) = if config.server.tls_enabled {
-            match crate::tls::load_or_generate_tls_identity(&config_dir, &config.device.resolved_name()) {
-                Ok(ident) => {
-                    info!(fingerprint = %ident.cert_fingerprint_sha256, "TLS encryption active; certificate fingerprint loaded");
-                    let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
-                    crate::actions::camera::set_camera_tls_acceptor(Some(acceptor.clone()));
-                    (Some(acceptor), Some(ident.cert_fingerprint_sha256))
-                }
-                Err(e) => {
-                    warn!(error = %e, "Failed to load/generate TLS identity; running in plaintext");
-                    (None, None)
-                }
-            }
-        } else {
-            (None, None)
-        };
 
         let state = Arc::new(ServerState {
             identity,
@@ -627,6 +629,27 @@ async fn handle_connection(
     res
 }
 
+async fn reject_auth_and_close(
+    ws: &mut tokio_tungstenite::WebSocketStream<MaybeTlsStream>,
+    state: &ServerState,
+    peer_ip: IpAddr,
+    code: &str,
+    message: &str,
+    record_failure: bool,
+) {
+    if record_failure {
+        let delay_ms = state.record_auth_failure(peer_ip).await;
+        if delay_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(5000))).await;
+        }
+    }
+    let err = WireMessage::auth_error(code, message);
+    if let Ok(json) = serde_json::to_string(&err) {
+        let _ = ws.send(Message::Text(json.into())).await;
+    }
+    let _ = ws.close(None).await;
+}
+
 async fn run_ws_session(
     stream: MaybeTlsStream,
     peer_addr: SocketAddr,
@@ -648,7 +671,10 @@ async fn run_ws_session(
         "WebSocket handshake completed"
     );
 
-    let mut event_rx = state.event_tx.subscribe();
+    // Subscribe to event_tx only after authentication so idle unauthenticated sockets
+    // never trigger host polling in metrics.rs or audio_router.rs.
+    let mut event_rx: Option<broadcast::Receiver<WireMessage>> =
+        authenticated_device_id.as_ref().map(|_| state.event_tx.subscribe());
     let mut disconnect_rx = state.disconnect_tx.subscribe();
     let idle_sleep = tokio::time::sleep(WS_IDLE_TIMEOUT);
     tokio::pin!(idle_sleep);
@@ -671,11 +697,24 @@ async fn run_ws_session(
                     break;
                 }
             }
-            // Outgoing broadcast events
-            Ok(event_msg) = event_rx.recv() => {
-                if authenticated_device_id.is_some() {
-                    let json = serde_json::to_string(&event_msg)?;
-                    ws.send(Message::Text(json.into())).await?;
+            // Outgoing broadcast events (subscribed only after authentication)
+            event_res = async {
+                match event_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match event_res {
+                    Ok(event_msg) => {
+                        let json = serde_json::to_string(&event_msg)?;
+                        ws.send(Message::Text(json.into())).await?;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(peer = %peer_addr, skipped, "Event receiver lagged; continuing session");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        event_rx = None;
+                    }
                 }
             }
             // Incoming client messages
@@ -708,6 +747,18 @@ async fn run_ws_session(
                             Ok(w) => w,
                             Err(e) => {
                                 warn!(peer = %peer_addr, error = %e, "Invalid JSON message received");
+                                if authenticated_device_id.is_none() {
+                                    reject_auth_and_close(
+                                        &mut ws,
+                                        &state,
+                                        peer_addr.ip(),
+                                        "INVALID_PAYLOAD",
+                                        "Malformed JSON message",
+                                        true,
+                                    )
+                                    .await;
+                                    break;
+                                }
                                 continue;
                             }
                         };
@@ -723,15 +774,39 @@ async fn run_ws_session(
                                     warn!(peer = %peer_addr, "Pair request rejected: IP locked out due to repeated failures");
                                     let err = WireMessage::auth_error("TOO_MANY_REQUESTS", "Too many failed attempts. Temporary lockout in effect.");
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    let _ = ws.close(None).await;
                                     break;
                                 }
 
                                 let payload: PairRequestPayload = match wire.payload {
-                                    Some(p) => serde_json::from_value(p)?,
+                                    Some(p) => match serde_json::from_value(p) {
+                                        Ok(parsed) => parsed,
+                                        Err(e) => {
+                                            warn!(peer = %peer_addr, error = %e, "Malformed pair_request payload");
+                                            reject_auth_and_close(
+                                                &mut ws,
+                                                &state,
+                                                peer_addr.ip(),
+                                                "INVALID_PAYLOAD",
+                                                "Invalid pair request payload",
+                                                true,
+                                            )
+                                            .await;
+                                            break;
+                                        }
+                                    },
                                     None => {
-                                        let err = WireMessage::auth_error("INVALID_PAYLOAD", "Missing pair payload");
-                                        ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
-                                        continue;
+                                        warn!(peer = %peer_addr, "Missing pair_request payload");
+                                        reject_auth_and_close(
+                                            &mut ws,
+                                            &state,
+                                            peer_addr.ip(),
+                                            "INVALID_PAYLOAD",
+                                            "Missing pair payload",
+                                            true,
+                                        )
+                                        .await;
+                                        break;
                                     }
                                 };
 
@@ -824,9 +899,16 @@ async fn run_ws_session(
 
                                     if !is_approved {
                                         warn!(device = %payload.device_name, "Pairing was rejected or timed out by desktop operator");
-                                        let reply = WireMessage::auth_error("PAIRING_DENIED", "Pairing request was not approved by the desktop operator");
-                                        ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
-                                        continue;
+                                        reject_auth_and_close(
+                                            &mut ws,
+                                            &state,
+                                            peer_addr.ip(),
+                                            "PAIRING_DENIED",
+                                            "Pairing request was not approved by the desktop operator",
+                                            false,
+                                        )
+                                        .await;
+                                        break;
                                     }
 
                                     let permanent_token = format!("{}-{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -862,6 +944,7 @@ async fn run_ws_session(
                                     let reply = WireMessage::pair_response(wire.id, "approved", &permanent_token);
                                     ws.send(Message::Text(serde_json::to_string(&reply)?.into())).await?;
                                     *authenticated_device_id = Some(payload.device_id.clone());
+                                    event_rx = Some(state.event_tx.subscribe());
 
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
@@ -877,13 +960,16 @@ async fn run_ws_session(
                                     );
                                     ws.send(Message::Text(serde_json::to_string(&welcome)?.into())).await?;
                                 } else {
-                                    let delay_ms = state.record_auth_failure(peer_addr.ip()).await;
-                                    if delay_ms > 0 {
-                                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(5000))).await;
-                                    }
                                     warn!(peer = %peer_addr, "Pairing token rejected or expired");
-                                    let err = WireMessage::auth_error("TOKEN_EXPIRED", "Pairing token is invalid or has expired");
-                                    ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    reject_auth_and_close(
+                                        &mut ws,
+                                        &state,
+                                        peer_addr.ip(),
+                                        "TOKEN_EXPIRED",
+                                        "Pairing token is invalid or has expired",
+                                        true,
+                                    )
+                                    .await;
                                     break;
                                 }
                             }
@@ -892,14 +978,38 @@ async fn run_ws_session(
                                     warn!(peer = %peer_addr, "Hello authentication rejected: IP locked out due to repeated failures");
                                     let err = WireMessage::auth_error("TOO_MANY_REQUESTS", "Too many failed attempts. Temporary lockout in effect.");
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                    let _ = ws.close(None).await;
                                     break;
                                 }
 
                                 let payload: HelloPayload = match wire.payload {
-                                    Some(p) => serde_json::from_value(p)?,
+                                    Some(p) => match serde_json::from_value(p) {
+                                        Ok(parsed) => parsed,
+                                        Err(e) => {
+                                            warn!(peer = %peer_addr, error = %e, "Malformed hello payload");
+                                            reject_auth_and_close(
+                                                &mut ws,
+                                                &state,
+                                                peer_addr.ip(),
+                                                "INVALID_PAYLOAD",
+                                                "Invalid hello payload",
+                                                true,
+                                            )
+                                            .await;
+                                            break;
+                                        }
+                                    },
                                     None => {
-                                        let err = WireMessage::auth_error("INVALID_PAYLOAD", "Missing hello payload");
-                                        ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
+                                        warn!(peer = %peer_addr, "Missing hello payload");
+                                        reject_auth_and_close(
+                                            &mut ws,
+                                            &state,
+                                            peer_addr.ip(),
+                                            "INVALID_PAYLOAD",
+                                            "Missing hello payload",
+                                            true,
+                                        )
+                                        .await;
                                         break;
                                     }
                                 };
@@ -921,6 +1031,7 @@ async fn run_ws_session(
                                 if is_trusted {
                                     state.record_auth_success(&peer_addr.ip()).await;
                                     *authenticated_device_id = Some(payload.device_id.clone());
+                                    event_rx = Some(state.event_tx.subscribe());
                                     crate::runtime_state::set_client_connected(
                                         payload.device_id.clone(),
                                         payload.client_name.clone(),
@@ -1382,5 +1493,239 @@ mod tests {
         assert_eq!(err_json["payload"]["code"], "PAYLOAD_TOO_LARGE");
 
         server_task2.await.unwrap();
+    }
+
+    fn make_test_server_state(config: Config, config_dir: PathBuf, trusted: TrustedDevices) -> Arc<ServerState> {
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, _) = broadcast::channel(16);
+        Arc::new(ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(config),
+            config_dir,
+            trusted: Mutex::new(trusted),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: None,
+            pending_pairings: Mutex::new(HashMap::new()),
+        })
+    }
+
+    #[tokio::test]
+    async fn test_bind_fails_closed_when_tls_identity_is_invalid() {
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-tls-fail-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        // Make cert.pem and key.pem directories so load_or_generate_tls_identity deterministically
+        // returns Err even under privileged users or permissive filesystems.
+        std::fs::create_dir(temp_dir.join(crate::tls::CERT_FILE_NAME)).unwrap();
+        std::fs::create_dir(temp_dir.join(crate::tls::KEY_FILE_NAME)).unwrap();
+
+        let mut config = Config::default();
+        config.server.tls_enabled = true;
+        config.server.bind_address = "127.0.0.1".to_string();
+        config.server.port = 0;
+
+        let res = DeckServer::bind(
+            Arc::new(config),
+            Arc::new(DeviceIdentity::new()),
+            temp_dir.clone(),
+        )
+        .await;
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        assert!(
+            matches!(res, Err(ServerError::Tls(_))),
+            "expected ServerError::Tls when TLS identity cannot be loaded"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_malformed_unauth_json_and_payloads_return_auth_error_close_and_rate_limit() {
+        let state = make_test_server_state(
+            Config::default(),
+            PathBuf::from("/tmp"),
+            TrustedDevices::default(),
+        );
+
+        let bad_messages = vec![
+            "{not-json".to_string(),
+            serde_json::json!({ "type": "pair_request", "id": "pr-1" }).to_string(),
+            serde_json::json!({ "type": "pair_request", "id": "pr-2", "payload": { "bad": 1 } }).to_string(),
+            serde_json::json!({ "type": "hello", "id": "h-1" }).to_string(),
+            serde_json::json!({ "type": "hello", "id": "h-2", "payload": { "protocol_version": "wrong" } }).to_string(),
+        ];
+
+        for (idx, raw) in bad_messages.into_iter().enumerate() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server_state = Arc::clone(&state);
+            let server_task = tokio::spawn(async move {
+                let (stream, peer) = listener.accept().await.unwrap();
+                let mut auth_id = None;
+                let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+            });
+
+            let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+            client.send(Message::Text(raw.into())).await.unwrap();
+
+            let err_msg = client
+                .next()
+                .await
+                .unwrap_or_else(|| panic!("case {idx}: expected auth_error"))
+                .unwrap_or_else(|e| panic!("case {idx}: expected valid ws msg, got {e}"));
+            let err_json: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+            assert_eq!(err_json["type"], "auth_error", "case {idx}: {err_json}");
+            assert_eq!(err_json["payload"]["code"], "INVALID_PAYLOAD", "case {idx}: {err_json}");
+
+            // Server must initiate close immediately after auth_error
+            match client.next().await {
+                None | Some(Ok(Message::Close(_))) => {}
+                other => panic!("case {idx}: expected socket close, got {other:?}"),
+            }
+
+            server_task.await.unwrap();
+        }
+
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let failures = state.auth_failures.lock().await;
+        assert_eq!(failures.get(&loopback).map(|(c, _)| *c), Some(5));
+    }
+
+    #[tokio::test]
+    async fn test_denied_pairing_sends_auth_error_and_closes_socket() {
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-deny-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let mut config = Config::default();
+        config.security.require_approval = true;
+        config.security.pairing_timeout_secs = 2;
+
+        let state = make_test_server_state(config, temp_dir.clone(), TrustedDevices::default());
+        let session = PairingSession::new(
+            "127.0.0.1:0".to_string(),
+            Uuid::new_v4(),
+            "daemon-test".to_string(),
+            60,
+            None,
+        );
+        let token = session.payload.pairing_token.clone();
+        *state.active_pairing.lock().await = Some(session);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let mut auth_id = None;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+        });
+
+        // Explicitly deny as soon as pending request is registered (avoids waiting full timeout)
+        let deny_state = Arc::clone(&state);
+        let deny_task = tokio::spawn(async move {
+            for _ in 0..50 {
+                if deny_state.resolve_first_pending_pairing(false).await.is_some() {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            false
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let req = serde_json::json!({
+            "type": "pair_request",
+            "id": "pr-deny-1",
+            "payload": {
+                "pairing_token": token,
+                "device_id": "dev-deny",
+                "device_name": "Test Phone"
+            }
+        });
+        client.send(Message::Text(req.to_string().into())).await.unwrap();
+
+        let reply = client.next().await.expect("expected auth_error").expect("valid ws frame");
+        let reply_json: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(reply_json["type"], "auth_error");
+        assert_eq!(reply_json["payload"]["code"], "PAIRING_DENIED");
+
+        match client.next().await {
+            None | Some(Ok(Message::Close(_))) => {}
+            other => panic!("expected socket close after PAIRING_DENIED, got {other:?}"),
+        }
+
+        assert!(deny_task.await.unwrap());
+        server_task.await.unwrap();
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_event_rx_subscribed_only_after_auth() {
+        let mut trusted = TrustedDevices::default();
+        trusted.add_or_update(PairedDevice {
+            device_id: "dev-auth".to_string(),
+            device_name: "Auth Phone".to_string(),
+            auth_token: "tok-auth".to_string(),
+            paired_at_unix_secs: 1000,
+        });
+
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-event-gate-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let state = make_test_server_state(Config::default(), temp_dir.clone(), trusted);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let mut auth_id = None;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        // Ping confirms server entered run_ws_session loop while unauthenticated
+        let ping = serde_json::json!({ "type": "ping", "id": "p-unauth" });
+        client.send(Message::Text(ping.to_string().into())).await.unwrap();
+        let pong = client.next().await.expect("expected pong").expect("valid ws frame");
+        let pong_json: serde_json::Value = serde_json::from_str(pong.to_text().unwrap()).unwrap();
+        assert_eq!(pong_json["type"], "pong");
+        assert_eq!(state.event_tx.receiver_count(), 0);
+
+        // Authenticate via hello
+        let hello = serde_json::json!({
+            "type": "hello",
+            "id": "h-auth",
+            "payload": {
+                "protocol_version": CURRENT_PROTOCOL_VERSION,
+                "device_id": "dev-auth",
+                "client_name": "Auth Phone",
+                "auth_token": "tok-auth"
+            }
+        });
+        client.send(Message::Text(hello.to_string().into())).await.unwrap();
+        let welcome = client.next().await.expect("expected welcome").expect("valid ws frame");
+        let welcome_json: serde_json::Value = serde_json::from_str(welcome.to_text().unwrap()).unwrap();
+        assert_eq!(welcome_json["type"], "welcome");
+        assert_eq!(state.event_tx.receiver_count(), 1);
+
+        // Verify broadcast event is delivered post-auth
+        let evt = WireMessage {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(serde_json::json!({ "event_type": "test_event", "data": { "ok": true } })),
+        };
+        state.event_tx.send(evt).unwrap();
+        let rx_msg = client.next().await.expect("expected event").expect("valid ws frame");
+        let rx_json: serde_json::Value = serde_json::from_str(rx_msg.to_text().unwrap()).unwrap();
+        assert_eq!(rx_json["type"], "event");
+        assert_eq!(rx_json["payload"]["event_type"], "test_event");
+
+        let _ = client.close(None).await;
+        server_task.await.unwrap();
+        assert_eq!(state.event_tx.receiver_count(), 0);
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

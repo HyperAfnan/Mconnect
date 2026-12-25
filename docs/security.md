@@ -52,8 +52,8 @@ operational recommendations for MConnect.
   bypassed strictly because authenticity is anchored to the pinned certificate fingerprint across dynamic LAN IPs.
 - **Camera stream TLS (`actions/camera.rs`):** Port `8766` shares `CAMERA_TLS_ACCEPTOR`, enforces `is_trusted_peer_ip()`,
   and authenticates the stream with a 128-bit random hex `session_token` compared with `constant_time_eq()`.
-- **Known gap:** If loading/generating the TLS identity fails at daemon startup, `server.rs` currently logs a warning and
-  falls back to plaintext instead of aborting ([#8](https://github.com/HyperAfnan/Mconnect/issues/8)).
+- **Fail-closed TLS:** When `server.tls_enabled = true`, if loading or generating the TLS identity fails at daemon
+  startup, `DeckServer::bind()` returns `ServerError::Tls` and exits instead of falling back to plaintext.
 
 ### Network Boundary Enforcement (`is_trusted_peer_ip`)
 

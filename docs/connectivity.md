@@ -13,8 +13,7 @@ established connection.
 
 > **Transport:** Connections use TLS-encrypted WebSockets (`wss://`) with SHA-256 certificate fingerprint pinning on
 > Android (`TlsPinningTrustManager`). Plaintext `ws://` is disabled by default (`server.tls_enabled = true`, Android
-> `usesCleartextTraffic="false"`), though the Linux server currently falls back to plaintext if TLS identity loading
-> fails (tracked in [#8](https://github.com/HyperAfnan/Mconnect/issues/8)).
+> `usesCleartextTraffic="false"`), and the daemon fails closed at startup if TLS identity loading or generation fails.
 
 ## Discovery
 
@@ -96,8 +95,7 @@ Key pairing behaviors:
   `session.connect(..., isPairing = true, pairingToken = payload.pairingToken)` without calling `savePairing()`. Only
   after `pair_response` arrives with `status == "approved"` does `DeckConnectionManager` persist the permanent token and
   pinned certificate fingerprint via `pairingManager.updatePairedDeck(...)`. Rejected or timed-out requests receive
-  `auth_error("PAIRING_DENIED", ...)`. Note: if pairing is denied, the server currently sends `PAIRING_DENIED` without
-  closing the socket immediately (tracked in [#10](https://github.com/HyperAfnan/Mconnect/issues/10)).
+  `auth_error("PAIRING_DENIED", ...)` and the daemon closes the WebSocket immediately.
 - **Failed pairing fail-fast:** If a pairing socket drops or fails before approval, `DeckConnectionManager` transitions
   to `AUTH_FAILED` without entering reconnect backoff.
 

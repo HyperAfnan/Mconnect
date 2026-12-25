@@ -1,11 +1,44 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 04:54:00 IST (Synced remaining docs for `#64`, `#66`–`#73`, confirmed `#76` already accurate — committed locally, awaiting bulk push)
+2026-12-26 05:04:00 IST (Closed `#86`, fixed Batch 1 `#8`, `#3`, `#10`, `#37` — deployed locally, awaiting push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`, local), W4-B10 (`#57`, local), W4-B11 (`#58`, local), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76` (local)**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and remaining GitHub Issues on `HyperAfnan/Mconnect` (zero remaining open `area:docs` issues once the 3 local commits are pushed; 59 non-doc issues remain open).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 `#8`, `#3`, `#10`, `#37` (local)**.
+> **Confirmed Open:** Remaining 54 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 2–17 (next up: **B2**: `#9`, `#11`, `#13`, `#4`).
+
+## 🔒 Session 2026-12-26 (73) [05:04 IST] — Closed `#86`, Fixed Batch 1 (`#8`, `#3`, `#10`, `#37`)
+
+**Current State:**
+- Closed `#86` on GitHub (already satisfied by `003af1f` / `#48`: `DeckActionsWidgetProvider` restricted to `APPWIDGET_UPDATE`, 5 privileged `TOGGLE_*` actions in unexported `WidgetActionReceiver`).
+- Fixed Batch 1 (`#8`, `#3`, `#10`, `#37`) in `linux/mconnect/src/server.rs`, including rate-limiting and closing on malformed top-level JSON while unauthenticated (per user direction).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **96 passed, 0 failed, 1 ignored** (`1.02s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (`42` pre-existing bin warnings; `0` new production warnings).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`43.35s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service`.
+- **Push status:** Committed **locally only** (not pushed per user's bulk-push instruction).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/server.rs`:**
+   - **`#8`:** Added `ServerError::Tls(String)`, moved `load_or_generate_tls_identity()` before `TcpListener::bind()`, and fail closed with `Err(ServerError::Tls(...))` when `config.server.tls_enabled == true` instead of falling back to plaintext `ws://`.
+   - **`#3`:** Added `reject_auth_and_close()` helper that records auth failure (with bounded `5s` backoff sleep), sends `auth_error` with a generic message (no serde leaks), and performs a clean WS close. Routed missing/malformed `pair_request` and `hello` payloads, **and** malformed top-level JSON while unauthenticated through it. Also added clean `ws.close(None)` on `TOKEN_EXPIRED` and `TOO_MANY_REQUESTS` paths.
+   - **`#10`:** Routed denied/timed-out pairing (`!is_approved`) through `reject_auth_and_close(..., "PAIRING_DENIED", ..., false)` and `break;` so the socket closes immediately without penalizing rate limiting on a valid QR token.
+   - **`#37`:** Deferred `state.event_tx.subscribe()` until after `*authenticated_device_id` is set (`pair_request` approval and trusted `hello`), keeping `receiver_count() == 0` for unauthenticated sockets (stopping 3s `metrics.rs` and 5s `audio_router.rs` polling), and handled `RecvError::Lagged` without killing the session.
+   - Added 4 tests: `test_bind_fails_closed_when_tls_identity_is_invalid`, `test_malformed_unauth_json_and_payloads_return_auth_error_close_and_rate_limit`, `test_denied_pairing_sends_auth_error_and_closes_socket`, `test_event_rx_subscribed_only_after_auth`.
+2. **Docs synced:** Updated `docs/connectivity.md` (`#8`, `#10`), `docs/security.md` (`#8`), `docs/features/telemetry.md` (`#37`, noting `#91` remains for `#38`/`#45`), and `docs/limitations.md` (moved `#8`, `#3`, `#10`, `#37`, `#86` to resolved).
+
+**Decisions & Rationales:**
+- Included malformed top-level JSON while unauthenticated in `#3` rate limiting and disconnect logic per user review comment; authenticated invalid JSON still logs and continues so a stray bad frame does not drop a live session.
+- `test_bind_fails_closed_when_tls_identity_is_invalid` places directories at `cert.pem`/`key.pem` because `tls.rs` intentionally regenerates fresh certs on empty/non-PEM text files.
+
+**Next Steps:**
+1. Continue with **Batch 2 (`#9`, `#11`, `#13`, `#4`)**: unauth `ping` idle-timeout fix, revocation `mtime` update order, control socket read timeout/error reply, and `--config <file>` directory propagation.
+2. Push `main` only when the user asks (will auto-close `#8`, `#3`, `#10`, `#37`).
+
+**Known Issues & Blockers:**
+- Pre-existing `42` bin clippy warnings unchanged (1 `result_large_err` test warning in `server.rs:1577`).
+- Remaining 54 non-doc GitHub issues open across Batches 2–17.
 
 ## 📦 Session 2026-12-26 (72) [04:54 IST] — Remaining Documentation Sync (`#64`, `#66`–`#73`, `#76`)
 

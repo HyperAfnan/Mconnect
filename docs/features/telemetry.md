@@ -37,10 +37,9 @@ memory consumers.
 ## Cadence and cost
 
 - The metrics broadcaster runs every 3 seconds and gates polling on `broadcast::Sender::receiver_count() > 0`.
-- **Current caveat:** Because `server.rs` subscribes to `event_tx` before authentication completes, an open
-  **unauthenticated** WebSocket connection also increments `receiver_count()` and triggers the 3-second host metrics,
-  OBS, and Discord polling loop (though events are only sent to authenticated sessions). Gating subscription on auth is
-  tracked in [#37](https://github.com/HyperAfnan/Mconnect/issues/37) and [#91](https://github.com/HyperAfnan/Mconnect/issues/91).
+- `server.rs` subscribes to `event_tx` only after authentication completes, so idle unauthenticated WebSocket
+  connections never trigger host metrics, OBS, Discord, or audio-routing polling. (Remaining process-manager hardening
+  under [#91](https://github.com/HyperAfnan/Mconnect/issues/91) is tracked separately in `#38` and `#45`.)
 - The same tick also carries OBS state, Discord VC state, and the cached audio-routing state. A slow OBS query delays
   the tick (see [`obs-studio.md`](./obs-studio.md)).
 
