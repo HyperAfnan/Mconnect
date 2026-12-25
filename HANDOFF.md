@@ -1,11 +1,53 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 02:13:00 IST (README Overhaul, Live Screenshots & Dux Plugin Docs Complete)
+2026-12-26 02:56:00 IST (Fixed Issue #1: Clipboard Payloads > 16 KB Dropping WebSocket Session)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01**.
-> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#1`–`#91`** on `HyperAfnan/Mconnect`: **Wave 1 (`W1-B01..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`)**.
+> **Confirmed Open:** Capture & lifecycle gaps (**AUD-09, AUD-11, AUD-12, AUD-13**), Connection state races (**CON-01, CON-02, CON-04, CON-08**), UI lifecycle traps (**LIF-01, LIF-03, LIF-04, LIF-07, LIF-08, LIF-09, LIF-10**), Daemon concurrency & reliability (**RST-02, RST-03, RST-04, RST-06, RST-07, RST-08, RST-09, RST-10, RST-11, RST-12, RST-13, RST-14, RST-15, RST-16, RST-18, RST-19**), API/build issues (**TST-01, TST-02, PRT-02…04**), and full 4-wave review findings tracked in `wave_reviews.md` and GitHub Issues **`#2`–`#91`** on `HyperAfnan/Mconnect` (`#1` fixed locally): **Wave 1 (`W1-B02..B16`, `W1-D01..D06`, `A1..A5`), Wave 2 (`W2-B01..B18`, `W2-D01..D05`, `A6..A9`), Wave 3 (`W3-B01..B13`, `W3-D01..D04`, `A13..A15`), Wave 4 (`W4-B01..B11`, `W4-D01..D03`, `A10..A12`)**.
+
+## 🛡️ Session 2026-12-26 (64) [03:01 IST] — Fixed Issue #1 (`W1-B01`) + Live ADB Verification & ANR Fix
+
+**Current State:**
+- Fixed `HyperAfnan/Mconnect#1` and deployed updated release daemon to `~/.local/bin/mconnect` (PID `318753`, idle RSS `11.4M` → `16.6M` post-1 MiB clip). Not committed/pushed yet.
+- **Bonus bug caught & fixed during live ADB test:** `ClipboardControlCard.kt` caused an Android ANR (`LineBreaker.nComputeLineBreaks` >10s on main thread) when rendering a 512 KB clipboard preview; fixed with `.take(200)` before trimming/rendering.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked` (**86 passed, 0 failed, 1 ignored**), `cargo clippy --all-targets --locked` (exit `0`, 46 pre-existing warnings).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon` (**BUILD SUCCESSFUL** in `24s`).
+  - **Live wireless ADB (`realme RMX3868`, Android 16):**
+    - Old daemon reproduced `Space limit exceeded: Message too long: 20150 > 16384` on 20 KB push.
+    - New daemon completed **20 KB** (`chars=20000`) and **64 KB** (`chars=65536`) full phone→desktop round-trips with zero disconnects.
+    - Live `wss://127.0.0.1:8765` pre-auth **66,560-byte** frame returned `auth_error` (`PAYLOAD_TOO_LARGE`) and closed cleanly.
+    - Original desktop clipboard restored; temp backup removed; `dev.desx` recovered and reconnected.
+- **Note:** On-device testing of **512 KB / 1 MiB** round-trips and the new Android UTF-8 rejection requires installing a freshly release-signed APK (current phone APK is release-signed; `ANDROID_KEYSTORE_*` secrets are not set in this shell).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/server.rs`:**
+   - Added `ws_limits_for_clipboard(clipboard_enabled, max_clipboard_bytes)` returning `(limit, limit)` where default `1 MiB` (`1_048_576`) maps to **1.25 MiB (`1_310_720` bytes)**, disabled/`0` maps to `64 KiB`, and misconfigured huge values clamp to a `4 MiB` ceiling.
+   - Added `PRE_AUTH_MAX_TEXT_BYTES` (`64 KiB`) check before JSON parsing while unauthenticated, replying with `auth_error("PAYLOAD_TOO_LARGE", ...)` and closing.
+   - Routed `"clipboard_set"` through `clipboard::set_clipboard_with_limit(params, state.config.clipboard.max_size_bytes)` (and rejected cleanly when `!state.config.clipboard.enabled`).
+   - Added unit test `test_ws_limits_for_clipboard` and loopback WS test `test_ws_large_clipboard_error_keeps_session_and_preauth_is_capped`.
+2. **`linux/mconnect/src/actions/clipboard.rs`:**
+   - Added `DEFAULT_MAX_CLIPBOARD_BYTES = 1_048_576` and `set_clipboard_with_limit(params, max_size_bytes)` enforcing UTF-8 byte cap before mutating state or invoking `wl-copy`/`xclip` (keeping `set_clipboard()` delegating to it).
+   - Added unit test `test_set_clipboard_with_limit_rejects_oversized`.
+3. **`android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`:**
+   - Replaced UTF-16 `MAX_CLIPBOARD_TEXT_LENGTH` silent truncation with zero-allocation `utf8ByteLength()` and `jsonEscapedUtf8ByteLength()` checks (`MAX_CLIPBOARD_TEXT_BYTES = 1_048_576`, `MAX_WS_FRAME_BYTES = 1_310_720`), rejecting oversized sends with `"Clipboard exceeds 1 MB limit"` instead of truncating or dropping the socket.
+   - Switched `onDesktopClipboardReceived()` to check UTF-8 byte length consistently.
+   - Added unit test `android/app/src/test/java/dev/desx/clipboard/ClipboardSyncManagerTest.kt`.
+4. **`android/app/src/main/java/dev/desx/ui/cards/ClipboardControlCard.kt`:**
+   - Bounded snippet preview with `.take(200).trim().replace('\n', ' ').replace('\r', ' ')` so large clips cannot stall `LineBreaker` on the main thread (keeps full `lastSyncedText.length` count label).
+5. **`protocol/v1.md`:** Updated §1 and §12.3 to document the `64 KiB` pre-auth cap, `1.25 MiB` default authenticated frame limit, UTF-8 byte measurement, and app-level `result` error contract.
+
+**Decisions & Rationales:**
+- User confirmed: (1) reject oversized clips on Android instead of truncating, (2) keep the tighter **1.25 MiB** (`+ 256 KiB` headroom) WS cap rather than `2x`, and (3) include the Android UTF-8 check + Linux `set_clipboard_with_limit` in `#1`.
+- Left `wl-copy`/`xclip` timeout and Android echo-hash TTL for `#42`, and RFC 6455 Ping/Pong consolidation for `#81`.
+
+**Next Steps:**
+1. Commit/push `#1` fix (`Fixes #1`), optionally rebuild/redeploy `mconnect.service` to verify live.
+2. Tackle the next `severity:critical` issue: **`#17` (`W2-B01`: path traversal in `discord_chunk_ack`)**, then **`#48` (`W4-B01`: exported `DeckActionsWidgetProvider` exposing `TOGGLE_*` actions)**.
+
+---
 
 ## 📸 Session 2026-12-26 (63) [02:13 IST] — `README.md` Overhaul, Live Screenshots & Dux Plugin Docs
 

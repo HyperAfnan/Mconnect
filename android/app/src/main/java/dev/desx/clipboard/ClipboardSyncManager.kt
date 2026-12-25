@@ -34,7 +34,61 @@ class ClipboardSyncManager(
         private const val PREFS_NAME = "mconnect_clipboard_prefs"
         private const val KEY_SYNC_ENABLED = "clipboard_sync_enabled"
         private const val KEY_SKIP_SENSITIVE = "clipboard_skip_sensitive"
-        const val MAX_CLIPBOARD_TEXT_LENGTH = 1_048_576 // 1MB clamp
+        const val MAX_CLIPBOARD_TEXT_BYTES = 1_048_576 // 1 MiB UTF-8 payload limit
+        const val MAX_WS_FRAME_BYTES = 1_310_720 // 1.25 MiB daemon incoming frame limit
+        private const val CLIPBOARD_ENVELOPE_OVERHEAD_BYTES = 1024L
+
+        internal fun utf8ByteLength(text: String): Long {
+            var bytes = 0L
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                bytes += when {
+                    c.code <= 0x7F -> 1L
+                    c.code <= 0x7FF -> 2L
+                    Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        i++
+                        4L
+                    }
+                    else -> 3L
+                }
+                i++
+            }
+            return bytes
+        }
+
+        internal fun jsonEscapedUtf8ByteLength(text: String): Long {
+            var bytes = 0L
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                bytes += when {
+                    c == '"' || c == '\\' || c == '\b' || c == '\u000C' || c == '\n' || c == '\r' || c == '\t' -> 2L
+                    c.code in 0x00..0x1F -> 6L
+                    c.code <= 0x7F -> 1L
+                    c.code <= 0x7FF -> 2L
+                    Character.isHighSurrogate(c) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        i++
+                        4L
+                    }
+                    else -> 3L
+                }
+                i++
+            }
+            return bytes
+        }
+
+        internal fun isWithinClipboardLimit(text: String, maxBytes: Int = MAX_CLIPBOARD_TEXT_BYTES): Boolean {
+            return utf8ByteLength(text) <= maxBytes.toLong()
+        }
+
+        internal fun isWithinWireLimit(
+            text: String,
+            maxFrameBytes: Int = MAX_WS_FRAME_BYTES,
+            envelopeOverheadBytes: Long = CLIPBOARD_ENVELOPE_OVERHEAD_BYTES
+        ): Boolean {
+            return jsonEscapedUtf8ByteLength(text) + envelopeOverheadBytes <= maxFrameBytes.toLong()
+        }
     }
 
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -119,8 +173,8 @@ class ClipboardSyncManager(
             return
         }
 
-        if (text.isEmpty() || text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
-            Log.w(TAG, "Ignored empty or oversized desktop clipboard update (${text.length} chars)")
+        if (text.isEmpty() || !isWithinClipboardLimit(text)) {
+            Log.w(TAG, "Ignored empty or oversized desktop clipboard update (${utf8ByteLength(text)} bytes)")
             return
         }
 
@@ -194,21 +248,27 @@ class ClipboardSyncManager(
      * Sends raw text to the Linux desktop daemon over WebSocket.
      */
     fun sendClipboard(text: String, onOutcome: ((Boolean, String) -> Unit)? = null) {
-        val clamped = if (text.length > MAX_CLIPBOARD_TEXT_LENGTH) {
-            text.substring(0, MAX_CLIPBOARD_TEXT_LENGTH)
-        } else {
-            text
+        val utf8Bytes = utf8ByteLength(text)
+        if (utf8Bytes > MAX_CLIPBOARD_TEXT_BYTES.toLong()) {
+            Log.w(TAG, "Rejected oversized clipboard send ($utf8Bytes bytes > $MAX_CLIPBOARD_TEXT_BYTES bytes)")
+            onOutcome?.invoke(false, "Clipboard exceeds 1 MB limit")
+            return
+        }
+        if (!isWithinWireLimit(text)) {
+            Log.w(TAG, "Rejected clipboard send exceeding 1.25 MB wire limit after JSON encoding")
+            onOutcome?.invoke(false, "Clipboard exceeds 1 MB limit")
+            return
         }
 
-        val hash = computeHash(clamped)
+        val hash = computeHash(text)
         lastSentHash = hash
-        _lastSyncedText.value = clamped
+        _lastSyncedText.value = text
         _lastSyncTimestamp.value = System.currentTimeMillis()
         _lastSyncDirection.value = "phone"
 
-        connectionManager.sendClipboard(clamped) { ok, msg ->
+        connectionManager.sendClipboard(text) { ok, msg ->
             if (ok) {
-                Log.i(TAG, "Pushed clipboard to desktop (${clamped.length} chars)")
+                Log.i(TAG, "Pushed clipboard to desktop ($utf8Bytes bytes)")
             } else {
                 Log.w(TAG, "Failed to push clipboard: $msg")
             }

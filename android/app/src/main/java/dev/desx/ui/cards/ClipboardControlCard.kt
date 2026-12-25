@@ -126,7 +126,9 @@ fun ClipboardControlCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     if (!lastSyncedText.isNullOrEmpty()) {
-                        val preview = lastSyncedText.trim().replace("\n", " ")
+                        // Bound preview length before trimming/rendering so large clips (up to 1 MiB)
+                        // cannot stall LineBreaker on the main thread and trigger an ANR.
+                        val preview = lastSyncedText.take(200).trim().replace('\n', ' ').replace('\r', ' ')
                         val formattedTime = if (lastSyncTimestamp > 0) {
                             SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSyncTimestamp))
                         } else ""

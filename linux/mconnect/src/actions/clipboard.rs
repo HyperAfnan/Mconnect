@@ -51,14 +51,33 @@ pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
     state.event_tx = Some(tx);
 }
 
-/// Sets the desktop clipboard contents using Wayland (`wl-copy`) or X11 (`xclip`).
-/// Records hash and a 2000ms suppression window to prevent echo ping-pong.
+pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 1_048_576; // 1 MiB
+
+/// Sets the desktop clipboard contents using the default 1 MiB size limit.
 pub async fn set_clipboard(params: &serde_json::Value) -> Result<String, String> {
+    set_clipboard_with_limit(params, DEFAULT_MAX_CLIPBOARD_BYTES).await
+}
+
+/// Sets the desktop clipboard contents using Wayland (`wl-copy`) or X11 (`xclip`).
+/// Enforces `max_size_bytes` on the UTF-8 payload before updating state or spawning utilities.
+/// Records hash and a 2000ms suppression window to prevent echo ping-pong.
+pub async fn set_clipboard_with_limit(
+    params: &serde_json::Value,
+    max_size_bytes: usize,
+) -> Result<String, String> {
     let text = params
         .get("text")
         .and_then(|v| v.as_str())
         .or_else(|| params.get("params").and_then(|p| p.get("text")).and_then(|v| v.as_str()))
         .ok_or_else(|| "Missing 'text' parameter in clipboard_set".to_string())?;
+
+    if text.len() > max_size_bytes {
+        return Err(format!(
+            "Clipboard payload exceeds maximum size ({} > {} bytes)",
+            text.len(),
+            max_size_bytes
+        ));
+    }
 
     let text_hash = compute_hash(text);
 
@@ -419,5 +438,16 @@ mod tests {
 
         let generic_secret_mime = "application/x-secret\n";
         assert!(is_sensitive_mime_types(generic_secret_mime));
+    }
+
+    #[tokio::test]
+    async fn test_set_clipboard_with_limit_rejects_oversized() {
+        let params = json!({
+            "text": "a".repeat(129),
+        });
+        let err = set_clipboard_with_limit(&params, 128)
+            .await
+            .expect_err("payload over limit must be rejected");
+        assert!(err.contains("129 > 128 bytes"), "unexpected error: {err}");
     }
 }

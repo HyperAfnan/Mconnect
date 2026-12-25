@@ -588,6 +588,23 @@ impl DeckServer {
 }
 
 const WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const MIN_CONTROL_FRAME_BYTES: usize = 64 * 1024;
+const PRE_AUTH_MAX_TEXT_BYTES: usize = 64 * 1024;
+const WS_CLIPBOARD_HEADROOM_BYTES: usize = 256 * 1024;
+const HARD_MAX_WS_BYTES: usize = 4 * 1024 * 1024;
+
+/// Computes `(max_frame_size, max_message_size)` for incoming WebSocket frames.
+/// Uses the same value for both because OkHttp sends unfragmented single frames.
+/// Default 1 MiB clipboard cap maps to exactly 1.25 MiB (`1_310_720` bytes).
+pub(crate) fn ws_limits_for_clipboard(clipboard_enabled: bool, max_clipboard_bytes: usize) -> (usize, usize) {
+    if !clipboard_enabled || max_clipboard_bytes == 0 {
+        return (MIN_CONTROL_FRAME_BYTES, MIN_CONTROL_FRAME_BYTES);
+    }
+    let limit = max_clipboard_bytes
+        .saturating_add(WS_CLIPBOARD_HEADROOM_BYTES)
+        .clamp(MIN_CONTROL_FRAME_BYTES, HARD_MAX_WS_BYTES);
+    (limit, limit)
+}
 
 async fn handle_connection(
     stream: MaybeTlsStream,
@@ -616,11 +633,20 @@ async fn run_ws_session(
     state: Arc<ServerState>,
     authenticated_device_id: &mut Option<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (max_frame_size, max_message_size) = ws_limits_for_clipboard(
+        state.config.clipboard.enabled,
+        state.config.clipboard.max_size_bytes,
+    );
     let mut ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    ws_config.max_message_size = Some(64 * 1024); // 64 KB cap for JSON control messages
-    ws_config.max_frame_size = Some(16 * 1024);   // 16 KB max frame
+    ws_config.max_message_size = Some(max_message_size);
+    ws_config.max_frame_size = Some(max_frame_size);
     let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)).await?;
-    info!(peer = %peer_addr, "WebSocket handshake completed");
+    info!(
+        peer = %peer_addr,
+        max_frame_size,
+        max_message_size,
+        "WebSocket handshake completed"
+    );
 
     let mut event_rx = state.event_tx.subscribe();
     let mut disconnect_rx = state.disconnect_tx.subscribe();
@@ -663,6 +689,21 @@ async fn run_ws_session(
 
                 match msg {
                     Message::Text(text) => {
+                        if authenticated_device_id.is_none() && text.len() > PRE_AUTH_MAX_TEXT_BYTES {
+                            warn!(
+                                peer = %peer_addr,
+                                bytes = text.len(),
+                                limit = PRE_AUTH_MAX_TEXT_BYTES,
+                                "Rejected oversized pre-authentication text message"
+                            );
+                            let err = WireMessage::auth_error(
+                                "PAYLOAD_TOO_LARGE",
+                                "Message exceeds pre-authentication size limit",
+                            );
+                            let _ = ws.send(Message::Text(serde_json::to_string(&err)?.into())).await;
+                            break;
+                        }
+
                         let wire: WireMessage = match serde_json::from_str(&text) {
                             Ok(w) => w,
                             Err(e) => {
@@ -928,9 +969,23 @@ async fn run_ws_session(
                                     .and_then(|p| p.get("params"))
                                     .unwrap_or_else(|| wire.payload.as_ref().unwrap_or(&default_params));
 
-                                let (success, message) = match crate::actions::execute_action_for_peer(action, params, Some(peer_addr.ip())).await {
-                                    Ok(msg) => (true, msg),
-                                    Err(err) => (false, err),
+                                let (success, message) = if action == "clipboard_set" {
+                                    if !state.config.clipboard.enabled {
+                                        (false, "Clipboard sync is disabled on desktop".to_string())
+                                    } else {
+                                        match crate::actions::clipboard::set_clipboard_with_limit(
+                                            params,
+                                            state.config.clipboard.max_size_bytes,
+                                        ).await {
+                                            Ok(msg) => (true, msg),
+                                            Err(err) => (false, err),
+                                        }
+                                    }
+                                } else {
+                                    match crate::actions::execute_action_for_peer(action, params, Some(peer_addr.ip())).await {
+                                        Ok(msg) => (true, msg),
+                                        Err(err) => (false, err),
+                                    }
                                 };
 
                                 let result = WireMessage::command_result(wire.id, action, success, &message);
@@ -1222,5 +1277,110 @@ mod tests {
         let resolved_id = state.resolve_first_pending_pairing(true).await;
         assert_eq!(resolved_id, Some(req_id2));
         assert_eq!(state.list_pending_pairings().await.len(), 0);
+    }
+
+    #[test]
+    fn test_ws_limits_for_clipboard() {
+        // Default 1 MiB clipboard -> exact 1.25 MiB (1_310_720 bytes)
+        assert_eq!(ws_limits_for_clipboard(true, 1_048_576), (1_310_720, 1_310_720));
+
+        // Disabled or zero -> 64 KiB control floor
+        assert_eq!(ws_limits_for_clipboard(false, 1_048_576), (65_536, 65_536));
+        assert_eq!(ws_limits_for_clipboard(true, 0), (65_536, 65_536));
+
+        // Huge misconfiguration -> clamped to 4 MiB hard ceiling
+        assert_eq!(ws_limits_for_clipboard(true, 100 * 1024 * 1024), (4 * 1024 * 1024, 4 * 1024 * 1024));
+    }
+
+    #[tokio::test]
+    async fn test_ws_large_clipboard_error_keeps_session_and_preauth_is_capped() {
+        let mut config = Config::default();
+        // Keep cap > 16 KiB so the test proves frames > 16 KiB are accepted,
+        // while staying small enough that set_clipboard_with_limit rejects before invoking wl-copy.
+        config.clipboard.max_size_bytes = 32 * 1024;
+
+        let (event_tx, _) = broadcast::channel(16);
+        let (disconnect_tx, _) = broadcast::channel(16);
+        let state = Arc::new(ServerState {
+            identity: Arc::new(DeviceIdentity::new()),
+            config: Arc::new(config),
+            config_dir: PathBuf::from("/tmp"),
+            trusted: Mutex::new(TrustedDevices::default()),
+            active_pairing: Mutex::new(None),
+            event_tx,
+            disconnect_tx,
+            last_trusted_mtime: Mutex::new(None),
+            auth_failures: Mutex::new(HashMap::new()),
+            tls_acceptor: None,
+            cert_fingerprint: None,
+            pending_pairings: Mutex::new(HashMap::new()),
+        });
+
+        // 1. Authenticated single frame > 16 KiB returns app-level error without dropping WS
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let mut auth_id = Some("test-device".to_string());
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+        let oversized_text = "x".repeat(32 * 1024 + 1);
+        let cmd = serde_json::json!({
+            "type": "command",
+            "id": "clip-big-1",
+            "payload": {
+                "action": "clipboard_set",
+                "params": {
+                    "text": oversized_text,
+                    "timestamp": 1715421234567u64,
+                }
+            }
+        });
+        client.send(Message::Text(cmd.to_string().into())).await.unwrap();
+
+        let resp_msg = client.next().await.expect("expected result").expect("ws must stay open");
+        let resp_json: serde_json::Value = serde_json::from_str(resp_msg.to_text().unwrap()).unwrap();
+        assert_eq!(resp_json["type"], "result");
+        assert_eq!(resp_json["id"], "clip-big-1");
+        assert_eq!(resp_json["payload"]["success"], false);
+        assert!(
+            resp_json["payload"]["message"].as_str().unwrap_or("").contains("exceeds maximum size"),
+            "unexpected message: {resp_json}"
+        );
+
+        // Verify socket is still alive with a ping -> pong round-trip
+        let ping = serde_json::json!({ "type": "ping", "id": "p-1" });
+        client.send(Message::Text(ping.to_string().into())).await.unwrap();
+        let pong_msg = client.next().await.expect("expected pong").expect("ws must stay open");
+        let pong_json: serde_json::Value = serde_json::from_str(pong_msg.to_text().unwrap()).unwrap();
+        assert_eq!(pong_json["type"], "pong");
+        assert_eq!(pong_json["id"], "p-1");
+
+        let _ = client.close(None).await;
+        server_task.await.unwrap();
+
+        // 2. Unauthenticated oversized frame (> 64 KiB) receives auth_error PAYLOAD_TOO_LARGE and closes
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server_state2 = Arc::clone(&state);
+        let server_task2 = tokio::spawn(async move {
+            let (stream, peer) = listener2.accept().await.unwrap();
+            let mut auth_id = None;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state2, &mut auth_id).await;
+        });
+
+        let (mut unauth_client, _) = tokio_tungstenite::connect_async(format!("ws://{addr2}")).await.unwrap();
+        let too_big_preauth = "a".repeat(PRE_AUTH_MAX_TEXT_BYTES + 1024);
+        unauth_client.send(Message::Text(too_big_preauth.into())).await.unwrap();
+
+        let err_msg = unauth_client.next().await.expect("expected auth_error").expect("valid ws message");
+        let err_json: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+        assert_eq!(err_json["type"], "auth_error");
+        assert_eq!(err_json["payload"]["code"], "PAYLOAD_TOO_LARGE");
+
+        server_task2.await.unwrap();
     }
 }
