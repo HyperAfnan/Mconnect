@@ -225,18 +225,32 @@ fn udp_broadcast_targets(bind_port: u16) -> Vec<SocketAddr> {
     targets
 }
 
+/// Resolves the UDP discovery bind socket address from `config.server.bind_address` and port.
+pub fn resolve_udp_bind_addr(bind_address: &str, bind_port: u16) -> Result<SocketAddr, std::net::AddrParseError> {
+    let ip: std::net::IpAddr = bind_address.parse()?;
+    Ok(SocketAddr::from((ip, bind_port)))
+}
+
 /// Asynchronous UDP discovery responder and presence beacon.
 ///
-/// Binds to 0.0.0.0 on `port`, answers incoming `discover` UDP probes with an
-/// `announce` packet, and broadcasts periodic beacons to `255.255.255.255:port`
-/// and active LAN subnet broadcast addresses.
+/// Binds to `bind_address:bind_port`, answers incoming `discover` UDP probes with an
+/// `announce` packet (filtered by `is_trusted_peer_ip` when `allow_only_private_network` is true),
+/// and broadcasts periodic beacons when bound to an unspecified or non-loopback IPv4 address.
 pub async fn run_udp_discovery_responder(
+    bind_address: String,
     bind_port: u16,
+    allow_only_private_network: bool,
     daemon_id: Uuid,
     device_name: String,
 ) {
-    let bind_addr = format!("0.0.0.0:{bind_port}");
-    let socket = match UdpSocket::bind(&bind_addr).await {
+    let bind_addr = match resolve_udp_bind_addr(&bind_address, bind_port) {
+        Ok(addr) => addr,
+        Err(e) => {
+            warn!(error = %e, bind_address = %bind_address, "Invalid server.bind_address for UDP discovery; UDP discovery disabled");
+            return;
+        }
+    };
+    let socket = match UdpSocket::bind(bind_addr).await {
         Ok(s) => s,
         Err(e) => {
             warn!(error = %e, bind = %bind_addr, "Failed to bind UDP discovery socket; UDP discovery disabled");
@@ -244,8 +258,11 @@ pub async fn run_udp_discovery_responder(
         }
     };
 
-    if let Err(e) = socket.set_broadcast(true) {
-        warn!(error = %e, "Failed to set SO_BROADCAST on UDP discovery socket");
+    let should_broadcast = bind_addr.is_ipv4() && !bind_addr.ip().is_loopback();
+    if should_broadcast {
+        if let Err(e) = socket.set_broadcast(true) {
+            warn!(error = %e, "Failed to set SO_BROADCAST on UDP discovery socket");
+        }
     }
 
     let announce = DiscoveryAnnounce {
@@ -264,16 +281,20 @@ pub async fn run_udp_discovery_responder(
         }
     };
 
-    // Send initial announcement broadcast across all LAN broadcast targets
-    let mut initial_sent = false;
-    for target in udp_broadcast_targets(bind_port) {
-        match socket.send_to(&announce_bytes, target).await {
-            Ok(_) => initial_sent = true,
-            Err(e) => debug!(error = %e, %target, "Initial UDP announcement broadcast skipped"),
+    // Send initial announcement broadcast across all LAN broadcast targets when bound for LAN
+    if should_broadcast {
+        let mut initial_sent = false;
+        for target in udp_broadcast_targets(bind_port) {
+            match socket.send_to(&announce_bytes, target).await {
+                Ok(_) => initial_sent = true,
+                Err(e) => debug!(error = %e, %target, "Initial UDP announcement broadcast skipped"),
+            }
         }
-    }
-    if initial_sent {
-        info!(port = bind_port, "UDP discovery beacon active and broadcasted initial announcement");
+        if initial_sent {
+            info!(bind = %bind_addr, "UDP discovery beacon active and broadcasted initial announcement");
+        }
+    } else {
+        info!(bind = %bind_addr, "UDP discovery responder active (LAN broadcast disabled for bind address)");
     }
 
     let mut beacon_interval = tokio::time::interval(Duration::from_secs(UDP_BEACON_INTERVAL_SECS));
@@ -284,7 +305,7 @@ pub async fn run_udp_discovery_responder(
 
     loop {
         tokio::select! {
-            _ = beacon_interval.tick() => {
+            _ = beacon_interval.tick(), if should_broadcast => {
                 // Periodic presence beacon for auto-detection by sleeping / newly awakened mobile devices
                 for target in udp_broadcast_targets(bind_port) {
                     if let Err(e) = socket.send_to(&announce_bytes, target).await {
@@ -295,6 +316,10 @@ pub async fn run_udp_discovery_responder(
             recv_res = socket.recv_from(&mut buf) => {
                 match recv_res {
                     Ok((len, peer_addr)) => {
+                        if allow_only_private_network && !crate::server::is_trusted_peer_ip(&peer_addr.ip()) {
+                            debug!(peer = %peer_addr, "Ignoring UDP discovery probe from non-private network");
+                            continue;
+                        }
                         let data = &buf[..len];
                         if let Ok(probe) = serde_json::from_slice::<DiscoveryProbe>(data) {
                             if probe.msg_type == "discover" {
@@ -377,7 +402,9 @@ virbr0\t007AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         let test_port = 8799;
 
         let responder_task = tokio::spawn(run_udp_discovery_responder(
+            "127.0.0.1".to_string(),
             test_port,
+            true,
             daemon_id,
             "unit-test-deck".to_string(),
         ));
@@ -409,5 +436,16 @@ virbr0\t007AA8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
         assert_eq!(announce.device_name, "unit-test-deck");
         assert_eq!(announce.daemon_id, daemon_id);
         assert_eq!(announce.port, test_port);
+    }
+
+    #[test]
+    fn test_resolve_udp_bind_addr() {
+        let lo = resolve_udp_bind_addr("127.0.0.1", 8765).unwrap();
+        assert_eq!(lo.to_string(), "127.0.0.1:8765");
+
+        let v6 = resolve_udp_bind_addr("::1", 8765).unwrap();
+        assert_eq!(v6.to_string(), "[::1]:8765");
+
+        assert!(resolve_udp_bind_addr("not-an-ip", 8765).is_err());
     }
 }

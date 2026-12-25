@@ -22,6 +22,34 @@ fn enforce_0600(path: &Path) {
     }
 }
 
+/// Converts Unix days since 1970-01-01 to proleptic Gregorian (year, month, day).
+/// Uses Howard Hinnant's civil-from-days algorithm to avoid extra date-time dependencies.
+fn days_to_ymd(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+    (year as i32, m as u8, d as u8)
+}
+
+/// Returns `(start_y, start_m, start_d, end_y, end_m, end_d)` covering yesterday through +10 years.
+fn cert_validity_window() -> (i32, u8, u8, i32, u8, u8) {
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let today_days = now_secs / 86_400;
+    let (sy, sm, sd) = days_to_ymd(today_days - 1);
+    let (ey, em, ed) = days_to_ymd(today_days + 3650);
+    (sy, sm, sd, ey, em, ed)
+}
+
 /// Compute uppercase colon-delimited SHA-256 fingerprint from DER certificate bytes
 pub fn compute_sha256_fingerprint(cert_der: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -102,7 +130,13 @@ pub fn load_or_generate_tls_identity(
     let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
     let key_pem = key_pair.serialize_pem();
 
-    let params = rcgen::CertificateParams::new(sans)?;
+    let mut params = rcgen::CertificateParams::new(sans)?;
+    let mut dn = rcgen::DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, format!("mconnect-{hostname}"));
+    params.distinguished_name = dn;
+    let (start_y, start_m, start_d, end_y, end_m, end_d) = cert_validity_window();
+    params.not_before = rcgen::date_time_ymd(start_y, start_m, start_d);
+    params.not_after = rcgen::date_time_ymd(end_y, end_m, end_d);
     let cert = params.self_signed(&key_pair)?;
 
     let cert_pem = cert.pem();
@@ -231,5 +265,26 @@ mod tests {
         let _ = fs::remove_file(&cert_path);
         let _ = fs::remove_file(&key_path);
         let _ = fs::remove_dir(&temp_dir);
+    }
+
+    #[test]
+    fn test_generated_cert_cn_and_validity() {
+        assert_eq!(days_to_ymd(0), (1970, 1, 1));
+        assert_eq!(days_to_ymd(20_454), (2026, 1, 1));
+
+        let (sy, _sm, _sd, ey, _em, _ed) = cert_validity_window();
+        assert!(sy >= 2025 && ey - sy >= 9 && ey - sy <= 11);
+
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-cn-test-{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&temp_dir);
+        let _ident = load_or_generate_tls_identity(&temp_dir, "my-arch-box").expect("gen cert");
+        let cert_pem = fs::read_to_string(temp_dir.join(CERT_FILE_NAME)).unwrap();
+        let certs = rustls_pemfile::certs(&mut cert_pem.as_bytes())
+            .collect::<Result<Vec<CertificateDer<'static>>, _>>()
+            .unwrap();
+        let der = certs[0].as_ref();
+        assert!(der.windows(b"mconnect-my-arch-box".len()).any(|w| w == b"mconnect-my-arch-box"));
+        assert!(!der.windows(b"rcgen self signed cert".len()).any(|w| w == b"rcgen self signed cert"));
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

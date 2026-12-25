@@ -1,11 +1,44 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 05:08:00 IST (Fixed Batch 2 `#4`, `#9`, `#11`, `#13` — deployed locally, awaiting push)
+2026-12-26 05:13:00 IST (Fixed Batch 3 `#5`, `#14`, `#7`, `#16` — deployed locally, awaiting push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local)**.
-> **Confirmed Open:** Remaining 50 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 3–17 (next up: **B3**: `#5`, `#14`, `#7`, `#16`).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local), Batch 3 (`#5`, `#14`, `#7`, `#16`, local)**.
+> **Confirmed Open:** Remaining 46 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 4–17 (next up: **B4**: `#2`, `#6`, `#12`, `#81`).
+
+## 🔒 Session 2026-12-26 (75) [05:13 IST] — Fixed Batch 3 (`#5`, `#14`, `#7`, `#16`)
+
+**Current State:**
+- Fixed Batch 3 (`#5`, `#14`, `#7`, `#16`) across `runtime_state.rs`, `server.rs`, `discovery.rs`, `main.rs`, and `tls.rs` — completing **all Linux Wave 1 bugs**!
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **102 passed, 0 failed, 1 ignored** (`1.03s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0`.
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`42.30s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service`.
+- **Push status:** Committed **locally only** (`main` now **3 commits ahead of `origin/main`**, not pushed).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/runtime_state.rs` & `linux/mconnect/src/server.rs` (`#5`, `#14`):**
+   - Wrapped `DaemonRuntimeState` in `RuntimeStateStore` tracking connected clients in `HashMap<String, ConnectedClientInfo>` keyed by `session_id` (plus deterministic `client_order`) while preserving the existing serialized `mconnect-state.json` schema.
+   - `set_client_disconnected(&session_id)` now returns `bool` (`was_last_client`), and `server.rs::handle_connection()` only tears down `discord`, `camera`, `notifications`, and `wireless_adb` when the last authenticated session exits.
+   - `set_clipboard_snippet()` skips persisting when disconnected, and `set_client_disconnected()` (on last client) + `cleanup_runtime_state()` clear `last_clipboard_snippet = None`.
+   - Expanded `test_runtime_state_transitions` to verify multi-client isolation, promotion on disconnect, snippet clearing, and offline suppression.
+2. **`linux/mconnect/src/discovery.rs` & `linux/mconnect/src/main.rs` (`#7`):**
+   - Added `resolve_udp_bind_addr()` and passed `server.bind_address` + `server.allow_only_private_network` into `run_udp_discovery_responder()`.
+   - Disabled LAN `SO_BROADCAST`/beacons when bound to loopback or IPv6, and filtered incoming UDP probes with `is_trusted_peer_ip()` when `allow_only_private_network = true`.
+   - Updated `test_udp_responder_loopback_probe` to bind `127.0.0.1` and added `test_resolve_udp_bind_addr`.
+3. **`linux/mconnect/src/tls.rs` (`#16`):**
+   - Set `CN=mconnect-<hostname>` and a 10-year validity window (yesterday to `+3650` days) using a zero-dependency `days_to_ymd()` helper for newly generated certificates (existing certs on disk remain untouched to avoid breaking pinned pairings).
+   - Added `test_generated_cert_cn_and_validity`.
+4. **Docs synced:** Updated `docs/limitations.md` (moved `#5`, `#14`, `#7`, `#16` to resolved).
+
+**Next Steps:**
+1. Continue with **Batch 4 (`#2`, `#6`, `#12`, `#81`)**: `clipboard_get` wire schema (`protocol.rs` / Android / `protocol/v1.md`), IPv6 camera endpoint parsing, `@Volatile` TLS pinning fields, and RFC 6455 Ping/Pong standardization.
+2. Push `main` only when the user asks (will auto-close `#8`, `#3`, `#10`, `#37`, `#4`, `#9`, `#11`, `#13`, `#5`, `#14`, `#7`, `#16`).
+
+**Known Issues & Blockers:**
+- Remaining 46 non-doc GitHub issues open across Batches 4–17.
 
 ## 🔒 Session 2026-12-26 (74) [05:08 IST] — Fixed Batch 2 (`#4`, `#9`, `#11`, `#13`)
 

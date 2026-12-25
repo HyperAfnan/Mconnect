@@ -906,7 +906,9 @@ async fn main() -> ExitCode {
     };
 
     let udp_responder_task = tokio::spawn(discovery::run_udp_discovery_responder(
+        config_arc.server.bind_address.clone(),
         config_arc.server.port,
+        config_arc.server.allow_only_private_network,
         identity_arc.daemon_id,
         friendly_name.clone(),
     ));

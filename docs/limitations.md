@@ -19,7 +19,9 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > `pair_request` `auth_error` + rate limiting (`#3`), closing sockets on `PAIRING_DENIED` (`#10`), auth-gated `event_tx`
 > subscription (`#37`), separate unexported `WidgetActionReceiver` (`#86`), unauthenticated `ping` rejection &
 > `10s` handshake timeout (`#9`), atomic `trusted_devices.toml` writes & safe revocation `mtime` tracking (`#11`),
-> control-socket JSON error reply & `5s` read timeout (`#13`), and `--config` directory derivation (`#4`).
+> control-socket JSON error reply & `5s` read timeout (`#13`), `--config` directory derivation (`#4`), session-keyed
+> multi-client runtime state & last-client teardown (`#5`), clearing `last_clipboard_snippet` when disconnected (`#14`),
+> UDP discovery respecting `server.bind_address` (`#7`), and `mconnect-<host>` CN + 10-year TLS cert validity (`#16`).
 
 ---
 
@@ -28,8 +30,7 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
 | Non-volatile TLS pinning fields on Android | Potential cross-thread visibility race on reconnect | Reconnect if a pinning mismatch occurs immediately after pairing | [#12](https://github.com/HyperAfnan/Mconnect/issues/12) |
-| Self-signed cert uses `1975–4096` validity & default CN | Cosmetic certificate metadata quirk; pinning still protects identity | None | [#16](https://github.com/HyperAfnan/Mconnect/issues/16) |
-| Default bind is `0.0.0.0`; UDP discovery ignores `server.bind_address` | Reachable on all local interfaces (filtered by `is_trusted_peer_ip()`) | Restrict ports `8765`/`8766` via firewall | [#7](https://github.com/HyperAfnan/Mconnect/issues/7) |
+| Default bind is `0.0.0.0` | Reachable on all local interfaces (filtered by `is_trusted_peer_ip()`) | Set `server.bind_address` or restrict ports `8765`/`8766` via firewall | — |
 | One-way TLS + static bearer token | Not yet upgraded to mutual TLS (mTLS) | Use on trusted networks; revoke unused devices | [#78](https://github.com/HyperAfnan/Mconnect/issues/78) |
 | `EncryptedSharedPreferences` deprecated | Planned migration to Jetpack DataStore + Google Tink | None required today | [#77](https://github.com/HyperAfnan/Mconnect/issues/77) |
 
@@ -37,8 +38,7 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| Multi-client runtime state corruption & cross-session teardown | Disconnecting one phone can interfere with shared runtime/feature state | Pair/connect one active phone at a time | [#5](https://github.com/HyperAfnan/Mconnect/issues/5) |
-| Last clipboard snippet persists on disk while disconnected | `mconnect-state.json` keeps last 80-char preview until overwritten | Avoid copying secrets while sync is active | [#14](https://github.com/HyperAfnan/Mconnect/issues/14), [#43](https://github.com/HyperAfnan/Mconnect/issues/43) |
+| `send_clip_hook` unbounded & clipboard broadcasts with 0 clients | Unnecessary hook traffic when offline | Stop `wl-paste` watcher if unused | [#43](https://github.com/HyperAfnan/Mconnect/issues/43) |
 
 ## Camera, Audio & Recording
 

@@ -671,19 +671,22 @@ async fn handle_connection(
     peer_addr: SocketAddr,
     state: Arc<ServerState>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let session_id = Uuid::new_v4().to_string();
     let mut authenticated_device_id: Option<String> = None;
-    let res = run_ws_session(stream, peer_addr, state, &mut authenticated_device_id).await;
+    let res = run_ws_session(stream, peer_addr, state, &session_id, &mut authenticated_device_id).await;
 
-    // Always run teardown & decrement connected_count even on abrupt TCP/TLS errors
+    // Only tear down shared subsystems when the last active authenticated session disconnects
     if authenticated_device_id.is_some() {
-        crate::actions::discord::reconcile_client_disconnect().await;
-        crate::actions::camera::reconcile_client_disconnect().await;
-        crate::actions::notifications::reconcile_client_disconnect().await;
-        crate::actions::wireless_adb::reconcile_client_disconnect().await;
-        crate::runtime_state::set_client_disconnected();
+        let was_last_client = crate::runtime_state::set_client_disconnected(&session_id);
+        if was_last_client {
+            crate::actions::discord::reconcile_client_disconnect().await;
+            crate::actions::camera::reconcile_client_disconnect().await;
+            crate::actions::notifications::reconcile_client_disconnect().await;
+            crate::actions::wireless_adb::reconcile_client_disconnect().await;
+        }
     }
 
-    info!(peer = %peer_addr, device_id = ?authenticated_device_id, "Client disconnected");
+    info!(peer = %peer_addr, session_id = %session_id, device_id = ?authenticated_device_id, "Client disconnected");
     res
 }
 
@@ -712,6 +715,7 @@ async fn run_ws_session(
     stream: MaybeTlsStream,
     peer_addr: SocketAddr,
     state: Arc<ServerState>,
+    session_id: &str,
     authenticated_device_id: &mut Option<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (max_frame_size, max_message_size) = ws_limits_for_clipboard(
@@ -1022,6 +1026,7 @@ async fn run_ws_session(
                                     idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
 
                                     crate::runtime_state::set_client_connected(
+                                        session_id.to_string(),
                                         payload.device_id.clone(),
                                         payload.device_name.clone(),
                                         peer_addr.ip().to_string(),
@@ -1109,6 +1114,7 @@ async fn run_ws_session(
                                     event_rx = Some(state.event_tx.subscribe());
                                     idle_sleep.as_mut().reset(tokio::time::Instant::now() + WS_IDLE_TIMEOUT);
                                     crate::runtime_state::set_client_connected(
+                                        session_id.to_string(),
                                         payload.device_id.clone(),
                                         payload.client_name.clone(),
                                         peer_addr.ip().to_string(),
@@ -1512,7 +1518,7 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
             let mut auth_id = Some("test-device".to_string());
-            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, "test-session", &mut auth_id).await;
         });
 
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
@@ -1558,7 +1564,7 @@ mod tests {
         let server_task2 = tokio::spawn(async move {
             let (stream, peer) = listener2.accept().await.unwrap();
             let mut auth_id = None;
-            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state2, &mut auth_id).await;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state2, "test-session-2", &mut auth_id).await;
         });
 
         let (mut unauth_client, _) = tokio_tungstenite::connect_async(format!("ws://{addr2}")).await.unwrap();
@@ -1643,7 +1649,7 @@ mod tests {
             let server_task = tokio::spawn(async move {
                 let (stream, peer) = listener.accept().await.unwrap();
                 let mut auth_id = None;
-                let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+                let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, "test-session", &mut auth_id).await;
             });
 
             let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
@@ -1698,7 +1704,7 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
             let mut auth_id = None;
-            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, "test-session", &mut auth_id).await;
         });
 
         // Explicitly deny as soon as pending request is registered (avoids waiting full timeout)
@@ -1760,7 +1766,7 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
             let mut auth_id = None;
-            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, "test-session", &mut auth_id).await;
         });
 
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
@@ -1816,7 +1822,7 @@ mod tests {
         let server_task = tokio::spawn(async move {
             let (stream, peer) = listener.accept().await.unwrap();
             let mut auth_id = None;
-            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, &mut auth_id).await;
+            let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, server_state, "test-session", &mut auth_id).await;
         });
 
         let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
