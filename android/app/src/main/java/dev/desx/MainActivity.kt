@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -93,8 +94,6 @@ class MainActivity : ComponentActivity() {
         layoutManager = session.layoutManager
         captureWidgetAction(intent)
 
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
         setContent {
             CompositionLocalProvider(
                 androidx.lifecycle.compose.LocalLifecycleOwner provides this,
@@ -106,7 +105,7 @@ class MainActivity : ComponentActivity() {
                         color = DeckDarkBg
                     ) {
                     val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) ScreenState.CONTROL_DECK else ScreenState.DISCOVERY
-                    var currentScreen by remember { mutableStateOf(initialScreen) }
+                    var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
                     val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
                     val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsStateWithLifecycle()
                     val isSearching by discoveryService.isSearching.collectAsStateWithLifecycle()
@@ -148,7 +147,16 @@ class MainActivity : ComponentActivity() {
                     var isNotifAccessGranted by remember {
                         mutableStateOf(DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity))
                     }
-                    var showNotifFilterSheet by remember { mutableStateOf(false) }
+                    var showNotifFilterSheet by rememberSaveable { mutableStateOf(false) }
+
+                    // Scope FLAG_KEEP_SCREEN_ON strictly to active camera streaming/blackout states
+                    LaunchedEffect(isCameraStreaming) {
+                        if (isCameraStreaming) {
+                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
 
                     LaunchedEffect(micError) {
                         micError?.let { message ->

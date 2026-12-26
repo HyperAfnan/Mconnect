@@ -100,6 +100,16 @@ class DeckService : LifecycleService() {
     private lateinit var session: DeckSession
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var lastForegroundType: Int? = null
+    private var lastNotificationSnapshot: NotificationSnapshot? = null
+
+    private data class NotificationSnapshot(
+        val status: ConnectionStatus,
+        val host: String?,
+        val mic: Boolean,
+        val cam: Boolean,
+        val clipSync: Boolean
+    )
 
     private fun launchMainActivityForWidget(widgetAction: String) {
         runCatching {
@@ -233,10 +243,22 @@ class DeckService : LifecycleService() {
 
     /** Returns false when the OS refuses to add the microphone/camera type. */
     private fun promoteForeground(mic: Boolean, cam: Boolean = false): Boolean {
+        val status = session.connectionManager.status.value
+        val host = session.connectionManager.connectedHost.value
+        val clipSync = session.isClipboardSyncLive.value
+        val snapshot = NotificationSnapshot(status, host, mic, cam, clipSync)
         val notification = buildNotification(mic, cam)
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notification)
+            if (lastForegroundType == null) {
+                startForeground(NOTIF_ID, notification)
+                lastForegroundType = 0
+                lastNotificationSnapshot = snapshot
+            } else if (lastNotificationSnapshot != snapshot) {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIF_ID, notification)
+                lastNotificationSnapshot = snapshot
+            }
             return true
         }
 
@@ -250,8 +272,20 @@ class DeckService : LifecycleService() {
             }
         }
 
+        // Skip redundant startForeground re-promotions when FGS type has not changed.
+        if (lastForegroundType == type) {
+            if (lastNotificationSnapshot != snapshot) {
+                val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                manager.notify(NOTIF_ID, notification)
+                lastNotificationSnapshot = snapshot
+            }
+            return true
+        }
+
         return try {
             startForeground(NOTIF_ID, notification, type)
+            lastForegroundType = type
+            lastNotificationSnapshot = snapshot
             true
         } catch (e: Exception) {
             Log.w(TAG, "startForeground(mic/camera) rejected", e)
@@ -261,6 +295,11 @@ class DeckService : LifecycleService() {
                     buildNotification(false, false),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
+                lastForegroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                lastNotificationSnapshot = NotificationSnapshot(status, host, mic = false, cam = false, clipSync = clipSync)
+            }.onFailure {
+                lastForegroundType = null
+                lastNotificationSnapshot = null
             }
             false
         }
@@ -343,6 +382,8 @@ class DeckService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        lastForegroundType = null
+        lastNotificationSnapshot = null
         serviceScope.cancel()
         session.forceStopMic()
         session.forceStopCamera()

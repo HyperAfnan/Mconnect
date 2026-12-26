@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,9 +99,9 @@ fun DeckScreen(
     onOpenDeveloperOptions: () -> Unit = {},
     onDisconnect: () -> Unit
 ) {
-    var selectedTab by remember { mutableStateOf(0) }
-    var showTasksSheet by remember { mutableStateOf(false) }
-    var isBlackoutMode by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
+    var showTasksSheet by rememberSaveable { mutableStateOf(false) }
+    var isBlackoutMode by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 

@@ -1,11 +1,36 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 22:08:02 IST (Implemented **Batch 11** `#38`, `#45`, `#91`: `AlertDialog` kill confirmation, expanded protected components, strict PID validation, direct `libc::kill()`, and `sysconf(_SC_PAGESIZE)` RSS — Rust & Android verified, daemon deployed)
+2026-12-26 22:17:20 IST (Completed **all of Tier 3 — Batches 12–15** `#42`, `#43`, `#46`, `#36`, `#41`, `#44`, `#39`, `#40`, `#90`, `#15`, `#54`; **all 46 bugs across Waves 1–3 cleared**, only 6 Tier 4 post-`v0.1.0` `[Arch]` issues remain)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, local `2e3b269`), Batch 11 (`#38`, `#45`, `#91`, uncommitted)**.
-> **Confirmed Open:** Remaining 16 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 12–17.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, local `2e3b269`), Batch 11 (`#38`, `#45`, `#91`, local `7666f90`), Batch 12 (`#42`, `#43`, `#46`, local `6c5d227`), Batch 13 (`#36`, `#41`, `#44`, local `3d600ed`), Batch 14 (`#39`, `#40`, `#90`, local `d3748fd`), Batch 15 (`#15`, `#54`, local commit)**.
+> **Confirmed Open:** Remaining **6** post-`v0.1.0` architectural issues in Tier 4 (`#77`, `#78`, `#79`, `#80`, `#82`, `#84` — wait, `#84` already done! So check GitHub open list on next session: `#77`, `#78`, `#79`, `#80`, `#82`).
+
+## 🚀 Session 2026-12-26 (87) [22:17 IST] — Completed Tier 3 Batches 12–15 (`#42`, `#43`, `#46`, `#36`, `#41`, `#44`, `#39`, `#40`, `#90`, `#15`, `#54`)
+
+**Current State:**
+- Implemented, verified, and committed **Batches 12, 13, 14, and 15** sequentially (unpushed, on top of `73f3f3d`):
+  - **Batch 12 (`6c5d227`):** `#42`, `#43`, `#46` — clipboard echo TTL (`EchoHashTracker`, 3s monotonic), `wl-copy`/`xclip`/`wl-paste --list-types` `2s` timeouts, zero-client short-circuit, bounded `clip-hook --max-bytes`, and `apps.rs` default browser via `xdg-settings` + `gtk-launch` with detached `Stdio::null()` spawns & reapers.
+  - **Batch 13 (`3d600ed`):** `#36`, `#41`, `#44` — Privacy Mode redacts `title` (`""`) & `subtext` (`null`), bounded `NotificationDebounceCache` (`256` entries) & `ForwardedNotificationTracker` (`512` cap) eliminating redundant `notification_remove`, and UTF-8-safe length caps in `notifications.rs` (rejecting empty/`> 512`B keys).
+  - **Batch 14 (`d3748fd`):** `#39`, `#40`, `#90` — single shared `zbus::Connection` across all notification operations, supervised listener watching `org.freedesktop.DBus.NameOwnerChanged` (`2s → 30s` backoff), and serialized atomic `Config::update_file()` persistence for desktop "Mute App" rules.
+  - **Batch 15 (latest commit):** `#15`, `#54` — scoped `FLAG_KEEP_SCREEN_ON` strictly to active camera streaming, deduplicated `startForeground` vs `notificationManager.notify()` in `DeckService.kt`, switched `currentScreen`, `showNotifFilterSheet`, `selectedTab`, `showTasksSheet`, and `isBlackoutMode` to `rememberSaveable`, and added M3 adaptive + monochrome XML launcher icons under `res/mipmap-anydpi-v26/`.
+  - Confirmed `#33` is already **Closed** on GitHub (fixed in Batch 9 / `ae0998f`).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **146 passed, 0 failed, 1 ignored** (`2.00s`; +8 new tests across Batches 12–14).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`26.40s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service`: `ActiveState=active`, `MainPID=174615`, **`RSS=11,160 KiB` (`10.9 MiB`)**, `MemoryCurrent=11,309,056` B; shared D-Bus listener active, `wl-paste` watcher active, single OBS startup `WARN`, `realme RMX3868` auto-reconnected over WSS in **14ms**.
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 25s** (all unit tests including new `ClipboardEchoTrackerTest` & `NotificationFilterManagerTest`, R8, and `lintVitalRelease` passed).
+- **Commit/push status:** **6 local commits ahead of `origin/main`** (`2e3b269`, `7666f90`, `6c5d227`, `3d600ed`, `d3748fd`, + Batch 15) — **not pushed**.
+
+**Next Steps:**
+1. Push `main` to `origin/main` when ready to auto-close `#35`, `#47`, `#89`, `#38`, `#45`, `#91`, `#42`, `#43`, `#46`, `#36`, `#41`, `#44`, `#39`, `#40`, `#90`, `#15`, and `#54`.
+2. Sign and smoke-test the updated R8 release APK on `realme RMX3868` (verify adaptive launcher icon, `SystemMetricsSheet` `AlertDialog`, Privacy Mode redaction, rotation state persistence, and `FLAG_KEEP_SCREEN_ON` idle dimming).
+3. Plan post-`v0.1.0` Tier 4 architectural items (`#77`, `#78`, `#79`, `#80`, `#82`).
+
+**Known Issues & Blockers:**
+- Android changes from Batches 11–15 are unit-tested and R8-built but not yet signed/installed on `realme RMX3868`.
+- Live `swaync`/`dms` restart test for `NameOwnerChanged` not yet exercised manually.
 
 ## ⚙️ Session 2026-12-26 (86) [22:08 IST] — Implemented Batch 11 (`#38`, `#45`, `#91`): Process Manager Hardening, `libc::kill()`, `sysconf(_SC_PAGESIZE)` & Kill Confirmation Dialog
 

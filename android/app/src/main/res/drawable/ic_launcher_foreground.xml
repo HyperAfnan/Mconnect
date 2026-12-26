@@ -1,0 +1,27 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer desktop deck frame centered within the 66dp adaptive safe zone -->
+    <path
+        android:pathData="M34,37h40c2.2,0 4,1.8 4,4v22c0,2.2 -1.8,4 -4,4H34c-2.2,0 -4,-1.8 -4,-4V41c0,-2.2 1.8,-4 4,-4z"
+        android:strokeColor="#D0BCFF"
+        android:strokeWidth="4.2"
+        android:strokeLineJoin="round"
+        android:fillColor="#4F378B"
+        android:fillAlpha="0.35" />
+    <!-- Monitor stand -->
+    <path
+        android:pathData="M54,67v9M44,76h20"
+        android:strokeColor="#D0BCFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round" />
+    <!-- Minimal 2x2 deck tile grid inside the frame -->
+    <path
+        android:fillColor="#EADDFF"
+        android:pathData="M41,45h10v6H41zM57,45h10v6H57zM41,55h10v5H41z" />
+    <path
+        android:fillColor="#81C784"
+        android:pathData="M57,55h10v5H57z" />
+</vector>
