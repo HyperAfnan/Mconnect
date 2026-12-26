@@ -86,12 +86,35 @@ pub struct QrPairingPayload {
     pub expires_at: u64,
 }
 
+/// Normalizes a SHA-256 certificate fingerprint (strips colons/whitespace, uppercases hex).
+pub fn normalize_fingerprint(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| *c != ':' && !c.is_whitespace())
+        .flat_map(|c| c.to_uppercase())
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PairedDevice {
     pub device_id: String,
     pub device_name: String,
-    pub auth_token: String,
+    pub client_cert_fingerprint_sha256: String,
     pub paired_at_unix_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RawPairedDevice {
+    device_id: String,
+    device_name: String,
+    #[serde(default)]
+    client_cert_fingerprint_sha256: Option<String>,
+    paired_at_unix_secs: u64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct RawTrustedDevices {
+    #[serde(default)]
+    devices: Vec<RawPairedDevice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -103,6 +126,32 @@ pub struct TrustedDevices {
 impl TrustedDevices {
     pub const FILE_NAME: &'static str = "trusted_devices.toml";
 
+    /// Parses `trusted_devices.toml`, dropping legacy bearer-token-only entries that lack
+    /// a pinned `client_cert_fingerprint_sha256` so the daemon cleanly prompts for mTLS re-pairing.
+    pub fn parse_toml_dropping_legacy(content: &str) -> Result<(Self, usize), PairingError> {
+        let raw: RawTrustedDevices = toml::from_str(content)?;
+        let mut devices = Vec::with_capacity(raw.devices.len());
+        let mut dropped = 0usize;
+        for entry in raw.devices {
+            match entry
+                .client_cert_fingerprint_sha256
+                .map(|fp| fp.trim().to_string())
+                .filter(|fp| !fp.is_empty())
+            {
+                Some(fp) => devices.push(PairedDevice {
+                    device_id: entry.device_id,
+                    device_name: entry.device_name,
+                    client_cert_fingerprint_sha256: fp,
+                    paired_at_unix_secs: entry.paired_at_unix_secs,
+                }),
+                None => {
+                    dropped += 1;
+                }
+            }
+        }
+        Ok((Self { devices }, dropped))
+    }
+
     pub fn load_or_create(deck_dir: &Path) -> Result<(Self, PathBuf), PairingError> {
         let path = deck_dir.join(Self::FILE_NAME);
         if path.exists() {
@@ -110,7 +159,15 @@ impl TrustedDevices {
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
 
             let content = fs::read_to_string(&path)?;
-            let trusted: TrustedDevices = toml::from_str(&content)?;
+            let (trusted, dropped) = Self::parse_toml_dropping_legacy(&content)?;
+            if dropped > 0 {
+                tracing::warn!(
+                    dropped,
+                    path = %path.display(),
+                    "Dropped legacy token-only paired device entries without mTLS client certificate fingerprints; please re-pair via 'mconnect pair'"
+                );
+                let _ = trusted.save(&path);
+            }
             Ok((trusted, path))
         } else {
             let trusted = TrustedDevices::default();
@@ -127,11 +184,25 @@ impl TrustedDevices {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub fn is_trusted(&self, device_id: &str, auth_token: &str) -> bool {
-        self.devices
-            .iter()
-            .any(|d| d.device_id == device_id && constant_time_eq(&d.auth_token, auth_token))
+    /// Returns true if `device_id` is paired and its pinned SHA-256 client cert fingerprint
+    /// matches `peer_cert_fingerprint` in constant time.
+    pub fn is_trusted(&self, device_id: &str, peer_cert_fingerprint: &str) -> bool {
+        let peer_norm = normalize_fingerprint(peer_cert_fingerprint);
+        if peer_norm.is_empty() {
+            return false;
+        }
+        self.devices.iter().any(|d| {
+            let stored_norm = normalize_fingerprint(&d.client_cert_fingerprint_sha256);
+            d.device_id == device_id
+                && !stored_norm.is_empty()
+                && constant_time_eq(&stored_norm, &peer_norm)
+        })
+    }
+
+    /// Returns true when `device_id` exists in the trust store (used to distinguish
+    /// `CERT_MISMATCH` from `UNAUTHORIZED` during mTLS `hello`).
+    pub fn contains_device(&self, device_id: &str) -> bool {
+        self.devices.iter().any(|d| d.device_id == device_id)
     }
 
     #[allow(dead_code)]
@@ -268,17 +339,48 @@ mod tests {
         let dev = PairedDevice {
             device_id: "phone-123".to_string(),
             device_name: "Pixel 6".to_string(),
-            auth_token: "secret-token".to_string(),
+            client_cert_fingerprint_sha256: "AA:BB:CC:DD".to_string(),
             paired_at_unix_secs: 123456,
         };
 
         trusted.add_or_update(dev);
-        assert!(trusted.is_trusted("phone-123", "secret-token"));
-        assert!(!trusted.is_trusted("phone-123", "wrong-token"));
-        assert!(!trusted.is_trusted("phone-999", "secret-token"));
+        assert!(trusted.is_trusted("phone-123", "AA:BB:CC:DD"));
+        assert!(trusted.is_trusted("phone-123", "aabbccdd"));
+        assert!(!trusted.is_trusted("phone-123", "11:22:33:44"));
+        assert!(!trusted.is_trusted("phone-123", ""));
+        assert!(!trusted.is_trusted("phone-999", "AA:BB:CC:DD"));
+        assert!(trusted.contains_device("phone-123"));
+        assert!(!trusted.contains_device("phone-999"));
 
         assert!(trusted.revoke("phone-123"));
-        assert!(!trusted.is_trusted("phone-123", "secret-token"));
+        assert!(!trusted.is_trusted("phone-123", "AA:BB:CC:DD"));
+    }
+
+    #[test]
+    fn test_parse_toml_drops_legacy_token_only_entries() {
+        let legacy_toml = r#"
+[[devices]]
+device_id = "legacy-phone"
+device_name = "Old Phone"
+auth_token = "old-static-bearer-token"
+paired_at_unix_secs = 1000
+
+[[devices]]
+device_id = "mtls-phone"
+device_name = "New Phone"
+client_cert_fingerprint_sha256 = "00:11:22:33"
+paired_at_unix_secs = 2000
+"#;
+        let (trusted, dropped) =
+            TrustedDevices::parse_toml_dropping_legacy(legacy_toml).expect("parse should succeed");
+        assert_eq!(dropped, 1);
+        assert_eq!(trusted.devices.len(), 1);
+        assert_eq!(trusted.devices[0].device_id, "mtls-phone");
+
+        let serialized = toml::to_string_pretty(&trusted).expect("serialize");
+        assert!(!serialized.contains("auth_token"));
+        assert!(!serialized.contains("old-static-bearer-token"));
+        assert!(serialized.contains("client_cert_fingerprint_sha256"));
     }
 
     #[test]

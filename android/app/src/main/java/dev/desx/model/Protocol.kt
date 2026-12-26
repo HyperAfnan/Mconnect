@@ -5,7 +5,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
-const val CURRENT_PROTOCOL_VERSION: Int = 1
+const val CURRENT_PROTOCOL_VERSION: Int = 2
 
 @Serializable
 data class WireMessage(
@@ -21,9 +21,7 @@ data class HelloPayload(
     @SerialName("device_id")
     val deviceId: String,
     @SerialName("client_name")
-    val clientName: String,
-    @SerialName("auth_token")
-    val authToken: String
+    val clientName: String
 )
 
 @Serializable
@@ -55,8 +53,8 @@ data class PairRequestPayload(
 @Serializable
 data class PairResponsePayload(
     val status: String,
-    @SerialName("permanent_token")
-    val permanentToken: String
+    @SerialName("cert_fingerprint_sha256")
+    val certFingerprintSha256: String
 )
 
 @Serializable

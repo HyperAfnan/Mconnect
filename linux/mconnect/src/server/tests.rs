@@ -46,13 +46,13 @@ async fn test_reload_trusted_devices_detects_revocation() {
     trusted.add_or_update(PairedDevice {
         device_id: "dev-1".to_string(),
         device_name: "Phone 1".to_string(),
-        auth_token: "tok-1".to_string(),
+        client_cert_fingerprint_sha256: "AA:11".to_string(),
         paired_at_unix_secs: 1000,
     });
     trusted.add_or_update(PairedDevice {
         device_id: "dev-2".to_string(),
         device_name: "Phone 2".to_string(),
-        auth_token: "tok-2".to_string(),
+        client_cert_fingerprint_sha256: "BB:22".to_string(),
         paired_at_unix_secs: 2000,
     });
     trusted.save(&trusted_path).unwrap();
@@ -73,8 +73,8 @@ async fn test_reload_trusted_devices_detects_revocation() {
     assert_eq!(disconnect_rx.try_recv().unwrap(), "dev-1");
 
     let lock = state.trusted.lock().await;
-    assert!(!lock.is_trusted("dev-1", "tok-1"));
-    assert!(lock.is_trusted("dev-2", "tok-2"));
+    assert!(!lock.is_trusted("dev-1", "AA:11"));
+    assert!(lock.is_trusted("dev-2", "BB:22"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
@@ -220,6 +220,7 @@ async fn test_ws_large_clipboard_error_keeps_session_and_preauth_is_capped() {
             server_state,
             "test-session",
             &mut auth_id,
+            None,
         )
         .await;
     });
@@ -288,6 +289,7 @@ async fn test_ws_large_clipboard_error_keeps_session_and_preauth_is_capped() {
             server_state2,
             "test-session-2",
             &mut auth_id,
+            None,
         )
         .await;
     });
@@ -372,6 +374,7 @@ async fn test_malformed_unauth_json_and_payloads_return_auth_error_close_and_rat
                 server_state,
                 "test-session",
                 &mut auth_id,
+                None,
             )
             .await;
         });
@@ -439,6 +442,7 @@ async fn test_denied_pairing_sends_auth_error_and_closes_socket() {
             server_state,
             "test-session",
             &mut auth_id,
+            None,
         )
         .await;
     });
@@ -500,7 +504,7 @@ async fn test_event_rx_subscribed_only_after_auth() {
     trusted.add_or_update(PairedDevice {
         device_id: "dev-auth".to_string(),
         device_name: "Auth Phone".to_string(),
-        auth_token: "tok-auth".to_string(),
+        client_cert_fingerprint_sha256: "AA:BB:CC:DD".to_string(),
         paired_at_unix_secs: 1000,
     });
 
@@ -521,6 +525,7 @@ async fn test_event_rx_subscribed_only_after_auth() {
             server_state,
             "test-session",
             &mut auth_id,
+            Some("AA:BB:CC:DD"),
         )
         .await;
     });
@@ -538,8 +543,7 @@ async fn test_event_rx_subscribed_only_after_auth() {
         "payload": {
             "protocol_version": CURRENT_PROTOCOL_VERSION,
             "device_id": "dev-auth",
-            "client_name": "Auth Phone",
-            "auth_token": "tok-auth"
+            "client_name": "Auth Phone"
         }
     });
     client
@@ -597,6 +601,7 @@ async fn test_unauth_ping_rejected_and_closes_socket() {
             server_state,
             "test-session",
             &mut auth_id,
+            None,
         )
         .await;
     });
@@ -637,7 +642,7 @@ async fn test_reload_trusted_devices_keeps_old_mtime_on_parse_failure() {
     trusted.add_or_update(PairedDevice {
         device_id: "dev-keep".to_string(),
         device_name: "Keep Phone".to_string(),
-        auth_token: "tok-keep".to_string(),
+        client_cert_fingerprint_sha256: "CC:DD:EE".to_string(),
         paired_at_unix_secs: 1000,
     });
     trusted.save(&trusted_path).unwrap();
@@ -650,12 +655,12 @@ async fn test_reload_trusted_devices_keeps_old_mtime_on_parse_failure() {
     std::fs::write(&trusted_path, "this is not valid toml = [[[").unwrap();
     assert!(state.reload_trusted_if_modified().await.is_empty());
     assert_eq!(*state.last_trusted_mtime.lock().await, Some(initial_mtime));
-    assert!(state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+    assert!(state.trusted.lock().await.is_trusted("dev-keep", "CC:DD:EE"));
 
     TrustedDevices::default().save(&trusted_path).unwrap();
     let revoked2 = state.reload_trusted_if_modified().await;
     assert_eq!(revoked2, vec!["dev-keep".to_string()]);
-    assert!(!state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+    assert!(!state.trusted.lock().await.is_trusted("dev-keep", "CC:DD:EE"));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
@@ -761,7 +766,7 @@ async fn test_control_socket_devices_revoke_disconnects_live_session() {
     trusted.add_or_update(PairedDevice {
         device_id: "dev-live".to_string(),
         device_name: "Live Phone".to_string(),
-        auth_token: "tok-live".to_string(),
+        client_cert_fingerprint_sha256: "FF:EE:DD".to_string(),
         paired_at_unix_secs: 1000,
     });
     let state = make_test_state(Config::default(), temp_dir.clone(), trusted);
@@ -778,6 +783,7 @@ async fn test_control_socket_devices_revoke_disconnects_live_session() {
             ws_state,
             "sess-live",
             &mut auth_id,
+            Some("FF:EE:DD"),
         )
         .await;
     });
@@ -845,6 +851,7 @@ async fn test_ws_session_recovers_state_after_broadcast_lag() {
             ws_state,
             "sess-lag",
             &mut auth_id,
+            None,
         )
         .await;
     });
@@ -916,4 +923,141 @@ async fn test_clipboard_get_returns_structured_data() {
     );
     let json_plain = serde_json::to_value(&without_data).unwrap();
     assert!(json_plain["payload"].get("data").is_none());
+}
+
+#[tokio::test]
+async fn test_hello_rejects_missing_cert_and_spoofed_device_id() {
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "real-phone".to_string(),
+        device_name: "Real Phone".to_string(),
+        client_cert_fingerprint_sha256: "11:22:33:44".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+    let state = make_test_state(Config::default(), PathBuf::from("/tmp"), trusted);
+
+    // 1. Missing client cert -> CLIENT_CERT_REQUIRED
+    let listener1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let s1 = Arc::clone(&state);
+    let t1 = tokio::spawn(async move {
+        let (stream, peer) = listener1.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, s1, "s1", &mut auth_id, None).await;
+    });
+    let (mut c1, _) = tokio_tungstenite::connect_async(format!("ws://{addr1}")).await.unwrap();
+    let hello = serde_json::json!({
+        "type": "hello",
+        "id": "h1",
+        "payload": {
+            "protocol_version": CURRENT_PROTOCOL_VERSION,
+            "device_id": "real-phone",
+            "client_name": "Attacker"
+        }
+    });
+    c1.send(Message::Text(hello.to_string().into())).await.unwrap();
+    let err1: serde_json::Value = serde_json::from_str(c1.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(err1["type"], "auth_error");
+    assert_eq!(err1["payload"]["code"], "CLIENT_CERT_REQUIRED");
+    t1.await.unwrap();
+
+    // 2. Different client cert claiming real-phone's device_id -> CERT_MISMATCH
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let s2 = Arc::clone(&state);
+    let t2 = tokio::spawn(async move {
+        let (stream, peer) = listener2.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(MaybeTlsStream::Plain(stream), peer, s2, "s2", &mut auth_id, Some("99:88:77:66")).await;
+    });
+    let (mut c2, _) = tokio_tungstenite::connect_async(format!("ws://{addr2}")).await.unwrap();
+    c2.send(Message::Text(hello.to_string().into())).await.unwrap();
+    let err2: serde_json::Value = serde_json::from_str(c2.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(err2["type"], "auth_error");
+    assert_eq!(err2["payload"]["code"], "CERT_MISMATCH");
+    t2.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_pair_request_pins_cert_without_storing_bearer_tokens() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-pair-mtls-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let mut config = Config::default();
+    config.security.require_approval = false;
+    let state = make_test_state(config, temp_dir.clone(), TrustedDevices::default());
+    let session = PairingSession::new(
+        "127.0.0.1:0".to_string(),
+        Uuid::new_v4(),
+        "daemon-mtls".to_string(),
+        60,
+        None,
+    );
+    let pairing_token = session.payload.pairing_token.clone();
+    *state.active_pairing.lock().await = Some(session);
+
+    let cert_fp = "DE:AD:BE:EF:00:11:22:33";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let s = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            s,
+            "sess-pair",
+            &mut auth_id,
+            Some(cert_fp),
+        )
+        .await;
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}")).await.unwrap();
+    let req = serde_json::json!({
+        "type": "pair_request",
+        "id": "p-mtls",
+        "payload": {
+            "pairing_token": pairing_token,
+            "device_id": "phone-mtls-1",
+            "device_name": "Realme Test"
+        }
+    });
+    client.send(Message::Text(req.to_string().into())).await.unwrap();
+    let resp: serde_json::Value = serde_json::from_str(client.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(resp["type"], "pair_response");
+    assert_eq!(resp["payload"]["status"], "approved");
+    assert_eq!(resp["payload"]["cert_fingerprint_sha256"], cert_fp);
+    assert!(resp["payload"].get("permanent_token").is_none());
+
+    let welcome: serde_json::Value = serde_json::from_str(client.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(welcome["type"], "welcome");
+    assert_eq!(welcome["payload"]["protocol_version"], CURRENT_PROTOCOL_VERSION);
+
+    // Ensure disk file contains fingerprint and ZERO bearer tokens
+    let disk_toml = std::fs::read_to_string(temp_dir.join(TrustedDevices::FILE_NAME)).unwrap();
+    assert!(disk_toml.contains(cert_fp));
+    assert!(!disk_toml.contains("auth_token"));
+    assert!(!disk_toml.contains("permanent_token"));
+
+    // Verify control socket devices_list leaks zero secret tokens
+    let (ctrl_server, ctrl_client) = UnixStream::pair().unwrap();
+    let ctrl_task = tokio::spawn(handle_control_client(
+        ctrl_server,
+        Arc::clone(&state),
+        Duration::from_secs(2),
+    ));
+    let (reader, mut writer) = ctrl_client.into_split();
+    let mut lines = BufReader::new(reader).lines();
+    writer.write_all(b"{\"action\":\"devices_list\"}\n").await.unwrap();
+    let dev_resp: serde_json::Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(dev_resp["devices"][0]["client_cert_fingerprint_sha256"], cert_fp);
+    assert!(dev_resp["devices"][0].get("auth_token").is_none());
+
+    drop(writer);
+    let _ = client.close(None).await;
+    ctrl_task.await.unwrap();
+    server_task.await.unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
 }

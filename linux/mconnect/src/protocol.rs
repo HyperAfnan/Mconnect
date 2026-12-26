@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const CURRENT_PROTOCOL_VERSION: u32 = 1;
+pub const CURRENT_PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireMessage {
@@ -18,7 +18,6 @@ pub struct HelloPayload {
     pub protocol_version: u32,
     pub device_id: String,
     pub client_name: String,
-    pub auth_token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +44,7 @@ pub struct PairRequestPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairResponsePayload {
     pub status: String,
-    pub permanent_token: String,
+    pub cert_fingerprint_sha256: String,
 }
 
 #[allow(dead_code)]
@@ -100,10 +99,10 @@ impl WireMessage {
         }
     }
 
-    pub fn pair_response(id: Option<String>, status: &str, permanent_token: &str) -> Self {
+    pub fn pair_response(id: Option<String>, status: &str, cert_fingerprint_sha256: &str) -> Self {
         let payload = PairResponsePayload {
             status: status.to_string(),
-            permanent_token: permanent_token.to_string(),
+            cert_fingerprint_sha256: cert_fingerprint_sha256.to_string(),
         };
         Self {
             msg_type: "pair_response".to_string(),

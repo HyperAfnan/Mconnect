@@ -6,8 +6,8 @@ import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
-import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
 class TlsPinningTrustManager(
@@ -26,9 +26,13 @@ class TlsPinningTrustManager(
             return digest.joinToString(":") { "%02X".format(it) }
         }
 
-        fun createSslContext(trustManager: X509TrustManager): SSLContext {
+        fun createSslContext(
+            trustManager: X509TrustManager,
+            keyManager: KeyManager? = null
+        ): SSLContext {
             val sslContext = SSLContext.getInstance("TLS")
-            sslContext.init(null, arrayOf(trustManager), SecureRandom())
+            val keyManagers = keyManager?.let { arrayOf(it) }
+            sslContext.init(keyManagers, arrayOf(trustManager), SecureRandom())
             return sslContext
         }
 

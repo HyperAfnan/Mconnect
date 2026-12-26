@@ -25,9 +25,9 @@ data class PairedDeck(
     val daemonId: String,
     val deviceName: String,
     val lastKnownEndpoint: String,
-    val authToken: String,
     val pairedAtMs: Long = System.currentTimeMillis(),
-    val certFingerprintSha256: String? = null
+    val certFingerprintSha256: String? = null,
+    val clientCertFingerprintSha256: String? = null
 )
 
 class PairingManager(context: Context) {
@@ -196,13 +196,13 @@ class PairingManager(context: Context) {
         return _pairedDaemonIds.value
     }
 
-    fun savePairing(payload: QrPayload, permanentToken: String = payload.pairingToken) {
+    fun savePairing(payload: QrPayload, clientCertFingerprintSha256: String? = null) {
         val newDeck = PairedDeck(
             daemonId = payload.daemonId,
             deviceName = payload.deviceName,
             lastKnownEndpoint = payload.endpoint,
-            authToken = permanentToken,
-            certFingerprintSha256 = payload.certFingerprintSha256
+            certFingerprintSha256 = payload.certFingerprintSha256,
+            clientCertFingerprintSha256 = clientCertFingerprintSha256
         )
         val optimistic = _storeState.value.pairedDecks.filterNot { it.daemonId == newDeck.daemonId } + newDeck
         applyState(_storeState.value.copy(pairedDecks = optimistic))

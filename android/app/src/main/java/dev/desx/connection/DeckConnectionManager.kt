@@ -66,11 +66,17 @@ class DeckConnectionManager(
 
     private val tlsDeckState = AtomicReference(TlsDeckState())
 
+    private val clientKeyManager = ClientKeyManager(
+        deviceIdProvider = { pairingManager.clientDeviceId }
+    )
     private val pinnedTrustManager = TlsPinningTrustManager {
         val snap = tlsDeckState.get()
         snap.deck?.certFingerprintSha256 ?: snap.pendingFingerprint
     }
-    private val sslContext = TlsPinningTrustManager.createSslContext(pinnedTrustManager)
+    private val sslContext = TlsPinningTrustManager.createSslContext(
+        trustManager = pinnedTrustManager,
+        keyManager = clientKeyManager.createKeyManager()
+    )
 
     private val client = OkHttpClient.Builder()
         .sslSocketFactory(sslContext.socketFactory, pinnedTrustManager)
@@ -166,15 +172,15 @@ class DeckConnectionManager(
         callbacks = object : ConnectionMessageRouter.Callbacks {
             override fun onPairResponse(webSocket: WebSocket, resp: PairResponsePayload?) {
                 if (resp != null && resp.status == "approved") {
-                    Log.i(TAG, "Pairing approved, received permanent token")
+                    Log.i(TAG, "mTLS pairing approved, client cert pinned (fp=${resp.certFingerprintSha256})")
                     isPairingSession = false
                     pendingPairingToken = null
                     val updatedState = tlsDeckState.updateAndGet { snap ->
                         val active = snap.deck
                         if (active != null) {
                             val updatedDeck = active.copy(
-                                authToken = resp.permanentToken,
-                                certFingerprintSha256 = active.certFingerprintSha256 ?: snap.pendingFingerprint
+                                certFingerprintSha256 = active.certFingerprintSha256 ?: snap.pendingFingerprint,
+                                clientCertFingerprintSha256 = resp.certFingerprintSha256
                             )
                             TlsDeckState(deck = updatedDeck, pendingFingerprint = updatedDeck.certFingerprintSha256)
                         } else {
@@ -496,8 +502,7 @@ class DeckConnectionManager(
                             HelloPayload(
                                 protocolVersion = CURRENT_PROTOCOL_VERSION,
                                 deviceId = pairingManager.clientDeviceId,
-                                clientName = "${Build.MANUFACTURER} ${Build.MODEL}",
-                                authToken = deck.authToken
+                                clientName = "${Build.MANUFACTURER} ${Build.MODEL}"
                             )
                         )
                     )

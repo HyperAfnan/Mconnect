@@ -347,7 +347,6 @@ class MainActivity : ComponentActivity() {
                                         daemonId = payload.daemonId,
                                         deviceName = payload.deviceName,
                                         lastKnownEndpoint = payload.endpoint,
-                                        authToken = payload.pairingToken,
                                         certFingerprintSha256 = payload.certFingerprintSha256
                                     )
                                     session.connect(

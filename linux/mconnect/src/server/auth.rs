@@ -5,7 +5,6 @@ use futures_util::SinkExt;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::app_state::AppState;
 use crate::pairing::{PairedDevice, TrustedDevices};
@@ -50,6 +49,7 @@ pub(super) async fn handle_pair_request(
     state: &AppState,
     peer_addr: SocketAddr,
     session_id: &str,
+    peer_cert_fingerprint: Option<&str>,
     wire: WireMessage,
 ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     if state.check_auth_allowed(&peer_addr.ip()).await.is_err() {
@@ -200,7 +200,20 @@ pub(super) async fn handle_pair_request(
         return Ok(None);
     }
 
-    let permanent_token = format!("{}-{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let Some(peer_fp) = peer_cert_fingerprint.filter(|s| !s.trim().is_empty()) else {
+        warn!(peer = %peer_addr, "Pair request rejected: missing mTLS client certificate");
+        reject_auth_and_close(
+            ws,
+            state,
+            peer_addr.ip(),
+            "CLIENT_CERT_REQUIRED",
+            "Mutual TLS client certificate is required for pairing",
+            true,
+        )
+        .await;
+        return Ok(None);
+    };
+
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -209,7 +222,7 @@ pub(super) async fn handle_pair_request(
     let device = PairedDevice {
         device_id: payload.device_id.clone(),
         device_name: payload.device_name.clone(),
-        auth_token: permanent_token.clone(),
+        client_cert_fingerprint_sha256: peer_fp.to_string(),
         paired_at_unix_secs: now,
     };
 
@@ -230,10 +243,11 @@ pub(super) async fn handle_pair_request(
     info!(
         device = %payload.device_name,
         device_id = %payload.device_id,
-        "Pairing successful and approved"
+        client_cert_fp = %peer_fp,
+        "mTLS pairing successful and approved (certificate fingerprint pinned)"
     );
 
-    let reply = WireMessage::pair_response(wire.id, "approved", &permanent_token);
+    let reply = WireMessage::pair_response(wire.id, "approved", peer_fp);
     ws.send(Message::Text(serde_json::to_string(&reply)?.into()))
         .await?;
 
@@ -262,6 +276,7 @@ pub(super) async fn handle_hello(
     state: &AppState,
     peer_addr: SocketAddr,
     session_id: &str,
+    peer_cert_fingerprint: Option<&str>,
     wire: WireMessage,
 ) -> Result<Option<String>, Box<dyn std::error::Error + Send + Sync>> {
     if state.check_auth_allowed(&peer_addr.ip()).await.is_err() {
@@ -315,20 +330,40 @@ pub(super) async fn handle_hello(
         return Ok(None);
     }
 
-    let is_trusted = {
+    let Some(peer_fp) = peer_cert_fingerprint.filter(|s| !s.trim().is_empty()) else {
+        warn!(peer = %peer_addr, device_id = %payload.device_id, "Hello rejected: missing mTLS client certificate");
+        reject_auth_and_close(
+            ws,
+            state,
+            peer_addr.ip(),
+            "CLIENT_CERT_REQUIRED",
+            "Mutual TLS client certificate is required",
+            true,
+        )
+        .await;
+        return Ok(None);
+    };
+
+    let (is_trusted, device_known) = {
         let trusted_lock = state.trusted.lock().await;
-        trusted_lock.is_trusted(&payload.device_id, &payload.auth_token)
+        (
+            trusted_lock.is_trusted(&payload.device_id, peer_fp),
+            trusted_lock.contains_device(&payload.device_id),
+        )
     };
 
     if !is_trusted {
-        let delay_ms = state.record_auth_failure(peer_addr.ip()).await;
-        if delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(delay_ms.min(5000))).await;
-        }
-        warn!(device_id = %payload.device_id, "Untrusted client authentication rejected");
-        let err = WireMessage::auth_error("UNAUTHORIZED", "Device not paired or token revoked");
-        ws.send(Message::Text(serde_json::to_string(&err)?.into()))
-            .await?;
+        let (code, message) = if device_known {
+            ("CERT_MISMATCH", "Client certificate fingerprint does not match paired device")
+        } else {
+            ("UNAUTHORIZED", "Device not paired or certificate revoked")
+        };
+        warn!(
+            device_id = %payload.device_id,
+            code,
+            "Untrusted mTLS client authentication rejected"
+        );
+        reject_auth_and_close(ws, state, peer_addr.ip(), code, message, true).await;
         return Ok(None);
     }
 

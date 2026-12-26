@@ -216,20 +216,23 @@ impl DeckServer {
 
                     let state = Arc::clone(&self.state);
                     tokio::spawn(async move {
-                        let maybe_stream = if let Some(ref acceptor) = state.tls_acceptor {
+                        let (maybe_stream, peer_cert_fingerprint) = if let Some(ref acceptor) = state.tls_acceptor {
                             match acceptor.accept(stream).await {
-                                Ok(tls_stream) => MaybeTlsStream::Tls(tls_stream),
+                                Ok(tls_stream) => {
+                                    let fp = crate::tls::extract_peer_cert_fingerprint(tls_stream.get_ref().1);
+                                    (MaybeTlsStream::Tls(tls_stream), fp)
+                                }
                                 Err(e) => {
                                     warn!(peer = %peer_addr, error = %e, "TLS handshake failed on WebSocket connection");
                                     return;
                                 }
                             }
                         } else {
-                            MaybeTlsStream::Plain(stream)
+                            (MaybeTlsStream::Plain(stream), None)
                         };
 
                         if let Err(e) =
-                            session::handle_connection(maybe_stream, peer_addr, state).await
+                            session::handle_connection(maybe_stream, peer_addr, state, peer_cert_fingerprint).await
                         {
                             warn!(peer = %peer_addr, error = %e, "Connection closed with error");
                         }

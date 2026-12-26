@@ -20,7 +20,7 @@ operational recommendations for MConnect.
 | **Virtual Webcam Stream** | High (Privacy) | Video feed captured by desktop applications (`/dev/video10`). |
 | **Phone Microphone Stream** | High (Privacy) | Live audio feed captured by PipeWire desktop source (`desx_mic`). |
 | **Desktop Clipboard Sync** | High (Privacy) | Exposure of copied passwords, tokens, or personal snippets. |
-| **Bearer Authentication Tokens** | High | Persistent command access to the desktop until revoked. |
+| **Device Trust Metadata** | High | Pinning spoofing or unauthorized device entry; **no static bearer tokens are stored on disk** as of protocol v2 (`#78`). |
 | **TLS Private Key** | Critical | Impersonation of the daemon to paired Android clients. |
 
 ---
@@ -34,7 +34,7 @@ operational recommendations for MConnect.
 | **Non-LAN / Public Endpoint** | Connects from outside private networks | When `server.allow_only_private_network = true` (default), `is_trusted_peer_ip()` drops connections outside loopback, private RFC 1918, link-local, or IPv6 ULA ranges on both WebSocket and camera ingest sockets. |
 | **Brute Force Auth / Pairing** | Guesses pairing tokens or bearer tokens | Pairing tokens are two concatenated 128-bit UUIDs expiring in `60 s`, single-use, and compared via `constant_time_eq()`. Failed auth incurs progressive backoff starting at 5 failures and a 60-second IP lockout at 10 failures. |
 | **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before issuing a permanent token. |
-| **Malicious Android App** | Reads tokens or invokes widget actions | Tokens are encrypted via Android Keystore-backed `EncryptedSharedPreferences` (`allowBackup="false"`, `fullBackupContent="false"`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
+| **Malicious Android App** | Reads tokens or invokes widget actions | Pairing metadata is encrypted via Jetpack DataStore + Google Tink `AES256_GCM` (`TinkAeadManager`, Android Keystore master key, self-healing on corruption; `allowBackup="false"`, `fullBackupContent="false"`). The mTLS client private key never leaves Android Keystore (`ClientKeyManager`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
 | **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}_[0-9a-f]{32}$`, server-side session ownership, and SHA-256 digest. |
 | **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination rejects PID ≤ 2, its own PID, and critical desktop components. |
 
@@ -63,18 +63,23 @@ operational recommendations for MConnect.
 
 Public/routable addresses are dropped before TLS negotiation when `server.allow_only_private_network = true` (default).
 
-### Cryptographic Bearer Tokens, Out-of-Band Pairing & Revocation
+### Mutual TLS (mTLS), Out-of-Band Pairing & Revocation (Protocol v2)
 
 1. **Out-of-Band QR Code:** Pairing tokens (`<uuid>-<uuid>`) are shown via terminal ASCII QR, Dux popup, or a `0600` PNG
    file — never broadcast over mDNS or UDP beacons.
 2. **Short-Lived Ephemeral Sessions:** Stored in memory and `~/.config/deck/active_pairing.json` (`0600`) with a 60-second
    TTL; deleted immediately on consumption or via `mconnect pair --cancel` (symlink-safe).
-3. **Interactive Approval:** With `security.require_approval = true`, the operator must explicitly accept before a
-   permanent bearer token is written to `trusted_devices.toml` (`0600`).
-4. **Live Revocation:** Removing a device via `mconnect devices --revoke <id>` is detected within `500 ms` (and before
+3. **Mandatory Client Certificates (`tls.rs`, `ClientKeyManager.kt`):** Android generates a device-bound ECDSA P-256
+   keypair inside Android Keystore (`CN=<device_id>`, alias `desx_mtls_client_v1`). The daemon's
+   `PinningClientCertVerifier` requires every TLS connection (WebSocket `:8765` and camera ingest `:8766`) to present a
+   client certificate and prove possession of the private key during the TLS handshake.
+4. **Fingerprint-Only Trust Store:** With `security.require_approval = true`, the operator must explicitly accept before
+   only `client_cert_fingerprint_sha256` (zero bearer secrets) is written to `trusted_devices.toml` (`0600`). Legacy
+   v1 token-only entries are dropped cleanly on load.
+5. **Live Revocation:** Removing a device via `mconnect devices --revoke <id>` is detected within `500 ms` (and before
    any new `hello`), immediately sending `auth_error("REVOKED", ...)` and terminating active sessions.
-5. **Android Keystore Storage:** `PairingManager` uses `MasterKey.KeyScheme.AES256_GCM` with `EncryptedSharedPreferences`
-   (`AES256_SIV` keys, `AES256_GCM` values) and refuses plaintext fallback if the Keystore is unavailable.
+6. **Encrypted Local Storage:** `PairingManager` persists pairing metadata in Jetpack DataStore encrypted with Google
+   Tink `AES256_GCM` (`desx_master_key_v1` in Android Keystore, AAD `desx_pairing_v1`) and refuses plaintext fallback.
 
 ### Frame Limits & Pre-Auth Guards
 

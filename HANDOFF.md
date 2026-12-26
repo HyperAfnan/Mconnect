@@ -1,11 +1,54 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 01:03:00 IST (Added **Audio Bridge Quick Settings Tile** on Android + **DMS UI** bar toggle, popup row, `mconnect-state.json` state, and `mconnect audio` / `mconnect toggle audio` CLI/IPC; Rust **160/160 tests, 0 release warnings**, live daemon deployed at **`15.0 MiB` RSS**, DMS **`mconnect [loaded]`**, Android **`BUILD SUCCESSFUL`**)
+2026-12-27 02:42:00 IST (Completed **Tier 4 Batch B17 (`#77` + `#78`)**: migrated Android pairing storage to **Jetpack DataStore + Google Tink AEAD** (`99f8af8`) and upgraded transport to **mandatory Mutual TLS (mTLS) / Protocol v2** with zero bearer tokens on disk; Rust **164/164 tests, 0 release warnings**, live daemon deployed at **`14.5 MiB` RSS** / **`13.5 MiB` MemoryCurrent**, DMS **`PLUGIN_RELOAD_SUCCESS: mconnect`**, Android **`BUILD SUCCESSFUL`**)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + `408f9f5`), Bidirectional Wireless Audio Bridge (`269162d`), and Audio Bridge Quick Tile + DMS UI toggles (committed on top of `269162d`)**.
-> **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
+> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`.)
+
+## 🔐 Session 2026-12-27 (93) [02:42 IST] — Completed Tier 4 Batch B17 (`#77` DataStore+Tink & `#78` Mandatory mTLS / Protocol v2)
+
+**Current State:**
+- **Phase 1 — `#77` (`99f8af8`):** Replaced deprecated `androidx.security:security-crypto` with **Jetpack DataStore (`1.1.1`) + Google Tink AEAD (`tink-android:1.8.0`)**:
+  - Added `TinkAeadManager.kt` (`AndroidKeysetManager`, `android-keystore://desx_master_key_v1`, `AES256_GCM`, self-healing recovery on Keystore/keyset corruption, zero plaintext fallback).
+  - Added `EncryptedPairingSerializer.kt` (`Serializer<PairingStoreState>`, `kotlinx.serialization.json`, AAD `desx_pairing_v1`, throws `CorruptionException` on tag/JSON failure + `sanitizePairingState()`).
+  - Rewrote `PairingManager.kt` around process-singleton `DataStore<PairingStoreState>` with eager IO warm-up (`StateFlow` + `awaitLoaded()`) and non-blocking reads; updated `DesxApp.kt`, `BootReceiver.kt` (`goAsync()`), `ReconnectWorker.kt`, `DeckService.kt`, `AutoConnectCoordinator.kt`, and `MainActivity.kt`.
+  - Added `PairingStoreTest.kt` (round-trip, empty stream, tampered ciphertext, AAD mismatch, wrong key, endpoint sanitization).
+- **Phase 2 — `#78` (Protocol v2 — Mandatory Mutual TLS, KDE Connect Model):**
+  - **Linux (`linux/mconnect/src/`):**
+    - `tls.rs`: replaced `.with_no_client_auth()` with `PinningClientCertVerifier` (`client_auth_mandatory() == true`, `ring` TLS 1.2/1.3 signature verification), added `extract_peer_cert_fingerprint()`, added `mconnect/2.0` ALPN.
+    - `pairing.rs`: replaced `auth_token` in `PairedDevice` with `client_cert_fingerprint_sha256`, added `normalize_fingerprint()` and `parse_toml_dropping_legacy()` (cleanly drops v1 token-only entries on startup/reload with warning), constant-time fingerprint comparison in `is_trusted()`, `contains_device()` for `CERT_MISMATCH` vs `UNAUTHORIZED`.
+    - `protocol.rs`: bumped `CURRENT_PROTOCOL_VERSION` `1 → 2`, removed `auth_token` from `HelloPayload`, replaced `permanent_token` with `cert_fingerprint_sha256` on `PairResponsePayload`.
+    - `server/{mod,session,auth}.rs` & `app_state.rs`: threaded `peer_cert_fingerprint` from `TlsStream::get_ref().1` through `handle_connection` → `run_ws_session` → `auth.rs`; rejected missing certs with `CLIENT_CERT_REQUIRED`, spoofed `device_id` certs with `CERT_MISMATCH`; persisted **zero** bearer tokens on disk.
+    - `main.rs`: `mconnect devices` prints truncated `client_cert_fingerprint_sha256`.
+    - Added live Rust mTLS tests: `test_mtls_requires_client_cert_and_extracts_fingerprint`, `test_hello_rejects_missing_cert_and_spoofed_device_id`, `test_pair_request_pins_cert_without_storing_bearer_tokens`, `test_parse_toml_drops_legacy_token_only_entries`.
+  - **Android (`android/app/src/`):**
+    - Added `ClientKeyManager.kt` (lazy Android Keystore ECDSA P-256 `secp256r1` keypair, `alias = "desx_mtls_client_v1"`, `CN = <sanitized_device_id>`, validity `-1d..+10y`, `setUserAuthenticationRequired(false)` for locked background reconnect).
+    - Updated `TlsPinningTrustManager.kt` (`createSslContext(trustManager, keyManager)`), `DeckConnectionManager.kt` (wired `ClientKeyManager` into OkHttp `sslContext` — also secures `CameraStreamClient` ingest socket), `PairingManager.kt`, `Protocol.kt` (`CURRENT_PROTOCOL_VERSION = 2`), `MainActivity.kt`.
+    - Updated `TlsPinningTrustManagerTest.kt` (`testClientKeyManagerSanitizeCommonName`) and `PairingStoreTest.kt`.
+  - **DMS & Docs:**
+    - `dux-plugin/components/PairedDevicesSheet.qml`: shows truncated `mTLS <fp>…` under paired device names.
+    - Added `protocol/v2.md`; updated `docs/security.md`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **164 passed, 0 failed, 1 ignored** (`2.00s`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`28.89s`).
+  - Deployed `~/.local/bin/mconnect` (`MainPID=285343`, **`RSS=14.5 MiB` / `MemoryCurrent=13.5 MiB`**). Verified legacy token-only entry dropped (`~/.config/deck/trusted_devices.toml` is `0600` containing `devices = []`, `mconnect devices --json` returns `[]`), live fail-closed proof (`error=peer sent no certificates` on old APK reconnect attempt), DMS reloaded (**`PLUGIN_RELOAD_SUCCESS: mconnect`**).
+  - Android Phase 1 (`99f8af8`): `testDebugUnitTest assembleRelease` **BUILD SUCCESSFUL in 1m 59s** (`2.5M` APK).
+  - Android Phase 2 (`#78`): `testDebugUnitTest assembleRelease` **BUILD SUCCESSFUL in 1m 33s** (all 49 unit tests, R8, `lintVitalRelease` passed).
+- **Decisions & Rationales:**
+  - Dropped `security-crypto` immediately in `#77` (no dual-dep migration wrapper) because `#78` already requires 1 QR re-pair to enroll the Android Keystore mTLS client certificate.
+  - Hard cutover to mandatory mTLS (`client_auth_mandatory() == true`) with `CURRENT_PROTOCOL_VERSION = 2` and `protocol/v2.md`.
+  - `ClientKeyManager` creates/loads Keystore entries lazily on first TLS handshake rather than in `DeckSession` init so it never blocks app startup or reads an unloaded `PairingManager.clientDeviceId`.
+- **Commit/push status:** Phase 1 (`99f8af8`) and Phase 2 committed locally on `main` (9 commits ahead of `origin/main`, not pushed).
+
+**Next Steps:**
+1. Sign and install the new release APK (`android/app/build/outputs/apk/release/app-release-unsigned.apk`) on `realme RMX3868` via `apksigner` (picks up DataStore+Tink `#77`, mTLS `#78`, and the new Audio Bridge Quick Settings tile).
+2. Re-pair once via QR (`mconnect pair`); verify `~/.config/deck/trusted_devices.toml` contains only `client_cert_fingerprint_sha256` (zero bearer tokens), and smoke-test WSS auto-reconnect, Audio Bridge, mic, camera, and notifications over mTLS.
+3. Push `main` to `origin/main` when ready to auto-close `#77`, `#78`, `#79`, `#80`, and `#82`.
+
+**Known Issues & Blockers:**
+- Old APK installed on `realme RMX3868` is intentionally rejected by the deployed v2 daemon (`peer sent no certificates`) until the signed v2 APK is installed and re-paired once.
 
 ## 🎛️ Session 2026-12-27 (92) [01:03 IST] — Added Audio Bridge Android Quick Tile & DMS UI Toggles
 

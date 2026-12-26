@@ -88,7 +88,9 @@ Rectangle {
                         }
 
                         StyledText {
-                            text: (modelData.device_id || "").substring(0, 18) + "..."
+                            text: modelData.client_cert_fingerprint_sha256
+                                ? "mTLS " + modelData.client_cert_fingerprint_sha256.substring(0, 17) + "…"
+                                : (modelData.device_id || "").substring(0, 18) + "..."
                             font.pixelSize: Theme.fontSizeSmall - 3
                             color: Theme.surfaceVariantText
                         }

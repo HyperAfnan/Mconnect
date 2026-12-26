@@ -172,13 +172,16 @@ impl AppState {
             }
         };
 
-        let new_trusted: TrustedDevices = match toml::from_str(&content) {
-            Ok(t) => t,
+        let (new_trusted, dropped) = match TrustedDevices::parse_toml_dropping_legacy(&content) {
+            Ok(res) => res,
             Err(e) => {
                 warn!(error = %e, "Failed to parse modified trusted devices; keeping previous trust list");
                 return Vec::new();
             }
         };
+        if dropped > 0 {
+            warn!(dropped, "Dropped legacy token-only entries during trusted_devices reload; mTLS re-pair required");
+        }
 
         let mut trusted_lock = self.trusted.lock().await;
         let old_ids: std::collections::HashSet<String> =

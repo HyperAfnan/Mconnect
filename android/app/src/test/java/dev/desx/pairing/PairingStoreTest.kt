@@ -40,10 +40,10 @@ class PairingStoreTest {
                 PairedDeck(
                     daemonId = "daemon-abc",
                     deviceName = "archlinux",
-                    lastKnownEndpoint = "wss://192.168.1.10:8443/ws",
-                    authToken = "legacy-token-placeholder",
+                    lastKnownEndpoint = "192.168.1.10:8765",
                     pairedAtMs = 1_700_000_000_000L,
-                    certFingerprintSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    certFingerprintSha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    clientCertFingerprintSha256 = "AA:BB:CC:DD:EE:FF"
                 )
             )
         )
@@ -126,21 +126,18 @@ class PairingStoreTest {
                     daemonId = "missing-cert",
                     deviceName = "old-pc",
                     lastKnownEndpoint = "192.168.1.5:8765",
-                    authToken = "tok",
                     certFingerprintSha256 = null
                 ),
                 PairedDeck(
                     daemonId = "bad-endpoint",
                     deviceName = "laptop",
                     lastKnownEndpoint = "fe80::1%wlan0:8765",
-                    authToken = "tok",
                     certFingerprintSha256 = "abcd"
                 ),
                 PairedDeck(
                     daemonId = "valid",
                     deviceName = "archlinux",
                     lastKnownEndpoint = "192.168.1.7:8765",
-                    authToken = "tok",
                     certFingerprintSha256 = "ef01"
                 )
             )

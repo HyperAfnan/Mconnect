@@ -42,6 +42,7 @@ pub(super) async fn handle_connection(
     stream: MaybeTlsStream,
     peer_addr: SocketAddr,
     state: Arc<AppState>,
+    peer_cert_fingerprint: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let session_id = Uuid::new_v4().to_string();
     let mut authenticated_device_id: Option<String> = None;
@@ -51,6 +52,7 @@ pub(super) async fn handle_connection(
         Arc::clone(&state),
         &session_id,
         &mut authenticated_device_id,
+        peer_cert_fingerprint.as_deref(),
     )
     .await;
 
@@ -88,6 +90,7 @@ pub(super) async fn run_ws_session(
     state: Arc<AppState>,
     session_id: &str,
     authenticated_device_id: &mut Option<String>,
+    peer_cert_fingerprint: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (max_frame_size, max_message_size) = ws_limits_for_clipboard(
         state.config.clipboard.enabled,
@@ -261,7 +264,7 @@ pub(super) async fn run_ws_session(
                                 ws.send(Message::Text(serde_json::to_string(&pong)?.into())).await?;
                             }
                             "pair_request" => {
-                                match handle_pair_request(&mut ws, &state, peer_addr, session_id, wire).await? {
+                                match handle_pair_request(&mut ws, &state, peer_addr, session_id, peer_cert_fingerprint, wire).await? {
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());
@@ -275,7 +278,7 @@ pub(super) async fn run_ws_session(
                                 }
                             }
                             "hello" => {
-                                match handle_hello(&mut ws, &state, peer_addr, session_id, wire).await? {
+                                match handle_hello(&mut ws, &state, peer_addr, session_id, peer_cert_fingerprint, wire).await? {
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());

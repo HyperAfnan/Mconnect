@@ -63,19 +63,25 @@ class TlsPinningTrustManagerTest {
             daemonId = "id-1",
             deviceName = "Old Deck",
             lastKnownEndpoint = "192.168.1.1:8765",
-            authToken = "tok-1",
             certFingerprintSha256 = null
         )
         val validDeck = dev.desx.pairing.PairedDeck(
             daemonId = "id-2",
             deviceName = "Secure Deck",
             lastKnownEndpoint = "192.168.1.2:8765",
-            authToken = "tok-2",
-            certFingerprintSha256 = "AA:BB:CC"
+            certFingerprintSha256 = "AA:BB:CC",
+            clientCertFingerprintSha256 = "11:22:33"
         )
         val all = listOf(legacyDeck, validDeck)
         val filtered = all.filter { !it.certFingerprintSha256.isNullOrBlank() }
         assertEquals(1, filtered.size)
         assertEquals("id-2", filtered[0].daemonId)
+    }
+
+    @Test
+    fun testClientKeyManagerSanitizeCommonName() {
+        assertEquals("phone-uuid-1234", ClientKeyManager.sanitizeCommonName("phone-uuid-1234"))
+        assertEquals("abcCNevil123", ClientKeyManager.sanitizeCommonName("abc,CN=evil/123"))
+        assertEquals("mconnect-android", ClientKeyManager.sanitizeCommonName("   "))
     }
 }

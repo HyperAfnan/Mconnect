@@ -2,7 +2,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use tokio_rustls::rustls;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::client::danger::HandshakeSignatureValid;
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -159,18 +162,106 @@ pub fn load_or_generate_tls_identity(
     })
 }
 
+/// Extracts the SHA-256 fingerprint of the peer's leaf client certificate from an active mTLS session.
+pub fn extract_peer_cert_fingerprint(conn: &rustls::ServerConnection) -> Option<String> {
+    conn.peer_certificates()
+        .and_then(|certs| certs.first())
+        .map(|der| compute_sha256_fingerprint(der.as_ref()))
+}
+
+/// Custom mandatory client-certificate verifier for mutual TLS (KDE Connect model).
+///
+/// Requires every connecting client to present a certificate and cryptographically prove
+/// possession of the matching private key during the TLS handshake. Authorization against
+/// the pinned `client_cert_fingerprint_sha256` happens immediately afterward in `server/auth.rs`
+/// using constant-time comparison against `trusted_devices.toml`.
+#[derive(Debug)]
+struct PinningClientCertVerifier {
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl PinningClientCertVerifier {
+    fn new(provider: Arc<rustls::crypto::CryptoProvider>) -> Self {
+        Self { provider }
+    }
+}
+
+impl ClientCertVerifier for PinningClientCertVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, rustls::Error> {
+        if end_entity.as_ref().is_empty() {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
+        // Proof-of-possession signature verification runs in verify_tls{12,13}_signature,
+        // and trust pinning against trusted_devices.toml runs in server/auth.rs.
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
 fn build_server_config(
     certs: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
 ) -> Result<Arc<rustls::ServerConfig>, Box<dyn std::error::Error + Send + Sync>> {
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let client_verifier = Arc::new(PinningClientCertVerifier::new(Arc::clone(&provider)));
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(client_verifier)
+        .with_single_cert(certs, key)?;
 
-    config.alpn_protocols = vec![b"mconnect/1.0".to_vec(), b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"mconnect/2.0".to_vec(), b"mconnect/1.0".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 
@@ -285,6 +376,117 @@ mod tests {
         let der = certs[0].as_ref();
         assert!(der.windows(b"mconnect-my-arch-box".len()).any(|w| w == b"mconnect-my-arch-box"));
         assert!(!der.windows(b"rcgen self signed cert".len()).any(|w| w == b"rcgen self signed cert"));
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[derive(Debug)]
+    struct AcceptAnyServerCertVerifier(Arc<rustls::crypto::CryptoProvider>);
+
+    impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCertVerifier {
+        fn verify_server_cert(
+            &self,
+            _end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &rustls_pki_types::ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(
+                message,
+                cert,
+                dss,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &CertificateDer<'_>,
+            dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(
+                message,
+                cert,
+                dss,
+                &self.0.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.0.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    #[tokio::test]
+    async fn test_mtls_requires_client_cert_and_extracts_fingerprint() {
+        let temp_dir = std::env::temp_dir().join(format!("mconnect-mtls-test-{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&temp_dir);
+        let ident = load_or_generate_tls_identity(&temp_dir, "mtls-host").expect("gen server tls");
+        let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
+
+        // Build a self-signed ECDSA P-256 client cert
+        let client_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut client_params = rcgen::CertificateParams::new(vec![]).unwrap();
+        client_params.distinguished_name.push(rcgen::DnType::CommonName, "phone-test-id");
+        let client_cert = client_params.self_signed(&client_key).unwrap();
+        let expected_fp = compute_sha256_fingerprint(client_cert.der());
+        let client_key_der = rustls_pemfile::private_key(&mut client_key.serialize_pem().as_bytes())
+            .unwrap()
+            .unwrap();
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let client_cfg_with_cert = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCertVerifier(Arc::clone(&provider))))
+            .with_client_auth_cert(vec![CertificateDer::from(client_cert.der().to_vec())], client_key_der)
+            .unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let acc1 = acceptor.clone();
+        let server1 = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let tls = acc1.accept(sock).await.expect("mTLS handshake must succeed with client cert");
+            extract_peer_cert_fingerprint(tls.get_ref().1)
+        });
+
+        let connector1 = tokio_rustls::TlsConnector::from(Arc::new(client_cfg_with_cert));
+        let tcp1 = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let server_name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+        let _cli1 = connector1.connect(server_name.clone(), tcp1).await.expect("client mTLS ok");
+        let extracted_fp = server1.await.unwrap();
+        assert_eq!(extracted_fp.as_deref(), Some(expected_fp.as_str()));
+
+        // Client with NO certificate must be rejected by mandatory mTLS verifier
+        let client_cfg_no_cert = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCertVerifier(provider)))
+            .with_no_client_auth();
+        let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            let (sock, _) = listener2.accept().await.unwrap();
+            acceptor.accept(sock).await
+        });
+        let connector2 = tokio_rustls::TlsConnector::from(Arc::new(client_cfg_no_cert));
+        let tcp2 = tokio::net::TcpStream::connect(addr2).await.unwrap();
+        let _ = connector2.connect(server_name, tcp2).await;
+        assert!(server2.await.unwrap().is_err(), "server must reject TLS client without certificate");
+
         let _ = fs::remove_dir_all(&temp_dir);
     }
 }

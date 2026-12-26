@@ -696,10 +696,17 @@ async fn main() -> ExitCode {
                     println!("No devices paired yet. Run 'mconnect pair' to pair a phone.");
                 } else {
                     for (i, dev) in devices.iter().enumerate() {
-                        println!("{}. Name: {} | ID: {} | Paired: {}s ago",
+                        let short_fp = dev
+                            .client_cert_fingerprint_sha256
+                            .chars()
+                            .take(17)
+                            .collect::<String>();
+                        println!(
+                            "{}. Name: {} | ID: {} | Cert: {}... | Paired: {}s ago",
                             i + 1,
                             dev.device_name,
                             dev.device_id,
+                            short_fp,
                             std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
                                 .unwrap_or_default()
