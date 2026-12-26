@@ -21,11 +21,16 @@
   - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **155 passed, 0 failed, 1 ignored** (`2.01s`; +2 new regression tests: `test_parse_route_pod_uses_key_7_for_available_not_priority` and `test_disabled_or_readonly_evaluate_does_not_poison_last_seen_target`).
   - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`33.09s`).
   - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service`: `ActiveState=active`, `MainPID=236851`, **`RSS=14,512 KiB` (`14.2 MiB`)**, `MemoryCurrent=13,066,240` B (`12.5 MiB`), **0 `pactl` processes**, **no spurious auto-route log on startup** (two-stage sync worked), phone WSS auto-reconnected in `21ms`, manual `wpctl set-default 82` preserved with `headphone_active: false`, restoring `118` flipped back to `headphone_active: true`.
-- **Commit/push status:** Committed locally on `main` right after `4aabce2` (not pushed to `origin/main`).
+  - **End-to-end signed APK smoke test on `realme RMX3868` (`LBN75TE6ZXMFDAYD`, `targetSdk=36`):**
+    1. Manual switch to `Built-in Audio` (`82`) → phone live-updated to amber **`Connected`**, **`Output not routed to Bluetooth (event-driven)`**, and **`Route Now`** button while `Auto Audio Routing` stayed ON.
+    2. Toggled **`Auto Audio Routing` OFF** via phone UI → `config.toml` persisted `enabled = false`, UI showed `Auto-switching disabled (manual mode)`, and both `default.configured.audio.sink` and `default.audio.sink` **stayed on `Built-in Audio`** (no force-route).
+    3. Toggled **`Auto Audio Routing` ON** via phone UI → `config.toml` persisted `enabled = true`, `mconnect-pw` updated **both** `default.configured.audio.sink` and `default.audio.sink` to `bluez_output.3C_B2_62_B8_80_79.1`, `Set default audio sink` logged **before** `Successfully auto-routed` (`23µs` ack).
+    4. Manual switch to `82` → tapped **`Route Now`** on phone UI → routed natively via `PipeWireMonitor` (0 `pactl`), updated both metadata keys, UI flipped back to green **`Active Output`**. Clean logcat (0 crashes/exceptions).
+- **Commit/push status:** `86c9ee8`, `e9791fd`, `4aabce2`, `408f9f5` (+ handoff note) committed locally on `main` (not pushed to `origin/main`).
 
 **Next Steps:**
 1. Push `main` to `origin/main` when ready to auto-close `#79`, `#80`, and `#82`.
-2. Verify toggling Auto Audio Routing OFF→ON and plugging/unplugging a 3.5mm wired headset on the live desktop.
+2. Optional: physically unplug/replug a 3.5mm wired headset to double-check `SPA_PARAM_ROUTE_available = 7` on real jack-sense hardware.
 3. Plan and implement final Tier 4 Batch **B17** (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
 
 **Known Issues & Blockers:**
