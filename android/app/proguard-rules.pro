@@ -29,7 +29,17 @@
 
 # Keep paired/discovered deck models serialized in EncryptedSharedPreferences
 -keep class dev.desx.pairing.PairedDeck { *; }
--keep class dev.desx.pairing.DiscoveredDeck { *; }
+-keep class dev.desx.model.DiscoveredDeck { *; }
+
+# Room / WorkManager (R8 full mode strips generated *_Impl constructors on work-runtime 2.9.x)
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
 # Google Tink (used by androidx.security:security-crypto)
 -keep class com.google.crypto.tink.** { *; }

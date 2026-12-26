@@ -1,11 +1,37 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 05:19:00 IST (Fixed Batch 4 `#2`, `#6`, `#12`, `#81` — Wave 1 complete, deployed locally, awaiting push)
+2026-12-26 05:31:00 IST (Smoke-tested R8 signed APK on `realme RMX3868`, caught & fixed `WorkDatabase_Impl` R8 crash — committed locally, awaiting push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local), Batch 3 (`#5`, `#14`, `#7`, `#16`, local), Batch 4 (`#2`, `#6`, `#12`, `#81`, local)**.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`, local), Batch 2 (`#4`, `#9`, `#11`, `#13`, local), Batch 3 (`#5`, `#14`, `#7`, `#16`, local), Batch 4 (`#2`, `#6`, `#12`, `#81`, local), R8 `WorkDatabase_Impl` ProGuard fix (local)**.
 > **Confirmed Open:** Remaining 42 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 5–17 (all Wave 1 bugs cleared; next up: **B5**: `#23`, `#28`, `#85`).
+
+## 🛡️ Session 2026-12-26 (77) [05:31 IST] — R8 Signed APK Live Smoke Test & `WorkDatabase_Impl` Fix
+
+**Current State:**
+- Smoke-tested the **2.4M R8-minified, PKCS12-signed release APK** (`CN=Mohammad Afnan, OU=Mconnect`, `c70b80b5…`) on `realme RMX3868` (`LBN75TE6ZXMFDAYD`).
+- **Critical catch:** First install crashed immediately on launch with `java.lang.RuntimeException: Failed to create an instance of class androidx.work.impl.WorkDatabase.canonicalName` because R8 full mode stripped `androidx.work.impl.WorkDatabase_Impl.<init>()` (`work-runtime-ktx 2.9.1`).
+- Fixed in `android/app/proguard-rules.pro`, rebuilt (`BUILD SUCCESSFUL in 1m 50s`, still `2.4M`), re-signed/installed, and **verified live** (temp `/tmp/mconnect-release-signed.apk` deleted after verification).
+- **Verified live on `realme RMX3868` (`LBN75TE6ZXMFDAYD`):**
+  - Warm & cold start (`am force-stop` → `am start -W`): **360ms**, **0 crashes** in crash buffer.
+  - `EncryptedSharedPreferences` + TLS pinning (`AtomicReference`, `#12`) survived upgrade and authenticated over WSS in **52ms** (`05:30:32.225` → `05:30:32.277`).
+  - `DeckService` running foreground (`foregroundId=3557`); `DeckNotificationListenerService` bound.
+  - `cmd package query-receivers -a dev.desx.widget.TOGGLE_RECORD`: `No receivers found` (`#48`/`#86`).
+  - Clipboard round-trip: `last_clipboard_snippet` cleared to `None` when disconnected (`#14`), updated to `MCONNECT_R8_SMOKE_OK_12345` while connected; original desktop clipboard restored.
+  - Daemon RSS: **`15.1 MiB`** (`15,831,040` bytes).
+- **Push status:** Committed **locally only** (`main` now **5 commits ahead of `origin/main`**, not pushed).
+
+**Recent Changes:**
+1. **`android/app/proguard-rules.pro`:**
+   - Added keep rules for `* extends androidx.room.RoomDatabase { <init>(); }`, `androidx.work.impl.WorkDatabase`, `androidx.work.impl.WorkDatabase_Impl`, and `* extends androidx.work.ListenableWorker { public <init>(Context, WorkerParameters); }`.
+   - Fixed stale `dev.desx.pairing.DiscoveredDeck` typo → `dev.desx.model.DiscoveredDeck`.
+
+**Next Steps:**
+1. Continue with **Wave 2 / Batch 5 (`#23`, `#28`, `#85`)** or bulk-push the 5 local commits (`1cbf23b`, `a604d04`, `2d32159`, `6de976f`, plus this ProGuard fix) when ready to auto-close 16 issues.
+
+**Known Issues & Blockers:**
+- Remaining 42 non-doc GitHub issues open across Batches 5–17.
 
 ## 🔗 Session 2026-12-26 (76) [05:19 IST] — Fixed Batch 4 (`#2`, `#6`, `#12`, `#81`) — Wave 1 Bugs Complete!
 
