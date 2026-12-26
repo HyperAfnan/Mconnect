@@ -1,5 +1,6 @@
 use tokio::sync::{broadcast, watch};
 
+use crate::actions::audio_bridge::AudioBridgeState;
 use crate::actions::audio_router::AudioRoutingStatus;
 use crate::actions::camera::CameraState;
 use crate::actions::discord::DiscordState;
@@ -32,6 +33,7 @@ pub struct StateWatchers {
     obs: watch::Sender<Option<ObsState>>,
     discord: watch::Sender<Option<DiscordState>>,
     audio_routing: watch::Sender<Option<AudioRoutingStatus>>,
+    audio_bridge: watch::Sender<Option<AudioBridgeState>>,
     camera: watch::Sender<Option<CameraState>>,
     screen_share: watch::Sender<Option<ScreenShareState>>,
     wireless_adb: watch::Sender<Option<WirelessAdbState>>,
@@ -50,6 +52,7 @@ impl StateWatchers {
             obs: watch::channel(None).0,
             discord: watch::channel(None).0,
             audio_routing: watch::channel(None).0,
+            audio_bridge: watch::channel(None).0,
             camera: watch::channel(None).0,
             screen_share: watch::channel(None).0,
             wireless_adb: watch::channel(None).0,
@@ -61,6 +64,7 @@ impl StateWatchers {
             || self.obs.receiver_count() > 0
             || self.discord.receiver_count() > 0
             || self.audio_routing.receiver_count() > 0
+            || self.audio_bridge.receiver_count() > 0
             || self.camera.receiver_count() > 0
             || self.screen_share.receiver_count() > 0
             || self.wireless_adb.receiver_count() > 0
@@ -94,6 +98,17 @@ impl StateWatchers {
 
     pub fn publish_audio_routing(&self, state: AudioRoutingStatus) {
         self.audio_routing.send_if_modified(|cur| {
+            if cur.as_ref() != Some(&state) {
+                *cur = Some(state);
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    pub fn publish_audio_bridge(&self, state: AudioBridgeState) {
+        self.audio_bridge.send_if_modified(|cur| {
             if cur.as_ref() != Some(&state) {
                 *cur = Some(state);
                 true
@@ -142,6 +157,7 @@ impl StateWatchers {
             obs: self.obs.subscribe(),
             discord: self.discord.subscribe(),
             audio_routing: self.audio_routing.subscribe(),
+            audio_bridge: self.audio_bridge.subscribe(),
             camera: self.camera.subscribe(),
             screen_share: self.screen_share.subscribe(),
             wireless_adb: self.wireless_adb.subscribe(),
@@ -167,6 +183,9 @@ impl StateWatchers {
         if let Some(ref s) = *self.audio_routing.borrow() {
             events.push(wrap_event("audio_routing_state", s));
         }
+        if let Some(ref s) = *self.audio_bridge.borrow() {
+            events.push(wrap_event("audio_bridge_state", s));
+        }
         if let Some(ref s) = *self.camera.borrow() {
             events.push(wrap_event("camera_state", s));
         }
@@ -185,6 +204,7 @@ pub struct StateWatchReceivers {
     obs: watch::Receiver<Option<ObsState>>,
     discord: watch::Receiver<Option<DiscordState>>,
     audio_routing: watch::Receiver<Option<AudioRoutingStatus>>,
+    audio_bridge: watch::Receiver<Option<AudioBridgeState>>,
     camera: watch::Receiver<Option<CameraState>>,
     screen_share: watch::Receiver<Option<ScreenShareState>>,
     wireless_adb: watch::Receiver<Option<WirelessAdbState>>,
@@ -196,6 +216,7 @@ impl StateWatchReceivers {
         let _ = self.obs.borrow_and_update();
         let _ = self.discord.borrow_and_update();
         let _ = self.audio_routing.borrow_and_update();
+        let _ = self.audio_bridge.borrow_and_update();
         let _ = self.camera.borrow_and_update();
         let _ = self.screen_share.borrow_and_update();
         let _ = self.wireless_adb.borrow_and_update();
@@ -214,6 +235,9 @@ impl StateWatchReceivers {
         }
         if let Some(ref s) = *self.audio_routing.borrow_and_update() {
             events.push(wrap_event("audio_routing_state", s));
+        }
+        if let Some(ref s) = *self.audio_bridge.borrow_and_update() {
+            events.push(wrap_event("audio_bridge_state", s));
         }
         if let Some(ref s) = *self.camera.borrow_and_update() {
             events.push(wrap_event("camera_state", s));
@@ -262,6 +286,14 @@ impl StateWatchReceivers {
                     }
                     if let Some(ref s) = *self.audio_routing.borrow_and_update() {
                         return Some(wrap_event("audio_routing_state", s));
+                    }
+                }
+                res = self.audio_bridge.changed() => {
+                    if res.is_err() {
+                        return None;
+                    }
+                    if let Some(ref s) = *self.audio_bridge.borrow_and_update() {
+                        return Some(wrap_event("audio_bridge_state", s));
                     }
                 }
                 res = self.camera.changed() => {

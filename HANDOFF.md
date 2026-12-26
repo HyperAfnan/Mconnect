@@ -1,11 +1,45 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 00:33:00 IST (Fixed 5 bugs + `pactl` bypass in native `pipewire-rs` audio routing: `SPA_PARAM_ROUTE_available` `6→7`, `default.configured.audio.sink` sync + `oneshot` ack, two-stage initial `core.sync(0)`, no force-route on disable/read-only query, and `last_seen_target_key` poisoning; **155/155 tests, 0 release warnings, live verified**; only B17 `#77` & `#78` remain open)
+2026-12-27 00:55:00 IST (Implemented and **live-verified both directions** of **Bidirectional Wireless Audio Bridge** `PC ↔ Phone` in 48 kHz stereo Opus over authenticated WSS `0x02`/`0x03`, auto-routing to whichever device alone has a headset connected; Rust **160/160 tests, 0 release warnings**, Android `testDebugUnitTest assembleRelease` **BUILD SUCCESSFUL**, live `PC → Phone` & `Phone → PC` verified on `realme RMX3868` at **`~15.3–15.6 MiB` RSS**)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + audio-routing fix)**.
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + `408f9f5`), and Bidirectional Wireless Audio Bridge (committed locally on top of `09881bc`)**.
 > **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+
+## 🔁 Session 2026-12-27 (91) [00:55 IST] — Implemented & Live-Verified Bidirectional Wireless Audio Bridge (`PC ↔ Phone`)
+
+**Current State:**
+- Implemented full end-to-end **Bidirectional Wireless Audio Bridge** per approved [audio_bridge_implementation_plan.md](file:///home/afnan/.gemini/antigravity/brain/4f602411-5149-4356-9218-141d04e4c9eb/audio_bridge_implementation_plan.md) and verified **both** directions live on `archlinux` + `realme RMX3868` (`LBN75TE6ZXMFDAYD`):
+  - **Protocol (`protocol/v1.md` Section 8.1):** Added `0x02` (`PC → Phone`) and `0x03` (`Phone → PC`) `[type, seq, opus_bytes...]` binary framing, `audio_bridge_start`, `audio_bridge_stop`, `audio_bridge_set_mode`, `audio_bridge_get_state`, `phone_audio_device_state` actions, and coalesced `audio_bridge_state` event (`watch` channel).
+  - **Linux (`linux/mconnect/src/`):**
+    - Added `[audio_bridge]` config (`enabled = true`, `mute_pc_speakers = true`, `bitrate_kbps = 96`) in `config.rs`.
+    - Created `actions/audio_bridge.rs` (`AudioBridgeService`, zero globals, owned on `AppState`): `decide_auto_direction()` truth table, `mconnect_phone_speaker` null-sink capture via `parec` + `opus::Encoder` (stereo 48 kHz 20 ms) → bounded drop-oldest `mpsc::channel(8)` per client, `opus::Decoder` + stereo `JitterBuffer` + `pacat` playback with silence concealment on corrupt frames, automatic default-sink restore & module unload on stop/disconnect/`SIGTERM`, and `reconcile_policy()` inside `register_outbound_client()` so newly authenticated clients immediately receive accurate `awaiting_projection` / `streaming` state.
+    - Wired `audio_bridge` into `channels.rs`, `app_state.rs`, `actions/mod.rs`, `server/session.rs` (binary prefix demux + outbound `audio_rx` branch + disconnect teardown), and `main.rs`.
+  - **Android (`android/app/src/`):**
+    - Parameterized `OpusEncoderWrapper.kt` with `framePrefix` and `includeSeqByte` (backward-compatible defaults for phone mic `0x01`).
+    - Added `HeadsetMonitor.kt` (`AudioDeviceCallback`, BT > USB > Wired), `PcAudioPlayer.kt` (async `MediaCodec` Opus decoder + low-latency `AudioTrack` + `ACTION_AUDIO_BECOMING_NOISY` stop + `BoundedPacketQueue`), and `PhonePlaybackStreamer.kt` (`AudioPlaybackCapture`, API 29+, `excludeUid(Process.myUid())`, `MediaProjection.Callback.onStop()` cleanup).
+    - Added `FOREGROUND_SERVICE_MEDIA_PROJECTION` + dynamic `mediaProjection` promotion in `DeckService.kt` strictly on consent grant.
+    - Wired `DeckConnectionManager.kt`, `ConnectionMessageRouter.kt`, `Protocol.kt`, `MainActivity.kt`, `DeckScreen.kt`, `ToolsAndDevicesTab.kt`, and created `AudioBridgeCard.kt` (with clean toggle spacing).
+    - Added `android/app/src/test/java/dev/desx/audio/AudioBridgeTest.kt`.
+  - **Docs:** Updated `docs/features/audio-routing.md`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **160 passed, 0 failed, 1 ignored** (`2.00s`; +5 new `audio_bridge` tests).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`28.44s`).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 44s** (unit tests including `AudioBridgeTest`, R8, `lintVitalRelease` passed).
+  - **Live signed APK smoke tests (`realme RMX3868`, `targetSdk=36`, `lastUpdateTime=2026-12-27 00:50:42`):**
+    - **`PC → Phone`:** Created `mconnect_phone_speaker`, switched both `default.configured.audio.sink` & `default.audio.sink`, streamed via `parec` at **`19.0 KB/s`** (`RSS=15.6 MiB`), `PcAudioPlayer` decoded 48 kHz stereo Opus cleanly (`C2SoftOpusDec`), and tapping **Off** restored `AirBass Earbuds`, unloaded the null-sink, and stopped `parec` in **11 ms**.
+    - **`Phone → PC`:** Auto-started on reconnect (`MainPID=246967`, `RSS=15.3 MiB`) once `MediaProjection` was granted; `OpusEncoderWrapper` streamed 96 kbps stereo (skipped 83-byte codec-config cleanly) into `pacat` (`MConnect Audio Bridge`, `pulse.corked = "false"`, `stream.is-live = "true"`) playing live into `AirBass Earbuds` with **0 crashes / 0 exceptions**.
+- **Commit/push status:** Committed locally on `main` right after `09881bc` (not pushed to `origin/main`).
+
+**Next Steps:**
+1. Optionally rebuild/re-sign Android APK to pick up the minor `AudioBridgeCard.kt` toggle-row spacing tweak (purely visual).
+2. Push `main` to `origin/main` when ready to auto-close `#79`, `#80`, and `#82`.
+3. Plan and implement final Tier 4 Batch **B17** (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
+
+**Known Issues & Blockers:**
+- `Phone → PC` requires Android 10+ and per-session `MediaProjection` consent; DRM apps (`ALLOW_CAPTURE_BY_NONE`) output silence per Android OS policy.
+- B17 (`#77`, `#78`) remains open.
 
 ## 🎧 Session 2026-12-27 (90) [00:33 IST] — Fixed Native `pipewire-rs` Audio Routing Bugs
 

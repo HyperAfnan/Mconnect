@@ -15,6 +15,12 @@ fun ToolsAndDevicesTab(
     audioRoutingState: AudioRoutingStateData,
     onToggleAutoAudioRoute: () -> Unit,
     onRouteAudioNow: () -> Unit,
+    audioBridgeState: AudioBridgeStateData = AudioBridgeStateData(),
+    isProjectionActive: Boolean = false,
+    onSelectBridgeDirection: (String) -> Unit = {},
+    onToggleAutoBridge: (Boolean) -> Unit = {},
+    onToggleMutePcSpeakers: (Boolean) -> Unit = {},
+    onRequestProjectionPermission: () -> Unit = {},
     isNotificationSyncEnabled: Boolean,
     isNotificationPermissionGranted: Boolean,
     blockedCount: Int,
@@ -92,6 +98,18 @@ fun ToolsAndDevicesTab(
                     onDisableBatteryOptimization = onDisableBatteryOptimization
                 )
             }
+        }
+
+        item {
+            AudioBridgeCard(
+                bridgeState = audioBridgeState,
+                isProjectionActive = isProjectionActive,
+                isHostConnected = connectionStatus == ConnectionStatus.CONNECTED,
+                onSelectDirection = onSelectBridgeDirection,
+                onToggleAutoBridge = onToggleAutoBridge,
+                onToggleMutePcSpeakers = onToggleMutePcSpeakers,
+                onRequestProjectionPermission = onRequestProjectionPermission
+            )
         }
 
         item {

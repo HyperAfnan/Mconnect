@@ -56,8 +56,10 @@ pub(super) async fn handle_connection(
 
     // Only tear down shared subsystems when the last active authenticated session disconnects.
     if authenticated_device_id.is_some() {
+        state.audio_bridge.unregister_outbound_client(&session_id).await;
         let was_last_client = state.runtime.set_client_disconnected(&session_id);
         if was_last_client {
+            state.audio_bridge.reconcile_client_disconnect().await;
             state.discord.reconcile_client_disconnect(&state.runtime).await;
             state.camera.reconcile_client_disconnect(&state.runtime).await;
             state.notifications.reconcile_client_disconnect().await;
@@ -108,6 +110,11 @@ pub(super) async fn run_ws_session(
         authenticated_device_id.as_ref().map(|_| state.event_tx().subscribe());
     let mut watch_rx: Option<StateWatchReceivers> =
         authenticated_device_id.as_ref().map(|_| state.state_watch().subscribe());
+    let mut audio_rx: Option<tokio::sync::mpsc::Receiver<Vec<u8>>> = if authenticated_device_id.is_some() {
+        Some(state.audio_bridge.register_outbound_client(session_id).await)
+    } else {
+        None
+    };
     if let Some(wrx) = watch_rx.as_mut() {
         flush_snapshots(&mut ws, wrx).await?;
     }
@@ -135,6 +142,21 @@ pub(super) async fn run_ws_session(
                     let _ = ws.send(Message::Text(serde_json::to_string(&err)?.into())).await;
                     let _ = ws.close(None).await;
                     break;
+                }
+            }
+            bin_opt = async {
+                match audio_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match bin_opt {
+                    Some(frame) => {
+                        ws.send(Message::Binary(frame.into())).await?;
+                    }
+                    None => {
+                        audio_rx = None;
+                    }
                 }
             }
             watch_msg = async {
@@ -243,6 +265,7 @@ pub(super) async fn run_ws_session(
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());
+                                        audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
                                         let mut new_watch_rx = state.state_watch().subscribe();
                                         flush_snapshots(&mut ws, &mut new_watch_rx).await?;
                                         watch_rx = Some(new_watch_rx);
@@ -256,6 +279,7 @@ pub(super) async fn run_ws_session(
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());
+                                        audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
                                         let mut new_watch_rx = state.state_watch().subscribe();
                                         flush_snapshots(&mut ws, &mut new_watch_rx).await?;
                                         watch_rx = Some(new_watch_rx);
@@ -280,7 +304,15 @@ pub(super) async fn run_ws_session(
                     Message::Binary(bytes) => {
                         if authenticated_device_id.is_some() {
                             if bytes.len() <= 4096 {
-                                state.discord.write_phone_mic_chunk(&bytes).await;
+                                if let Some(&prefix) = bytes.first() {
+                                    if prefix == crate::actions::audio_bridge::FRAME_PHONE_TO_PC
+                                        || prefix == crate::actions::audio_bridge::FRAME_PC_TO_PHONE
+                                    {
+                                        state.audio_bridge.handle_incoming_frame(&bytes).await;
+                                    } else {
+                                        state.discord.write_phone_mic_chunk(&bytes).await;
+                                    }
+                                }
                             } else {
                                 warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized binary audio chunk rejected (> 4KB)");
                             }

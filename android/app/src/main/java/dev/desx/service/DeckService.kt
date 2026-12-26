@@ -47,9 +47,34 @@ class DeckService : LifecycleService() {
         const val ACTION_MIC_OFF = "dev.desx.action.MIC_OFF"
         const val ACTION_CAMERA_ON = "dev.desx.action.CAMERA_ON"
         const val ACTION_CAMERA_OFF = "dev.desx.action.CAMERA_OFF"
+        const val ACTION_PROJECTION_GRANT = "dev.desx.action.PROJECTION_GRANT"
+        const val ACTION_PROJECTION_STOP = "dev.desx.action.PROJECTION_STOP"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_PROJECTION_DATA = "projection_data"
         const val ACTION_TOGGLE_CLIPBOARD = "dev.desx.action.TOGGLE_CLIPBOARD"
         const val ACTION_PUSH_CLIPBOARD = "dev.desx.action.PUSH_CLIPBOARD"
         const val ACTION_DISCONNECT = "dev.desx.action.DISCONNECT"
+
+        fun grantProjection(context: Context, resultCode: Int, data: Intent) {
+            runCatching {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, DeckService::class.java).apply {
+                        action = ACTION_PROJECTION_GRANT
+                        putExtra(EXTRA_RESULT_CODE, resultCode)
+                        putExtra(EXTRA_PROJECTION_DATA, data)
+                    }
+                )
+            }.onFailure { Log.w(TAG, "Projection service start refused", it) }
+        }
+
+        fun stopProjection(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, DeckService::class.java).setAction(ACTION_PROJECTION_STOP)
+                )
+            }.onFailure { Log.w(TAG, "Projection stop refused", it) }
+        }
 
         fun createChannel(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -108,7 +133,8 @@ class DeckService : LifecycleService() {
         val host: String?,
         val mic: Boolean,
         val cam: Boolean,
-        val clipSync: Boolean
+        val clipSync: Boolean,
+        val projection: Boolean
     )
 
     private fun launchMainActivityForWidget(widgetAction: String) {
@@ -172,6 +198,42 @@ class DeckService : LifecycleService() {
                 promoteForeground(mic = session.isMicLive.value, cam = false)
             }
 
+            ACTION_PROJECTION_GRANT -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, android.app.Activity.RESULT_CANCELED)
+                val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_PROJECTION_DATA)
+                }
+                if (data != null) {
+                    val promoted = promoteForeground(
+                        mic = session.isMicLive.value,
+                        cam = session.isCameraLive.value,
+                        projection = true
+                    )
+                    if (promoted) {
+                        val attached = session.connectionManager.attachMediaProjection(resultCode, data)
+                        if (!attached) {
+                            promoteForeground(
+                                mic = session.isMicLive.value,
+                                cam = session.isCameraLive.value,
+                                projection = false
+                            )
+                        }
+                    }
+                }
+            }
+
+            ACTION_PROJECTION_STOP -> {
+                session.connectionManager.releaseMediaProjection()
+                promoteForeground(
+                    mic = session.isMicLive.value,
+                    cam = session.isCameraLive.value,
+                    projection = false
+                )
+            }
+
             ACTION_TOGGLE_CLIPBOARD -> {
                 session.clipboardSyncManager.toggleSync()
                 promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
@@ -228,10 +290,12 @@ class DeckService : LifecycleService() {
             ) { status, host, mic, cam, clip -> SessionState(status, host, mic, cam, clip) }
                 .distinctUntilChanged()
                 .collect { state ->
-                    promoteForeground(state.mic, state.cam)
+                    val proj = session.connectionManager.isProjectionActive.value
+                    promoteForeground(state.mic, state.cam, proj)
                     val shouldStop = state.status == ConnectionStatus.DISCONNECTED &&
                         !state.mic &&
                         !state.cam &&
+                        !proj &&
                         (session.connectionManager.isUserDisconnected ||
                             session.pairingManager.getPairedDecks().isEmpty())
                     if (shouldStop) {
@@ -241,12 +305,12 @@ class DeckService : LifecycleService() {
         }
     }
 
-    /** Returns false when the OS refuses to add the microphone/camera type. */
-    private fun promoteForeground(mic: Boolean, cam: Boolean = false): Boolean {
+    /** Returns false when the OS refuses to add the requested foreground service types. */
+    private fun promoteForeground(mic: Boolean, cam: Boolean = false, projection: Boolean = false): Boolean {
         val status = session.connectionManager.status.value
         val host = session.connectionManager.connectedHost.value
         val clipSync = session.isClipboardSyncLive.value
-        val snapshot = NotificationSnapshot(status, host, mic, cam, clipSync)
+        val snapshot = NotificationSnapshot(status, host, mic, cam, clipSync, projection)
         val notification = buildNotification(mic, cam)
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -271,6 +335,9 @@ class DeckService : LifecycleService() {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
         }
+        if (projection) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
 
         // Skip redundant startForeground re-promotions when FGS type has not changed.
         if (lastForegroundType == type) {
@@ -288,7 +355,7 @@ class DeckService : LifecycleService() {
             lastNotificationSnapshot = snapshot
             true
         } catch (e: Exception) {
-            Log.w(TAG, "startForeground(mic/camera) rejected", e)
+            Log.w(TAG, "startForeground(mic/camera/projection) rejected", e)
             runCatching {
                 startForeground(
                     NOTIF_ID,
@@ -296,7 +363,7 @@ class DeckService : LifecycleService() {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                 )
                 lastForegroundType = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                lastNotificationSnapshot = NotificationSnapshot(status, host, mic = false, cam = false, clipSync = clipSync)
+                lastNotificationSnapshot = NotificationSnapshot(status, host, mic = false, cam = false, clipSync = clipSync, projection = false)
             }.onFailure {
                 lastForegroundType = null
                 lastNotificationSnapshot = null

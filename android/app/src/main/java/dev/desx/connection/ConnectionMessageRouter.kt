@@ -28,6 +28,7 @@ internal class ConnectionMessageRouter(
         fun onObsState(obs: ObsStateData)
         fun onDiscordState(discord: DiscordVcStateData)
         fun onAudioRoutingState(routing: AudioRoutingStateData)
+        fun onAudioBridgeState(bridge: AudioBridgeStateData)
         fun onCameraState(cam: CameraStateData)
         fun onClipboardUpdate(clip: ClipboardUpdateEventData)
         fun onAdbWirelessState(state: AdbWirelessStateData)
@@ -88,6 +89,11 @@ internal class ConnectionMessageRouter(
             }
             "audio_routing_state" -> {
                 callbacks.onAudioRoutingState(json.decodeFromJsonElement(data))
+            }
+            "audio_bridge_state" -> {
+                runCatching {
+                    callbacks.onAudioBridgeState(json.decodeFromJsonElement(data))
+                }.onFailure { Log.w(TAG, "Failed to parse audio_bridge_state event", it) }
             }
             "camera_state" -> {
                 callbacks.onCameraState(json.decodeFromJsonElement(data))

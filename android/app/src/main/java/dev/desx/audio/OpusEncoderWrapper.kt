@@ -72,6 +72,8 @@ class OpusEncoderWrapper(
     private val sampleRate: Int = 48000,
     private val channelCount: Int = 1,
     private val bitrate: Int = 48000,
+    private val framePrefix: Byte = 0x01,
+    private val includeSeqByte: Boolean = false,
     private val onEncodedFrame: (ByteArray, Int, Int) -> Unit
 ) {
     private var codec: MediaCodec? = null
@@ -86,7 +88,9 @@ class OpusEncoderWrapper(
 
     // Touched strictly on handlerThread.
     private val availableInputIndices = ArrayDeque<Int>()
-    private val opusPacketBuffer = ByteArray(1 + MAX_OPUS_PACKET_BYTES).apply { this[0] = 0x01 }
+    private val headerSize = if (includeSeqByte) 2 else 1
+    private var seq: Int = 0
+    private val opusPacketBuffer = ByteArray(headerSize + MAX_OPUS_PACKET_BYTES).apply { this[0] = framePrefix }
 
     companion object {
         private const val TAG = "OpusEncoderWrapper"
@@ -117,13 +121,17 @@ class OpusEncoderWrapper(
                 }
                 val outputBuffer = codec.getOutputBuffer(index) ?: return
                 val size = info.size
-                if (1 + size > opusPacketBuffer.size) {
+                if (headerSize + size > opusPacketBuffer.size) {
                     Log.w(TAG, "Dropping oversized Opus packet ($size bytes)")
                     return
                 }
+                if (includeSeqByte) {
+                    opusPacketBuffer[1] = (seq and 0xFF).toByte()
+                    seq = (seq + 1) and 0xFF
+                }
                 outputBuffer.position(info.offset)
-                outputBuffer.get(opusPacketBuffer, 1, size)
-                onEncodedFrame(opusPacketBuffer, 0, 1 + size)
+                outputBuffer.get(opusPacketBuffer, headerSize, size)
+                onEncodedFrame(opusPacketBuffer, 0, headerSize + size)
             } catch (e: Exception) {
                 Log.w(TAG, "Error handling encoded Opus output buffer", e)
             } finally {

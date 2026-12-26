@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod audio;
+pub mod audio_bridge;
 pub mod audio_router;
 pub mod camera;
 pub mod clipboard;
@@ -86,6 +87,14 @@ pub async fn execute_action_for_peer(
             app.audio_router.route_to_target_device_now(&app.runtime).await
         }
         "audio_auto_route_get_state" => app.audio_router.get_auto_route_state(&app.runtime).await,
+        "audio_bridge_start" => app.audio_bridge.start_manual(params).await,
+        "audio_bridge_stop" => app.audio_bridge.stop_manual().await,
+        "audio_bridge_set_mode" => app.audio_bridge.set_mode(params).await,
+        "audio_bridge_get_state" => {
+            let state = app.audio_bridge.get_state().await;
+            serde_json::to_string(&state).map_err(|e| format!("Failed to serialize state: {e}"))
+        }
+        "phone_audio_device_state" => app.audio_bridge.handle_phone_device_state(params).await,
         "camera_start" => app.camera.start_camera(params, &app.runtime).await,
         "camera_stop" => app.camera.stop_camera(&app.runtime).await,
         "camera_set_control" => app.camera.set_camera_control(params).await,

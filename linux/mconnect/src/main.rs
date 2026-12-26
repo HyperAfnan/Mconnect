@@ -901,7 +901,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, clipboard_task, pw_monitor, screen_share_svc) = match server {
+    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, audio_bridge_task, audio_bridge_svc, clipboard_task, pw_monitor, screen_share_svc) = match server {
         Some(s) => {
             let app = s.state();
             let event_tx = s.event_sender();
@@ -930,6 +930,16 @@ async fn main() -> ExitCode {
             app.audio_router
                 .set_config_persistence(config_path.clone(), config_arc.audio_router.enabled)
                 .await;
+            app.audio_bridge
+                .init(
+                    config_path.clone(),
+                    &config_arc.audio_bridge,
+                    state_watch.clone(),
+                    Arc::clone(&pw_mon),
+                )
+                .await;
+            let ab_svc = Arc::clone(&app.audio_bridge);
+            let ab_task = tokio::spawn(Arc::clone(&app.audio_bridge).run_worker(Arc::clone(&pw_mon)));
             let ar_task = tokio::spawn(Arc::clone(&app.audio_router).run_worker(
                 state_watch,
                 Arc::clone(&pw_mon),
@@ -947,9 +957,9 @@ async fn main() -> ExitCode {
             let ss_svc = Arc::clone(&app.screen_share);
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), clip_task, Some(pw_mon), Some(ss_svc))
+            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), Some(ab_task), Some(ab_svc), clip_task, Some(pw_mon), Some(ss_svc))
         }
-        None => (None, None, None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -989,6 +999,11 @@ async fn main() -> ExitCode {
         }
     }
 
+    // Stop active audio bridge cleanly so virtual speaker sink is unloaded & default restored
+    if let Some(ab) = audio_bridge_svc {
+        ab.shutdown().await;
+    }
+
     // Stop active scrcpy session cleanly so no orphan window lingers
     if let Some(ss) = screen_share_svc {
         ss.shutdown().await;
@@ -1009,6 +1024,9 @@ async fn main() -> ExitCode {
         task.abort();
     }
     if let Some(task) = audio_router_task {
+        task.abort();
+    }
+    if let Some(task) = audio_bridge_task {
         task.abort();
     }
     if let Some(task) = clipboard_task {

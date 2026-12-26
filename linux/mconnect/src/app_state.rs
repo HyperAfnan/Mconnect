@@ -8,6 +8,7 @@ use tokio::sync::{broadcast, Mutex};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::actions::audio_bridge::AudioBridgeService;
 use crate::actions::audio_router::AudioRouterService;
 use crate::actions::camera::CameraService;
 use crate::actions::clipboard::ClipboardService;
@@ -41,6 +42,7 @@ pub struct AppState {
     pub runtime: RuntimeState,
     pub channels: DaemonChannels,
     pub audio_router: Arc<AudioRouterService>,
+    pub audio_bridge: Arc<AudioBridgeService>,
     pub camera: Arc<CameraService>,
     pub clipboard: Arc<ClipboardService>,
     pub discord: Arc<DiscordService>,
@@ -77,6 +79,7 @@ impl AppState {
             runtime,
             channels,
             audio_router: Arc::new(AudioRouterService::new()),
+            audio_bridge: Arc::new(AudioBridgeService::new()),
             camera: Arc::new(CameraService::new()),
             clipboard: Arc::new(ClipboardService::new()),
             discord: Arc::new(DiscordService::new()),

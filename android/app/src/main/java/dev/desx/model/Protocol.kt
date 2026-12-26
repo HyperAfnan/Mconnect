@@ -169,6 +169,37 @@ data class AudioRoutingStateData(
     val checkIntervalSecs: Long = DEFAULT_ROUTING_CHECK_INTERVAL_SECS
 )
 
+@Serializable
+data class HeadsetInfoData(
+    val connected: Boolean = false,
+    @SerialName("device_type")
+    val deviceType: String = "none",
+    @SerialName("device_name")
+    val deviceName: String? = null
+)
+
+@Serializable
+data class AudioBridgeStateData(
+    @SerialName("auto_enabled")
+    val autoEnabled: Boolean = true,
+    @SerialName("active_direction")
+    val activeDirection: String = "off",
+    @SerialName("manual_override")
+    val manualOverride: String? = null,
+    @SerialName("mute_pc_speakers")
+    val mutePcSpeakers: Boolean = true,
+    @SerialName("bitrate_kbps")
+    val bitrateKbps: Int = 96,
+    @SerialName("pc_headset")
+    val pcHeadset: HeadsetInfoData = HeadsetInfoData(),
+    @SerialName("phone_headset")
+    val phoneHeadset: HeadsetInfoData = HeadsetInfoData(),
+    @SerialName("projection_ready")
+    val projectionReady: Boolean = false,
+    val status: String = "idle",
+    val error: String? = null
+)
+
 const val DEFAULT_UDP_DISCOVERY_PORT: Int = 8765
 
 @Serializable

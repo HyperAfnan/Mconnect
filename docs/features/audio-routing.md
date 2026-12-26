@@ -96,3 +96,18 @@ journalctl --user -u mconnect -f | grep -i routing
 - [`../daemon.md`](../daemon.md)
 - [`../../protocol/v1.md`](../../protocol/v1.md)
 - [`../limitations.md`](../limitations.md)
+
+## Bidirectional Wireless Audio Bridge (`audio_bridge_*`)
+
+In addition to switching the PC's default output sink among locally attached headsets, MConnect includes an event-driven **Wireless Audio Bridge** (`linux/mconnect/src/actions/audio_bridge.rs`, `android/app/src/main/java/dev/desx/audio/{HeadsetMonitor,PcAudioPlayer,PhonePlaybackStreamer}.kt`, `AudioBridgeCard.kt`) that streams **48 kHz stereo Opus (20 ms, default 96 kbps)** over the existing authenticated WSS connection:
+
+| PC Headset | Phone Headset | Auto-Bridge Policy (`auto_enabled = true`) |
+| :--- | :--- | :--- |
+| None | Connected | Auto-starts **`pc_to_phone`** (`0x02` frames, no OS prompt) |
+| Connected | None | Auto-starts **`phone_to_pc`** (`0x03` frames) if `MediaProjection` is ready; otherwise shows 1-tap approval (`awaiting_projection`) |
+| Connected | Connected | Stays **local** (`off`) |
+| None | None | Stays **local** (`off`) |
+
+- **PC speaker muting (`mute_pc_speakers = true`, default):** creates a temporary PipeWire null-sink (`mconnect_phone_speaker`), switches the PC default sink to it, captures `mconnect_phone_speaker.monitor` via `parec`, and automatically restores the previous default sink and unloads the module on stop, disconnect, or `SIGTERM`.
+- **Phone → PC OS limits:** Android requires `MediaProjection` user consent per session (`AudioPlaybackCapture`, API 29+). Apps opting out via `ALLOW_CAPTURE_BY_NONE` (DRM streaming) produce silence. MConnect excludes its own UID (`excludeUid(Process.myUid())`) to prevent feedback loops.
+- **Manual override:** Tapping `Off`, `PC → Phone`, or `Phone → PC` pins that choice until the headset topology changes (or Auto-Bridge is toggled back on).

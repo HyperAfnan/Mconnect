@@ -59,6 +59,12 @@ fun DeckScreen(
     audioRoutingState: AudioRoutingStateData = AudioRoutingStateData(),
     onToggleAutoAudioRoute: () -> Unit = {},
     onRouteAudioNow: () -> Unit = {},
+    audioBridgeState: AudioBridgeStateData = AudioBridgeStateData(),
+    isProjectionActive: Boolean = false,
+    onSelectBridgeDirection: (String) -> Unit = {},
+    onToggleAutoBridge: (Boolean) -> Unit = {},
+    onToggleMutePcSpeakers: (Boolean) -> Unit = {},
+    onRequestProjectionPermission: () -> Unit = {},
     cameraState: CameraStateData = CameraStateData(),
     isCameraStreaming: Boolean = false,
     isCameraTorchEnabled: Boolean = false,
@@ -147,7 +153,7 @@ fun DeckScreen(
                                         "Tools & Devices",
                                         fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Normal
                                     )
-                                    if (isCameraStreaming || discordState?.isMicActive == true || audioRoutingState.isConnected) {
+                                    if (isCameraStreaming || discordState?.isMicActive == true || audioRoutingState.isConnected || audioBridgeState.activeDirection != "off") {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Box(
                                             modifier = Modifier
@@ -192,6 +198,12 @@ fun DeckScreen(
                     audioRoutingState = audioRoutingState,
                     onToggleAutoAudioRoute = onToggleAutoAudioRoute,
                     onRouteAudioNow = onRouteAudioNow,
+                    audioBridgeState = audioBridgeState,
+                    isProjectionActive = isProjectionActive,
+                    onSelectBridgeDirection = onSelectBridgeDirection,
+                    onToggleAutoBridge = onToggleAutoBridge,
+                    onToggleMutePcSpeakers = onToggleMutePcSpeakers,
+                    onRequestProjectionPermission = onRequestProjectionPermission,
                     isNotificationSyncEnabled = isNotificationSyncEnabled,
                     isNotificationPermissionGranted = isNotificationPermissionGranted,
                     blockedCount = blockedNotificationsCount,

@@ -2,9 +2,11 @@ package dev.desx
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -129,6 +131,8 @@ class MainActivity : ComponentActivity() {
                     val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
                     val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
                     val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
+                    val audioBridgeState by connectionManager.audioBridgeState.collectAsStateWithLifecycle()
+                    val isProjectionActive by connectionManager.isProjectionActive.collectAsStateWithLifecycle()
                     val micError by connectionManager.micError.collectAsStateWithLifecycle()
                     val cameraState by connectionManager.cameraState.collectAsStateWithLifecycle()
                     val isCameraStreaming by connectionManager.isCameraStreaming.collectAsStateWithLifecycle()
@@ -194,6 +198,17 @@ class MainActivity : ComponentActivity() {
                             DeckService.setMic(this@MainActivity, true)
                         } else {
                             Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.StartActivityForResult()
+                    ) { result ->
+                        val data = result.data
+                        if (result.resultCode == Activity.RESULT_OK && data != null) {
+                            DeckService.grantProjection(this@MainActivity, result.resultCode, data)
+                        } else {
+                            Toast.makeText(this@MainActivity, "Audio capture permission denied", Toast.LENGTH_SHORT).show()
                         }
                     }
 
@@ -433,6 +448,32 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onRouteAudioNow = {
                                     connectionManager.routeToBluetoothNow()
+                                },
+                                audioBridgeState = audioBridgeState,
+                                isProjectionActive = isProjectionActive,
+                                onSelectBridgeDirection = { dir ->
+                                    if (dir == "off") {
+                                        connectionManager.stopAudioBridge()
+                                    } else {
+                                        connectionManager.startAudioBridge(dir)
+                                    }
+                                },
+                                onToggleAutoBridge = { enabled ->
+                                    connectionManager.setAudioBridgeMode(autoEnabled = enabled)
+                                },
+                                onToggleMutePcSpeakers = { mute ->
+                                    connectionManager.setAudioBridgeMode(
+                                        autoEnabled = audioBridgeState.autoEnabled,
+                                        mutePcSpeakers = mute
+                                    )
+                                },
+                                onRequestProjectionPermission = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+                                    } else {
+                                        Toast.makeText(this@MainActivity, "Phone → PC audio requires Android 10+", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                                 cameraState = cameraState,
                                 isCameraStreaming = isCameraStreaming,

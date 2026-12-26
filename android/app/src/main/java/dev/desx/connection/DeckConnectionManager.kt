@@ -1,14 +1,19 @@
 package dev.desx.connection
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import dev.desx.audio.HeadsetMonitor
 import dev.desx.audio.MicSourceMode
+import dev.desx.audio.PcAudioPlayer
+import dev.desx.audio.PhoneHeadsetState
 import dev.desx.audio.PhoneMicStreamer
+import dev.desx.audio.PhonePlaybackStreamer
 import dev.desx.camera.CameraStreamClient
 import dev.desx.camera.PhoneCameraStreamer
 import dev.desx.model.*
@@ -102,6 +107,37 @@ class DeckConnectionManager(
     private val _audioRoutingState = MutableStateFlow(AudioRoutingStateData())
     val audioRoutingState: StateFlow<AudioRoutingStateData> = _audioRoutingState.asStateFlow()
 
+    private val _audioBridgeState = MutableStateFlow(AudioBridgeStateData())
+    val audioBridgeState: StateFlow<AudioBridgeStateData> = _audioBridgeState.asStateFlow()
+
+    private val _isProjectionActive = MutableStateFlow(false)
+    val isProjectionActive: StateFlow<Boolean> = _isProjectionActive.asStateFlow()
+
+    private val headsetMonitor = HeadsetMonitor(context) { state ->
+        sendPhoneHeadsetState(state)
+    }
+
+    private val pcAudioPlayer = PcAudioPlayer(context) {
+        scope.launch {
+            sendCommand("audio_bridge_stop")
+        }
+    }
+
+    private val phonePlaybackStreamer = PhonePlaybackStreamer(
+        context = context,
+        scope = scope,
+        onSendFrame = { bytes, offset, length -> sendAudioChunk(bytes, offset, length) },
+        onProjectionStateChanged = { ready ->
+            _isProjectionActive.value = ready
+            sendPhoneHeadsetState(headsetMonitor.state.value)
+        },
+        onStopped = {
+            if (_audioBridgeState.value.activeDirection == "phone_to_pc") {
+                sendCommand("audio_bridge_stop")
+            }
+        }
+    )
+
     private val _adbWirelessState = MutableStateFlow(AdbWirelessStateData())
     val adbWirelessState: StateFlow<AdbWirelessStateData> = _adbWirelessState.asStateFlow()
 
@@ -164,6 +200,8 @@ class DeckConnectionManager(
                 reconnectJob = null
                 reconnectAttempt = 0
                 Log.i(TAG, "Authenticated with ${welcome.hostname}, capabilities: ${welcome.capabilities}")
+                headsetMonitor.start()
+                sendPhoneHeadsetState(headsetMonitor.state.value)
             }
 
             override fun onAuthError(webSocket: WebSocket, err: AuthErrorPayload?) {
@@ -201,6 +239,11 @@ class DeckConnectionManager(
 
             override fun onAudioRoutingState(routing: AudioRoutingStateData) {
                 _audioRoutingState.value = routing
+            }
+
+            override fun onAudioBridgeState(bridge: AudioBridgeStateData) {
+                _audioBridgeState.value = bridge
+                reconcileAudioBridge(bridge)
             }
 
             override fun onCameraState(cam: CameraStateData) {
@@ -467,6 +510,13 @@ class DeckConnectionManager(
                 messageRouter.route(webSocket, text)
             }
 
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                if (webSocket !== activeWebSocket) return
+                if (bytes.size > 2 && bytes[0] == PcAudioPlayer.FRAME_PC_TO_PHONE) {
+                    pcAudioPlayer.enqueueWireFrame(bytes.toByteArray())
+                }
+            }
+
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 if (webSocket !== activeWebSocket) return
                 Log.i(TAG, "Server closing: $code / $reason")
@@ -575,6 +625,11 @@ class DeckConnectionManager(
         _obsState.value = null
         _discordState.value = null
         phoneMicStreamer.stopStreaming()
+        pcAudioPlayer.stop()
+        headsetMonitor.stop()
+        scope.launch {
+            phonePlaybackStreamer.stop()
+        }
         if (intentional) {
             _status.value = ConnectionStatus.DISCONNECTED
             return
@@ -885,6 +940,82 @@ class DeckConnectionManager(
     fun refreshAudioRoutingState(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("audio_auto_route_get_state", null, onResult)
 
+    private fun sendPhoneHeadsetState(state: PhoneHeadsetState) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        val params = buildJsonObject {
+            put("connected", state.connected)
+            put("device_type", state.deviceType)
+            state.deviceName?.let { put("device_name", it) }
+            put("projection_ready", phonePlaybackStreamer.isProjectionReady())
+        }
+        sendCommand("phone_audio_device_state", params)
+    }
+
+    private fun reconcileAudioBridge(bridge: AudioBridgeStateData) {
+        when (bridge.activeDirection) {
+            "pc_to_phone" -> {
+                scope.launch { phonePlaybackStreamer.stop() }
+                pcAudioPlayer.start()
+            }
+            "phone_to_pc" -> {
+                pcAudioPlayer.stop()
+                if (phonePlaybackStreamer.isProjectionReady()) {
+                    scope.launch {
+                        phonePlaybackStreamer.start(bridge.bitrateKbps)
+                    }
+                }
+            }
+            else -> {
+                pcAudioPlayer.stop()
+                scope.launch { phonePlaybackStreamer.stop() }
+            }
+        }
+    }
+
+    fun startAudioBridge(
+        direction: String,
+        mutePcSpeakers: Boolean? = null,
+        onResult: ((CommandResultPayload) -> Unit)? = null
+    ) {
+        val params = buildJsonObject {
+            put("direction", direction)
+            mutePcSpeakers?.let { put("mute_pc_speakers", it) }
+        }
+        sendCommand("audio_bridge_start", params, onResult)
+    }
+
+    fun stopAudioBridge(onResult: ((CommandResultPayload) -> Unit)? = null) =
+        sendCommand("audio_bridge_stop", null, onResult)
+
+    fun setAudioBridgeMode(
+        autoEnabled: Boolean,
+        mutePcSpeakers: Boolean? = null,
+        bitrateKbps: Int? = null,
+        onResult: ((CommandResultPayload) -> Unit)? = null
+    ) {
+        val params = buildJsonObject {
+            put("auto_enabled", autoEnabled)
+            mutePcSpeakers?.let { put("mute_pc_speakers", it) }
+            bitrateKbps?.let { put("bitrate_kbps", it) }
+        }
+        sendCommand("audio_bridge_set_mode", params, onResult)
+    }
+
+    fun attachMediaProjection(resultCode: Int, data: Intent): Boolean {
+        val ok = phonePlaybackStreamer.attachProjection(resultCode, data)
+        if (ok && _audioBridgeState.value.status == "awaiting_projection") {
+            startAudioBridge("phone_to_pc")
+        }
+        return ok
+    }
+
+    fun releaseMediaProjection() {
+        scope.launch {
+            phonePlaybackStreamer.stop()
+            phonePlaybackStreamer.releaseProjection()
+        }
+    }
+
     fun reportCameraError(message: String) {
         _cameraError.value = message
     }
@@ -1023,6 +1154,8 @@ class DeckConnectionManager(
         handleDisconnect(socket)
         _connectedHost.value = null
         _audioRoutingState.value = AudioRoutingStateData()
+        _audioBridgeState.value = AudioBridgeStateData()
         _cameraState.value = CameraStateData()
+        phonePlaybackStreamer.releaseProjection()
     }
 }

@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub audio_router: AudioRouterConfig,
     #[serde(default)]
+    pub audio_bridge: AudioBridgeConfig,
+    #[serde(default)]
     pub obs: ObsConfig,
 }
 
@@ -136,6 +138,38 @@ impl Default for AudioRouterConfig {
     fn default() -> Self {
         Self {
             enabled: default_audio_router_enabled(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioBridgeConfig {
+    #[serde(default = "default_audio_bridge_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_audio_bridge_mute_pc_speakers")]
+    pub mute_pc_speakers: bool,
+    #[serde(default = "default_audio_bridge_bitrate_kbps")]
+    pub bitrate_kbps: u32,
+}
+
+fn default_audio_bridge_enabled() -> bool {
+    true
+}
+
+fn default_audio_bridge_mute_pc_speakers() -> bool {
+    true
+}
+
+fn default_audio_bridge_bitrate_kbps() -> u32 {
+    96
+}
+
+impl Default for AudioBridgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_audio_bridge_enabled(),
+            mute_pc_speakers: default_audio_bridge_mute_pc_speakers(),
+            bitrate_kbps: default_audio_bridge_bitrate_kbps(),
         }
     }
 }
