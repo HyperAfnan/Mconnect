@@ -171,6 +171,40 @@ class TempDevModeControllerTest {
     }
 
     @Test
+    fun deferredColdStartReconcileWaitsForGraceTimerAndCancelsOnAutoReconnect() {
+        val gateway = FakeGateway(dev = true, adb = true, adbWifi = true)
+        val store = FakeStore(enabled = true)
+        val scheduler = FakeScheduler()
+        val controller = TempDevModeController(gateway, store, scheduler)
+
+        controller.reconcileInitial(ConnectionStatus.DISCONNECTED, deferWhenDisconnected = true)
+        assertEquals(30_000L, scheduler.lastDelayMs)
+        assertTrue(scheduler.hasPending)
+        assertTrue(gateway.dev)
+        assertTrue(gateway.adb)
+
+        // Initial StateFlow replay of DISCONNECTED must not disable immediately or duplicate the timer.
+        controller.onConnectionStatusChanged(ConnectionStatus.DISCONNECTED, isUserDisconnected = false)
+        assertTrue(scheduler.hasPending)
+        assertTrue(gateway.dev)
+
+        // Auto-reconnect cancels timer without flapping ADB.
+        controller.onConnectionStatusChanged(ConnectionStatus.CONNECTED, isUserDisconnected = false)
+        assertFalse(scheduler.hasPending)
+        assertEquals(1, scheduler.cancelledCount)
+        assertTrue(gateway.dev)
+        assertTrue(gateway.adb)
+
+        // If a deferred cold start never reconnects, timer still disables after 30s.
+        controller.reconcileInitial(ConnectionStatus.DISCONNECTED, deferWhenDisconnected = true)
+        assertTrue(scheduler.hasPending)
+        scheduler.firePending()
+        assertFalse(gateway.dev)
+        assertFalse(gateway.adb)
+        assertFalse(gateway.adbWifi)
+    }
+
+    @Test
     fun togglingOnWhileDisconnectedDisablesImmediately() {
         val gateway = FakeGateway(dev = true, adb = true, adbWifi = true)
         val store = FakeStore(enabled = false)

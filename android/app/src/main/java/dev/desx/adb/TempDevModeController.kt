@@ -142,21 +142,25 @@ class TempDevModeController(
     /**
      * Reconciles Developer Options state on cold start so a crash, force-stop, or
      * reboot while connected does not leave Developer Options stuck enabled.
+     * When [deferWhenDisconnected] is true, schedules the 30s grace timer instead
+     * of disabling synchronously so an immediate auto-reconnect does not flap ADB.
      */
-    fun reconcileInitial(status: ConnectionStatus) {
-        val shouldDisable: Boolean
+    fun reconcileInitial(status: ConnectionStatus, deferWhenDisconnected: Boolean = false) {
+        val shouldDisableNow: Boolean
+        val shouldScheduleDisable: Boolean
         val shouldEnable: Boolean
         synchronized(lock) {
             lastStatus = status
             isConnectedNow = (status == ConnectionStatus.CONNECTED)
             val active = store.enabled && gateway.hasWriteSecureSettings()
-            shouldDisable = active && status != ConnectionStatus.CONNECTED
+            shouldDisableNow = active && status != ConnectionStatus.CONNECTED && !deferWhenDisconnected
+            shouldScheduleDisable = active && status != ConnectionStatus.CONNECTED && deferWhenDisconnected
             shouldEnable = active && status == ConnectionStatus.CONNECTED
         }
-        if (shouldEnable) {
-            enableNow()
-        } else if (shouldDisable) {
-            disableNow()
+        when {
+            shouldEnable -> enableNow()
+            shouldDisableNow -> disableNow()
+            shouldScheduleDisable -> scheduleDisable()
         }
     }
 

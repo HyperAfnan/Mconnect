@@ -99,7 +99,10 @@ class DeckSession(context: Context) {
         connectionManager.onCameraSetEnabledListener = { enabled ->
             DeckService.setCamera(appContext, enabled)
         }
-        tempDevModeController.reconcileInitial(connectionManager.status.value)
+        tempDevModeController.reconcileInitial(
+            status = connectionManager.status.value,
+            deferWhenDisconnected = true
+        )
         scope.launch {
             connectionManager.status.collect { status ->
                 tempDevModeController.onConnectionStatusChanged(
