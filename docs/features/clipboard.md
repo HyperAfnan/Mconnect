@@ -40,12 +40,15 @@ sequenceDiagram
 ### Wayland Clipboard Supervisor
 
 1. **`wl-paste --watch` Integration:**
-   - The daemon spawns and supervises `wl-paste --watch <mconnect-binary> clip-hook`.
-   - On Wayland selection changes, `clip-hook` inspects MIME types (skipping `passwordManagerHint`,
-     `text/x-moz-password`, and `application/x-secret`) and forwards text over `$XDG_RUNTIME_DIR/mconnect-clipboard.sock`
-     (mode `0600`).
+   - The daemon spawns and supervises `wl-paste --watch <mconnect-binary> clip-hook --max-bytes <N>`.
+   - On Wayland selection changes, `clip-hook` inspects MIME types (with a `2s` timeout, skipping `passwordManagerHint`,
+     `text/x-moz-password`, and `application/x-secret`), bounds stdin to `config.clipboard.max_size_bytes`, and forwards
+     text over `$XDG_RUNTIME_DIR/mconnect-clipboard.sock` (mode `0600`).
+   - The daemon short-circuits incoming hook payloads immediately when zero authenticated clients are connected so
+     offline desktop copies are never stored in memory, persisted, or broadcast.
+   - `wl-copy` / `xclip` writes are wrapped in a `2s` timeout that kills hung utilities cleanly.
 2. **Echo Suppression:**
-   - Uses a single `u64` `std::collections::hash_map::DefaultHasher` (`last_set_hash` with a `2000 ms` suppression window
+   - Desktop uses a single `u64` `std::collections::hash_map::DefaultHasher` (`last_set_hash` with a `2000 ms` suppression window
      plus `last_desktop_hash`) to drop reflected copies and prevent ping-pong loops.
 3. **Payload Limits:**
    - Default `config.clipboard.max_size_bytes` is `1,048,576` bytes (`1 MiB`).
@@ -61,8 +64,8 @@ sequenceDiagram
 
 - **Foreground Clipboard Listener:** Observes `ClipboardManager.OnPrimaryClipChangedListener` while the app is resumed.
 - **Background Synchronization:** Foreground service notification actions provide 1-tap clipboard push when backgrounded.
-- **Echo Suppression Hash:** Uses a lightweight rolling string hash (`h = 31 * h + s[i].code`) to ignore incoming
-  updates echoed back from the OS clipboard listener.
+- **Echo Suppression Hash:** Uses a lightweight rolling string hash (`h = 31 * h + s[i].code`) with a `3000 ms` monotonic
+  TTL (`EchoHashTracker`) to ignore echoed updates without permanently suppressing legitimate re-copies.
 - **Client-Side Size Guard:** Rejects payloads exceeding `1,048,576` UTF-8 bytes or `1,310,720` JSON-escaped wire bytes
   before transmitting.
 - **Card UI (`ClipboardControlCard.kt`):** Displays a truncated preview of the last synced snippet (first 200 chars,

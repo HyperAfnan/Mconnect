@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import dev.desx.connection.DeckConnectionManager
@@ -36,7 +37,40 @@ class ClipboardSyncManager(
         private const val KEY_SKIP_SENSITIVE = "clipboard_skip_sensitive"
         const val MAX_CLIPBOARD_TEXT_BYTES = 1_048_576 // 1 MiB UTF-8 payload limit
         const val MAX_WS_FRAME_BYTES = 1_310_720 // 1.25 MiB daemon incoming frame limit
+        const val ECHO_SUPPRESSION_TTL_MS = 3_000L
         private const val CLIPBOARD_ENVELOPE_OVERHEAD_BYTES = 1024L
+
+        /**
+         * Tracks a single clipboard hash with a monotonic TTL so echoed updates are
+         * dropped immediately while later legitimate re-copies still sync normally.
+         */
+        internal class EchoHashTracker(
+            private val ttlMs: Long = ECHO_SUPPRESSION_TTL_MS,
+            private val clockMs: () -> Long
+        ) {
+            @Volatile
+            private var storedHash: Long = 0L
+
+            @Volatile
+            private var expiresAtMs: Long = Long.MIN_VALUE
+
+            @Synchronized
+            fun record(hash: Long) {
+                storedHash = hash
+                expiresAtMs = clockMs() + ttlMs
+            }
+
+            @Synchronized
+            fun isSuppressed(hash: Long): Boolean {
+                val now = clockMs()
+                if (now >= expiresAtMs) {
+                    storedHash = 0L
+                    expiresAtMs = Long.MIN_VALUE
+                    return false
+                }
+                return hash == storedHash
+            }
+        }
 
         internal fun utf8ByteLength(text: String): Long {
             var bytes = 0L
@@ -111,12 +145,9 @@ class ClipboardSyncManager(
     private val _lastSyncDirection = MutableStateFlow<String>("idle") // "desktop", "phone", "idle"
     val lastSyncDirection: StateFlow<String> = _lastSyncDirection.asStateFlow()
 
-    // Echo suppression tracking
-    @Volatile
-    private var lastReceivedHash: Long = 0L
-
-    @Volatile
-    private var lastSentHash: Long = 0L
+    // Echo suppression tracking with TTL cooldown
+    private val lastReceivedEcho = EchoHashTracker(ECHO_SUPPRESSION_TTL_MS) { SystemClock.elapsedRealtime() }
+    private val lastSentEcho = EchoHashTracker(ECHO_SUPPRESSION_TTL_MS) { SystemClock.elapsedRealtime() }
 
     // Foreground clipboard listener
     private var isForegroundListenerAttached = false
@@ -179,12 +210,12 @@ class ClipboardSyncManager(
         }
 
         val textHash = computeHash(text)
-        if (textHash == lastSentHash) {
+        if (lastSentEcho.isSuppressed(textHash)) {
             Log.d(TAG, "Suppressed echo of locally sent clipboard update")
             return
         }
 
-        lastReceivedHash = textHash
+        lastReceivedEcho.record(textHash)
         _lastSyncedText.value = text
         _lastSyncTimestamp.value = if (timestamp > 0) timestamp else System.currentTimeMillis()
         _lastSyncDirection.value = "desktop"
@@ -229,7 +260,7 @@ class ClipboardSyncManager(
 
             val hash = computeHash(text)
             // Suppress echo on automated triggers if this was just received from desktop
-            if (isAutoTrigger && hash == lastReceivedHash) {
+            if (isAutoTrigger && lastReceivedEcho.isSuppressed(hash)) {
                 Log.d(TAG, "Suppressed resending clip received from desktop")
                 onOutcome?.invoke(true, "Already in sync")
                 return true
@@ -261,7 +292,7 @@ class ClipboardSyncManager(
         }
 
         val hash = computeHash(text)
-        lastSentHash = hash
+        lastSentEcho.record(hash)
         _lastSyncedText.value = text
         _lastSyncTimestamp.value = System.currentTimeMillis()
         _lastSyncDirection.value = "phone"

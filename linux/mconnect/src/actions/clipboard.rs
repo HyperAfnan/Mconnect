@@ -52,6 +52,48 @@ pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
 }
 
 pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 1_048_576; // 1 MiB
+const CLIPBOARD_UTIL_TIMEOUT: Duration = Duration::from_secs(2);
+
+async fn run_clipboard_setter(
+    cmd: &str,
+    args: &[&str],
+    text: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to spawn {cmd}: {e}"))?;
+
+    let mut stdin = child.stdin.take();
+    let write_and_wait = async {
+        if let Some(mut pipe) = stdin.take() {
+            pipe.write_all(text.as_bytes()).await?;
+            pipe.flush().await?;
+            drop(pipe);
+        }
+        child.wait().await
+    };
+
+    match tokio::time::timeout(timeout, write_and_wait).await {
+        Ok(Ok(status)) => {
+            if status.success() {
+                Ok(())
+            } else {
+                Err(format!("{cmd} exited with status {status}"))
+            }
+        }
+        Ok(Err(e)) => Err(format!("Failed writing to {cmd}: {e}")),
+        Err(_) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            Err(format!("Timed out updating clipboard via {cmd}"))
+        }
+    }
+}
 
 /// Sets the desktop clipboard contents using the default 1 MiB size limit.
 pub async fn set_clipboard(params: &serde_json::Value) -> Result<String, String> {
@@ -81,6 +123,7 @@ pub async fn set_clipboard_with_limit(
 
     let text_hash = compute_hash(text);
 
+    // Record echo suppression window before invoking clipboard utility
     {
         let mut state = STATE.lock().await;
         state.last_set_hash = text_hash;
@@ -92,39 +135,15 @@ pub async fn set_clipboard_with_limit(
 
     // Try wl-copy first (Wayland standard)
     if is_command_available("wl-copy").await {
-        let mut child = Command::new("wl-copy")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to spawn wl-copy: {e}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes()).await;
-            let _ = stdin.flush().await;
-        }
-
-        let _ = child.wait().await;
+        run_clipboard_setter("wl-copy", &[], text, CLIPBOARD_UTIL_TIMEOUT).await?;
         info!(chars = text.len(), "Updated desktop clipboard via wl-copy");
         return Ok(format!("Clipboard set ({} chars)", text.len()));
     }
 
     // Fallback to xclip (X11)
     if is_command_available("xclip").await {
-        let mut child = Command::new("xclip")
-            .args(["-selection", "clipboard"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("Failed to spawn xclip: {e}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(text.as_bytes()).await;
-            let _ = stdin.flush().await;
-        }
-
-        let _ = child.wait().await;
+        run_clipboard_setter("xclip", &["-selection", "clipboard"], text, CLIPBOARD_UTIL_TIMEOUT)
+            .await?;
         info!(chars = text.len(), "Updated desktop clipboard via xclip");
         return Ok(format!("Clipboard set ({} chars)", text.len()));
     }
@@ -213,7 +232,12 @@ pub fn is_sensitive_mime_types(types: &str) -> bool {
 
 /// Helper to check if the current Wayland selection has sensitive password MIME hints.
 pub async fn is_current_clipboard_sensitive() -> bool {
-    if let Ok(output) = Command::new("wl-paste").arg("--list-types").output().await {
+    let result = tokio::time::timeout(
+        CLIPBOARD_UTIL_TIMEOUT,
+        Command::new("wl-paste").arg("--list-types").output(),
+    )
+    .await;
+    if let Ok(Ok(output)) = result {
         if output.status.success() {
             let types = String::from_utf8_lossy(&output.stdout);
             return is_sensitive_mime_types(&types);
@@ -222,9 +246,24 @@ pub async fn is_current_clipboard_sensitive() -> bool {
     false
 }
 
-/// Client hook: executed by `wl-paste --watch mconnect clip-hook`.
-/// Reads stdin and streams it to the running daemon's Unix Domain Socket.
-pub async fn send_clip_hook() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn read_bounded_bytes<R: AsyncReadExt + Unpin>(
+    reader: &mut R,
+    max_size_bytes: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buffer = Vec::new();
+    let mut take = reader.take(max_size_bytes.saturating_add(1) as u64);
+    take.read_to_end(&mut buffer).await?;
+    if buffer.is_empty() || buffer.len() > max_size_bytes {
+        return Ok(None);
+    }
+    Ok(Some(buffer))
+}
+
+/// Client hook: executed by `wl-paste --watch mconnect clip-hook --max-bytes <N>`.
+/// Reads stdin up to `max_size_bytes` and streams it to the running daemon's Unix Domain Socket.
+pub async fn send_clip_hook_with_limit(
+    max_size_bytes: usize,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sock_path = get_socket_path();
     if !sock_path.exists() {
         return Ok(());
@@ -235,9 +274,17 @@ pub async fn send_clip_hook() -> Result<(), Box<dyn std::error::Error + Send + S
         return Ok(());
     }
 
-    let mut stream = UnixStream::connect(&sock_path).await?;
     let mut stdin = tokio::io::stdin();
-    tokio::io::copy(&mut stdin, &mut stream).await?;
+    let Some(bytes) = read_bounded_bytes(&mut stdin, max_size_bytes).await? else {
+        tracing::debug!(
+            max_size_bytes = max_size_bytes,
+            "Skipping clipboard hook payload (empty or exceeds configured max size)"
+        );
+        return Ok(());
+    };
+
+    let mut stream = UnixStream::connect(&sock_path).await?;
+    stream.write_all(&bytes).await?;
     stream.shutdown().await?;
     Ok(())
 }
@@ -285,8 +332,15 @@ pub async fn run_clipboard_supervisor(
         let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mconnect"));
         let current_exe_str = current_exe.to_string_lossy().to_string();
 
+        let max_bytes_str = max_size_bytes.to_string();
         match Command::new("wl-paste")
-            .args(["--watch", &current_exe_str, "clip-hook"])
+            .args([
+                "--watch",
+                &current_exe_str,
+                "clip-hook",
+                "--max-bytes",
+                &max_bytes_str,
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -312,6 +366,13 @@ pub async fn run_clipboard_supervisor(
             Ok((mut socket, _)) => {
                 let tx = event_tx.clone();
                 tokio::spawn(async move {
+                    // Short-circuit when zero authenticated clients are subscribed so offline
+                    // desktop copies are never retained in state or broadcast.
+                    if tx.receiver_count() == 0 {
+                        debug!("Ignoring desktop clipboard hook event with 0 connected clients");
+                        return;
+                    }
+
                     let mut buffer = Vec::new();
                     // Read up to max_size_bytes + 1
                     let mut take = (&mut socket).take(max_size_bytes as u64 + 1);
@@ -328,6 +389,10 @@ pub async fn run_clipboard_supervisor(
                         Ok(t) => t,
                         Err(_) => return, // Ignore binary / non-utf8 payloads
                     };
+
+                    if tx.receiver_count() == 0 {
+                        return;
+                    }
 
                     let hash = compute_hash(&text);
                     let now = Instant::now();
@@ -451,5 +516,30 @@ mod tests {
             .await
             .expect_err("payload over limit must be rejected");
         assert!(err.contains("129 > 128 bytes"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn test_read_bounded_bytes_enforces_limit() {
+        let mut ok_reader = std::io::Cursor::new(b"hello".to_vec());
+        assert_eq!(
+            read_bounded_bytes(&mut ok_reader, 5).await.unwrap(),
+            Some(b"hello".to_vec())
+        );
+
+        let mut too_big = std::io::Cursor::new(b"hello!".to_vec());
+        assert_eq!(read_bounded_bytes(&mut too_big, 5).await.unwrap(), None);
+
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(read_bounded_bytes(&mut empty, 5).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn test_clipboard_setter_times_out_and_kills_child() {
+        let start = Instant::now();
+        let err = run_clipboard_setter("sleep", &["10"], "test", Duration::from_millis(120))
+            .await
+            .expect_err("hanging clipboard setter must time out");
+        assert!(err.contains("Timed out"), "unexpected error: {err}");
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

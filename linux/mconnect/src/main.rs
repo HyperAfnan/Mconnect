@@ -100,7 +100,11 @@ enum Commands {
     },
     /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
     #[command(hide = true)]
-    ClipHook,
+    ClipHook {
+        /// Maximum UTF-8 payload size in bytes forwarded to the daemon
+        #[arg(long)]
+        max_bytes: Option<usize>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -229,8 +233,9 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Fast-path for clipboard hook (invoked by wl-paste --watch)
-    if let Some(Commands::ClipHook) = cli.command {
-        if let Err(e) = actions::clipboard::send_clip_hook().await {
+    if let Some(Commands::ClipHook { max_bytes }) = cli.command {
+        let limit = max_bytes.unwrap_or(actions::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
+        if let Err(e) = actions::clipboard::send_clip_hook_with_limit(limit).await {
             eprintln!("Clipboard hook error: {e}");
             return ExitCode::FAILURE;
         }
@@ -811,7 +816,7 @@ async fn main() -> ExitCode {
                     }
                 }
             }
-            Commands::ClipHook => unreachable!("ClipHook handled in early main fast-path"),
+            Commands::ClipHook { .. } => unreachable!("ClipHook handled in early main fast-path"),
         }
     }
 
