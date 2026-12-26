@@ -5,19 +5,15 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.LifecycleService
 import dev.desx.DesxApp
 import dev.desx.MainActivity
 import dev.desx.R
@@ -39,7 +35,7 @@ import kotlinx.coroutines.launch
  * the WebSocket and capture loop survive Doze, and extends its foreground type to
  * `microphone` only while capturing.
  */
-class DeckService : Service() {
+class DeckService : LifecycleService() {
 
     companion object {
         private const val TAG = "DeckService"
@@ -105,25 +101,6 @@ class DeckService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var wakeLock: PowerManager.WakeLock? = null
 
-    /** Minimal LifecycleOwner allowing CameraX to stream headlessly from the widget without opening an Activity. */
-    private class ServiceLifecycleOwner : LifecycleOwner {
-        private val registry = LifecycleRegistry(this).apply {
-            currentState = Lifecycle.State.CREATED
-        }
-        override val lifecycle: Lifecycle get() = registry
-
-        fun setActive(active: Boolean) {
-            if (registry.currentState == Lifecycle.State.DESTROYED) return
-            registry.currentState = if (active) Lifecycle.State.RESUMED else Lifecycle.State.CREATED
-        }
-
-        fun destroy() {
-            registry.currentState = Lifecycle.State.DESTROYED
-        }
-    }
-
-    private val cameraLifecycle = ServiceLifecycleOwner()
-
     private fun launchMainActivityForWidget(widgetAction: String) {
         runCatching {
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -142,6 +119,7 @@ class DeckService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
         when (intent?.action) {
             ACTION_MIC_ON -> {
                 val camActive = session.isCameraLive.value
@@ -170,11 +148,9 @@ class DeckService : Service() {
                     launchMainActivityForWidget(DeckActionsWidgetProvider.ACTIVITY_ACTION_CAMERA_ON)
                     return START_NOT_STICKY
                 }
-                cameraLifecycle.setActive(true)
-                session.connectionManager.startCamera(cameraLifecycle) { ok, _ ->
+                session.connectionManager.startCamera(this) { ok, _ ->
                     if (!ok) {
                         serviceScope.launch {
-                            cameraLifecycle.setActive(false)
                             promoteForeground(mic = session.isMicLive.value, cam = false)
                         }
                     }
@@ -183,7 +159,6 @@ class DeckService : Service() {
 
             ACTION_CAMERA_OFF -> {
                 session.connectionManager.stopCamera()
-                cameraLifecycle.setActive(false)
                 promoteForeground(mic = session.isMicLive.value, cam = false)
             }
 
@@ -369,12 +344,9 @@ class DeckService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
-        cameraLifecycle.destroy()
         session.forceStopMic()
         session.forceStopCamera()
         releaseWakeLock()
         super.onDestroy()
     }
-
-    override fun onBind(intent: Intent?): IBinder? = null
 }

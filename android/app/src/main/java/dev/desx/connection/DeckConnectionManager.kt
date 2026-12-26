@@ -1156,9 +1156,7 @@ class DeckConnectionManager(
     }
 
     fun stopCamera(onResult: ((CommandResultPayload) -> Unit)? = null) {
-        scope.launch(Dispatchers.Main) {
-            phoneCameraStreamer.stopStreaming()
-        }
+        phoneCameraStreamer.stopStreaming()
         cameraStreamClient.disconnect()
         _cameraError.value = null
         sendCommand("camera_stop", null, onResult)
@@ -1208,9 +1206,7 @@ class DeckConnectionManager(
         phoneMicStreamer.stopStreaming()
 
         if (phoneCameraStreamer.isStreamingFlow.value) {
-            scope.launch(Dispatchers.Main) {
-                phoneCameraStreamer.stopStreaming()
-            }
+            phoneCameraStreamer.stopStreaming()
             cameraStreamClient.disconnect()
             if (_status.value == ConnectionStatus.CONNECTED) {
                 sendCommand("camera_stop")

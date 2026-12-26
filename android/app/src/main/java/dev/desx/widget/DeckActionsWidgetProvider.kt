@@ -222,7 +222,7 @@ class DeckActionsWidgetProvider : AppWidgetProvider() {
                 pendingIntent = broadcastPendingIntent(context, 104, ACTION_TOGGLE_RECORD)
             )
 
-            // 5. Camera (silent background toggle via headless ServiceLifecycleOwner; opens app only if permission missing / OS refuses)
+            // 5. Camera (silent background toggle via DeckService LifecycleService; opens app only if permission missing / OS refuses)
             bindTile(
                 views = views,
                 containerId = R.id.btn_widget_camera,

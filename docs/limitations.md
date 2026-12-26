@@ -30,8 +30,11 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > (`#26`), owned `pacat` PID tracking + mono virtual mic alignment (`#27`), and `audio_router.rs` verified port switches,
 > subscriber-gated polling, scoped `Ports:` parsing, and persisted `[audio_router].enabled` (`#29`), Mutex-serialized
 > `PhoneMicStreamer` lifecycle + generation-guarded source switching (`#20`), async `MediaCodec.Callback`
-> `OpusEncoderWrapper` fixing `INFO_OUTPUT_FORMAT_CHANGED` frame shifts (`#21`, `#83`), and `PhoneMicStreamer` dead code
-> removal + supervised/cancelled `TileService` coroutine scopes (`#34`).
+> `OpusEncoderWrapper` fixing `INFO_OUTPUT_FORMAT_CHANGED` frame shifts (`#21`, `#83`), `PhoneMicStreamer` dead code
+> removal + supervised/cancelled `TileService` coroutine scopes (`#34`), validated `camera_start` params &
+> `bind_address` (`#18`), resilient fail-closed TLS camera ingest loop without `session_token` broadcasts (`#19`),
+> Mutex-serialized `PhoneCameraStreamer` preserving resolution across lens switch (`#30`), and `DeckService` migrated
+> to `LifecycleService` (`#84`).
 
 ---
 
@@ -54,9 +57,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
 | Camera codec/resolution/FPS hardcoded to H.264 `1920x1080` @ `30fps` | No UI selector for `720p`/`480p`, `60fps`, or MJPEG | Use 5 GHz Wi-Fi or USB tethering for bandwidth | — |
-| Unvalidated `preferred_device`, `fps`, and `port` in `camera_start` | Invalid values fail in FFmpeg or bind calls | Use defaults from Android app | [#18](https://github.com/HyperAfnan/Mconnect/issues/18) |
-| Camera ingest listener exits on first bad connection & broadcasts `session_token` | Failed probe requires restarting camera stream | Restart camera from app | [#19](https://github.com/HyperAfnan/Mconnect/issues/19) |
-| `PhoneCameraStreamer.stopStreaming()` races | Lens switch drops custom res; rare race on rapid toggle | Re-toggle camera if it fails to restart | [#30](https://github.com/HyperAfnan/Mconnect/issues/30) |
 | `audio_router` still uses `pactl` polling when a client is connected | Periodic subprocess spawns while connected (PipeWire native migration planned) | Disable auto-routing if unused | [#82](https://github.com/HyperAfnan/Mconnect/issues/82) |
 
 ## Wireless ADB & Screen Sharing

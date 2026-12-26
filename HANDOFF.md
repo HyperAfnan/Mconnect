@@ -1,11 +1,54 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 21:27:29 IST (Implemented Batch 7 (`#20`, `#21`, `#34`, `#83`) — async `MediaCodec.Callback` Opus encoder, Mutex-serialized `PhoneMicStreamer`, generation-guarded source switching, all 6 `TileService` scopes fixed; uncommitted on top of `11cbdec`)
+2026-12-26 21:36:46 IST (Implemented Batch 8 (`#18`, `#19`, `#30`, `#84`) — hardened `camera.rs` validation/TLS/ingest loop, Mutex-serialized `PhoneCameraStreamer`, migrated `DeckService` to `LifecycleService`; uncommitted on top of `3ecd007`, daemon redeployed & live)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, uncommitted, unit-tested & R8-built)**.
-> **Confirmed Open:** Remaining 31 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 8–17.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, uncommitted, tested & daemon redeployed)**.
+> **Confirmed Open:** Remaining 27 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 9–17 (next up: **B9**: Wireless ADB & Screen Share `#24`, `#25`, `#31`, `#32`, `#33`).
+
+## 📷 Session 2026-12-26 (82) [21:36 IST] — Implemented Batch 8 (`#18`, `#19`, `#30`, `#84`): Hardened Virtual Camera, Mutex-Guarded `PhoneCameraStreamer` & `LifecycleService`
+
+**Current State:**
+- Implemented Batch 8 (`#18`, `#19`, `#30`, `#84`) across Linux (`camera.rs`, `server.rs`), Android (`PhoneCameraStreamer.kt`, `CameraStreamClient.kt`, `DeckConnectionManager.kt`, `DeckService.kt`, `DeckActionsWidgetProvider.kt`, `libs.versions.toml`, `build.gradle.kts`), `protocol/v1.md`, and docs (`docs/features/camera.md`, `docs/limitations.md`).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **120 passed, 0 failed, 1 ignored** (`1.01s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (`0` warnings in `camera.rs`, `44` pre-existing elsewhere).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`31.70s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service` (`active`, `MainPID=149798`, `MemoryCurrent=11,186,176` B / `10.7 MiB`).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 2m 17s** (`33` tests across `10` suites passed, `0` failures, `0` errors; R8 + `lintVitalRelease` passed; `app-release-unsigned.apk` = **`2.4M`**).
+- **Commit/push status:** Batch 7 is committed locally as `3ecd007` (not pushed). Batch 8 is uncommitted in working tree on top of `3ecd007`.
+
+**Recent Changes:**
+1. **`linux/mconnect/src/actions/camera.rs` & `server.rs` (`#18`, `#19`):**
+   - Added `CAMERA_SERVER_CONFIG` + `set_camera_server_config(bind_address, ws_port, tls_enabled)` wired from `DeckServer::bind()` (clearing `CAMERA_TLS_ACCEPTOR` when `tls_enabled = false`).
+   - Added strict validation for `preferred_device` (`^/dev/video[0-9]+$`, non-symlink, verified `v4l2loopback`/`virtual`/`dummy video` via sysfs), `fps` (`1..=60`), `port` (`>= 1024`, non-colliding with WS port), and `resolution` (`160..=3840` × `120..=2160`).
+   - Enforced fail-closed TLS when `tls_enabled = true` and `CAMERA_TLS_ACCEPTOR` is `None`; bound `TcpListener` on `server.bind_address` **before** spawning `ffmpeg`.
+   - Replaced single `accept()` with `run_ingest_loop()` deadline loop (`30s` accept timeout, `5s` TLS handshake timeout, `5s` auth read timeout, `1024`-byte bounded line read), continuing past untrusted/bad clients and cleaning up `ffmpeg`/state/broadcast on exit via monotonic `worker_id` guard.
+   - Removed `session_token` from `CameraState` (returned solely in the direct `camera_start` command response, never broadcast or exposed via `camera_get_state`).
+   - Added 9 new unit tests covering validators, fail-closed TLS, non-serialized `session_token`, bad-client-then-valid-client ingest loop, and accept timeout.
+2. **`android/app/src/main/java/dev/desx/camera/PhoneCameraStreamer.kt` & `DeckConnectionManager.kt` (`#30`):**
+   - Persisted `activeWidth`/`activeHeight`/`activeFps`/`activeBitrate` and reused `activeWidth`/`activeHeight` in `switchLens()`.
+   - Serialized start/stop with `lifecycleMutex` + `desiredGeneration`/`activeSessionGeneration`; unbinds CameraX on `Main` and joins `encoderJob` strictly before stopping/releasing `MediaCodec` and `inputSurface`; guarded async `cameraProviderFuture` callback by generation.
+   - Simplified `DeckConnectionManager.stopCamera()` / `disconnect()` to invoke non-blocking `phoneCameraStreamer.stopStreaming()` directly.
+3. **`android/app/src/main/java/dev/desx/camera/CameraStreamClient.kt` (`#19`):**
+   - Added handshake `soTimeout = CONNECT_TIMEOUT_MS` and reset to `0` after `OK\n`.
+4. **`android/app/src/main/java/dev/desx/service/DeckService.kt`, `libs.versions.toml`, `build.gradle.kts`, `DeckActionsWidgetProvider.kt` (`#84`):**
+   - Added `androidx.lifecycle:lifecycle-service:2.8.0`, migrated `DeckService` to `LifecycleService`, deleted `ServiceLifecycleOwner`, passed `this` to `startCamera(this, ...)`, and updated widget comment.
+5. **Protocol & Docs:** Synced `protocol/v1.md` (§10.1–10.3), `docs/features/camera.md`, and `docs/limitations.md`.
+
+**Decisions & Rationales:**
+- Chose Option A (`LifecycleService`) per user approval — smallest clean diff keeping CameraX's zoom/torch/OEM support without a 300-line Camera2 rewrite.
+- Made `resolve_tls_mode()` and `run_ingest_loop()` accept dependencies directly so unit tests never race on global statics or spawn `ffmpeg`.
+
+**Next Steps:**
+1. Commit Batch 8 locally (`Fixes #18`, `Fixes #19`, `Fixes #30`, `Fixes #84`) when ready (keep unpushed until bulk push).
+2. Draft & execute **Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`)**: Wireless ADB & Screen Sharing hardening.
+3. Optional live smoke test on signed APK (`realme RMX3868`): verify virtual camera, lens switch, and bad-token TCP probe resilience.
+
+**Known Issues & Blockers:**
+- Android changes in Batches 7 & 8 are unit-tested and R8-built but not yet signed/smoke-tested on `realme RMX3868` (release signing secrets are outside this shell).
+- Remaining 27 non-doc GitHub issues open across Batches 9–17.
 
 ## 🎤 Session 2026-12-26 (81) [21:27 IST] — Implemented Batch 7 (`#20`, `#21`, `#34`, `#83`): Async `OpusEncoderWrapper`, Mutex-Guarded `PhoneMicStreamer` & `TileService` Cleanup
 

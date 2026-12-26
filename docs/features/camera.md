@@ -38,8 +38,10 @@ flowchart LR
 1. **Kernel Driver:** Requires `v4l2loopback` loaded with a dedicated card label (e.g.,
    `card_label="MConnect Virtual Camera"` and `exclusive_caps=1`).
 2. **Dedicated Video Socket (`:8766`):** Accepts raw H.264 Annex B video separately from the main WebSocket control
-   channel (`:8765`). Upgrades to TLS when `CAMERA_TLS_ACCEPTOR` is configured, verifies `is_trusted_peer_ip()`, and
-   authenticates the connection with a 128-bit hex `session_token` compared in constant time.
+   channel (`:8765`), binding `config.server.bind_address`. Fails closed when `server.tls_enabled = true` and no TLS
+   acceptor is available; verifies `is_trusted_peer_ip()`; loops `accept()` with a 30 s deadline, 5 s TLS/auth timeouts,
+   and a 1024-byte auth line cap; and compares the 128-bit hex `session_token` in constant time. The token is returned
+   only in the direct `camera_start` reply and never broadcast in `camera_state`.
 3. **FFmpeg Transcode:** Spawns `ffmpeg` reading `-f h264 -fflags nobuffer -flags low_delay -i pipe:0` and writing raw
    uncompressed **`yuyv422`** frames (`-pix_fmt yuyv422 -f v4l2 <device>`). MJPEG ingest/encoding is not implemented.
 4. **State Publishing:** Camera state (`active`, `device`, `resolution`, `fps`) is published atomically to
@@ -53,11 +55,14 @@ flowchart LR
   `virtual` or `loopback`.
 - **Defaults:** `DEFAULT_CAMERA_DEVICE = "/dev/video10"`, `DEFAULT_RESOLUTION = "1920x1080"`, `DEFAULT_FPS = 30`,
   `DEFAULT_CAMERA_PORT = 8766`.
-- **Command Params:** `camera_start` reads optional `resolution`, `fps`, `port`, and `preferred_device` JSON fields
-  (parameter validation is tracked in [#18](https://github.com/HyperAfnan/Mconnect/issues/18)).
-- **Control Updates:** `camera_set_control` updates and broadcasts `lens`, `torch`, and `zoom_ratio`.
-- **Auto-Cleanup:** If the client disconnects while streaming is active, `reconcile_client_disconnect()` aborts the
-  listener task, kills the FFmpeg child process, clears `session_token`, and updates runtime state.
+- **Command Params:** `camera_start` validates `resolution` (`160..=3840` × `120..=2160`), `fps` (`1..=60`), `port`
+  (`>= 1024`, non-colliding with WebSocket port), and `preferred_device` (non-symlink `/dev/video<N>` verified as a
+  `v4l2loopback` device via sysfs). It binds the listener and verifies TLS availability before spawning `ffmpeg`.
+- **Control Updates:** `camera_set_control` updates and broadcasts `lens`, `torch`, and `zoom_ratio` (`session_token`
+  is excluded from `CameraState`).
+- **Auto-Cleanup:** When the ingest task exits (EOF, error, or 30 s accept timeout) or the last client disconnects,
+  the matching worker generation kills `ffmpeg`, clears `IS_CAMERA_ACTIVE`, updates runtime state, and broadcasts
+  `camera_state`.
 
 ---
 
@@ -111,7 +116,7 @@ v4l2-ctl --list-devices
 |---|---|---|
 | Daemon logs `/dev/video10 does not exist` | `v4l2loopback` module is not loaded | Run `sudo modprobe v4l2loopback video_nr=10 card_label="MConnect Virtual Camera" exclusive_caps=1` |
 | Desktop app shows black screen | Device busy or missing `exclusive_caps=1` | Verify `exclusive_caps=1` in modprobe config and close competing apps |
-| Stream fails after an unexpected probe/connect | Ingest listener exits on first bad connection | Restart camera stream from app (tracked in [#19](https://github.com/HyperAfnan/Mconnect/issues/19)) |
+| Stream fails after an unexpected probe/connect | Previously exited on first bad connection; now drops invalid clients and keeps listening until the 30 s deadline | Retry start if the 30 s deadline expires |
 | High frame latency or stutter | Wi-Fi 2.4 GHz congestion | Switch phone and desktop to 5 GHz Wi-Fi or USB tethering |
 
 ---

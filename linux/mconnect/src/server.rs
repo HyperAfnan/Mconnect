@@ -337,8 +337,14 @@ impl DeckServer {
             crate::actions::camera::set_camera_tls_acceptor(Some(acceptor.clone()));
             (Some(acceptor), Some(ident.cert_fingerprint_sha256))
         } else {
+            crate::actions::camera::set_camera_tls_acceptor(None);
             (None, None)
         };
+        crate::actions::camera::set_camera_server_config(
+            config.server.bind_address.clone(),
+            config.server.port,
+            config.server.tls_enabled,
+        );
 
         let bind_addr = format!("{}:{}", config.server.bind_address, config.server.port);
         let listener = TcpListener::bind(&bind_addr).await?;

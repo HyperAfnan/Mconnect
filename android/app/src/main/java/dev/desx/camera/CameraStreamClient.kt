@@ -35,6 +35,7 @@ class CameraStreamClient(
             val plain = Socket()
             plain.tcpNoDelay = true
             plain.sendBufferSize = 256 * 1024
+            plain.soTimeout = CONNECT_TIMEOUT_MS
             plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
 
             val sslFactory = sslSocketFactoryProvider?.invoke()
@@ -64,6 +65,7 @@ class CameraStreamClient(
             }
 
             Log.i(TAG, "Authenticated successfully with video ingestion stream!")
+            runCatching { s.soTimeout = 0 }
             socket = s
             outputStream = writer
             isStreaming.set(true)
