@@ -70,7 +70,8 @@ Public/routable addresses are dropped before TLS negotiation when `server.allow_
 2. **Short-Lived Ephemeral Sessions:** Stored in memory and `~/.config/deck/active_pairing.json` (`0600`) with a 60-second
    TTL; deleted immediately on consumption or via `mconnect pair --cancel` (symlink-safe).
 3. **Mandatory Client Certificates (`tls.rs`, `ClientKeyManager.kt`):** Android generates a device-bound ECDSA P-256
-   keypair inside Android Keystore (`CN=<device_id>`, alias `desx_mtls_client_v1`). The daemon's
+   keypair inside Android Keystore (`CN=<device_id>`, alias `desx_mtls_client_v2`, including `DIGEST_NONE` for Conscrypt
+   `NONEwithECDSA` TLS signing). The daemon's
    `PinningClientCertVerifier` requires every TLS connection (WebSocket `:8765` and camera ingest `:8766`) to present a
    client certificate and prove possession of the private key during the TLS handshake.
 4. **Fingerprint-Only Trust Store:** With `security.require_approval = true`, the operator must explicitly accept before

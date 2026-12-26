@@ -45,6 +45,10 @@ class ClientKeyManager(
         }
 
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        if (keyStore.containsAlias(LEGACY_ALIAS)) {
+            runCatching { keyStore.deleteEntry(LEGACY_ALIAS) }
+                .onSuccess { Log.i(TAG, "Removed legacy Keystore alias '$LEGACY_ALIAS' lacking DIGEST_NONE") }
+        }
         if (keyStore.containsAlias(alias)) {
             val key = keyStore.getKey(alias, null) as? PrivateKey
             val cert = keyStore.getCertificate(alias) as? X509Certificate
@@ -69,7 +73,14 @@ class ClientKeyManager(
             KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
         )
             .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_SHA256)
+            // Conscrypt/BoringSSL hashes the TLS 1.2/1.3 handshake transcript in native code
+            // and calls NONEwithECDSA on the Keystore private key, so DIGEST_NONE is required.
+            .setDigests(
+                KeyProperties.DIGEST_NONE,
+                KeyProperties.DIGEST_SHA256,
+                KeyProperties.DIGEST_SHA384,
+                KeyProperties.DIGEST_SHA512
+            )
             .setCertificateSubject(X500Principal("CN=$sanitizedCn"))
             .setCertificateSerialNumber(serial)
             .setCertificateNotBefore(notBefore)
@@ -174,7 +185,8 @@ class ClientKeyManager(
     companion object {
         private const val TAG = "ClientKeyManager"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val DEFAULT_ALIAS = "desx_mtls_client_v1"
+        private const val LEGACY_ALIAS = "desx_mtls_client_v1"
+        const val DEFAULT_ALIAS = "desx_mtls_client_v2"
 
         internal fun sanitizeCommonName(raw: String): String {
             val cleaned = raw.replace(Regex("[^a-zA-Z0-9._-]"), "").take(64)

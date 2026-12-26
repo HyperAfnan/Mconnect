@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 02:42:00 IST (Completed **Tier 4 Batch B17 (`#77` + `#78`)**: migrated Android pairing storage to **Jetpack DataStore + Google Tink AEAD** (`99f8af8`) and upgraded transport to **mandatory Mutual TLS (mTLS) / Protocol v2** with zero bearer tokens on disk; Rust **164/164 tests, 0 release warnings**, live daemon deployed at **`14.5 MiB` RSS** / **`13.5 MiB` MemoryCurrent**, DMS **`PLUGIN_RELOAD_SUCCESS: mconnect`**, Android **`BUILD SUCCESSFUL`**)
+2026-12-27 02:52:00 IST (Live hardware smoke test passed for **Tier 4 Batch B17 (`#77` + `#78`)** on `realme RMX3868`: caught & fixed Android Keystore2 `DIGEST_NONE` requirement for Conscrypt `NONEwithECDSA` TLS signing (`desx_mtls_client_v2`), verified real mTLS pairing, zero bearer tokens on disk, cold-start DataStore+Tink persistence + auto-reconnect, no-cert TLS rejection, Audio Bridge over mTLS, and `AudioBridgeTileService` registration; daemon **`15.9 MiB` RSS**, Android **`BUILD SUCCESSFUL`**)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
@@ -43,12 +43,17 @@
 - **Commit/push status:** Phase 1 (`99f8af8`) and Phase 2 committed locally on `main` (9 commits ahead of `origin/main`, not pushed).
 
 **Next Steps:**
-1. Sign and install the new release APK (`android/app/build/outputs/apk/release/app-release-unsigned.apk`) on `realme RMX3868` via `apksigner` (picks up DataStore+Tink `#77`, mTLS `#78`, and the new Audio Bridge Quick Settings tile).
-2. Re-pair once via QR (`mconnect pair`); verify `~/.config/deck/trusted_devices.toml` contains only `client_cert_fingerprint_sha256` (zero bearer tokens), and smoke-test WSS auto-reconnect, Audio Bridge, mic, camera, and notifications over mTLS.
-3. Push `main` to `origin/main` when ready to auto-close `#77`, `#78`, `#79`, `#80`, and `#82`.
+1. Push `main` to `origin/main` when ready to auto-close `#77`, `#78`, `#79`, `#80`, and `#82`.
+2. Pick next feature backlog item (`#93`–`#99`) if desired.
 
 **Known Issues & Blockers:**
-- Old APK installed on `realme RMX3868` is intentionally rejected by the deployed v2 daemon (`peer sent no certificates`) until the signed v2 APK is installed and re-paired once.
+- None! **Full live hardware smoke test passed on `realme RMX3868` (`LBN75TE6ZXMFDAYD`) at `02:51 IST`:**
+  - Caught & fixed `ClientKeyManager.kt` Keystore2 `Error::Km(r#INCOMPATIBLE_DIGEST)` (`NONEwithECDSA` requires `KeyProperties.DIGEST_NONE` for Conscrypt TLS 1.2/1.3 client auth); bumped alias to `desx_mtls_client_v2` and auto-deletes `desx_mtls_client_v1`.
+  - Live mTLS QR/manual pairing approved (`client_cert_fp=A0:07:2B:7E:96:4C:49:53:DC:DB:D2:DC:FC:76:8E:F2:AE:C5:FB:C5:5C:F1:99:73:0A:A4:6C:FE:17:28:79:FA`); `~/.config/deck/trusted_devices.toml` (`0600`, 258 bytes) contains zero bearer tokens; `mconnect devices --json` leaks zero secrets.
+  - Cold-start persistence & auto-reconnect (`am force-stop dev.desx` → relaunch): DataStore + Tink AEAD + `desx_mtls_client_v2` reconnected automatically over mTLS in `< 2 s` and landed directly on `CONTROL_DECK`.
+  - No-cert `openssl s_client` probe rejected with `error=peer sent no certificates`.
+  - `mconnect audio pc-to-phone` → `streaming` (`mconnect_phone_speaker`) → `mconnect audio stop` → clean restore to `alsa_output.pci-0000_00_1f.3.analog-stereo` over mTLS.
+  - `dev.desx/.audio.AudioBridgeTileService` registered; daemon RSS **`15.9 MiB`** (`16,300 KiB`); zero `FATAL EXCEPTION` / `KeyStoreException` / `CorruptionException` in `logcat`.
 
 ## 🎛️ Session 2026-12-27 (92) [01:03 IST] — Added Audio Bridge Android Quick Tile & DMS UI Toggles
 
