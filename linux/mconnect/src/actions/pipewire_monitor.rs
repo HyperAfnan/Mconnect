@@ -13,16 +13,21 @@ use pw::spa::param::ParamType;
 use pw::spa::pod::deserialize::PodDeserializer;
 use pw::spa::pod::{Pod, Value};
 use pw::types::ObjectType;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tracing::{debug, info, warn};
 
 use super::audio_router::{AudioDeviceType, DetectedTargetDevice};
 
+// Verified against /usr/include/spa-0.2/spa/param/route.h and spa/utils/defs.h:
+// SPA_PARAM_ROUTE_direction = 2, SPA_PARAM_ROUTE_name = 4, SPA_PARAM_ROUTE_available = 7
+// (index 6 is SPA_PARAM_ROUTE_priority, an Int).
 const SPA_PARAM_ROUTE_DIRECTION: u32 = 2;
 const SPA_PARAM_ROUTE_NAME: u32 = 4;
-const SPA_PARAM_ROUTE_AVAILABLE: u32 = 6;
+const SPA_PARAM_ROUTE_AVAILABLE: u32 = 7;
 const SPA_DIRECTION_OUTPUT: u32 = 1;
 const SPA_PARAM_AVAILABILITY_YES: u32 = 2;
+
+const SET_DEFAULT_SINK_TIMEOUT: Duration = Duration::from_secs(2);
 
 const RECONNECT_MIN: Duration = Duration::from_secs(2);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
@@ -104,7 +109,10 @@ impl AudioGraphSnapshot {
 }
 
 pub enum PipeWireCommand {
-    SetDefaultSink(String),
+    SetDefaultSink {
+        sink_name: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -170,13 +178,24 @@ impl PipeWireMonitor {
         }
     }
 
-    pub fn set_default_sink(&self, sink_name: &str) -> Result<(), String> {
-        let guard = self.cmd_tx.lock().unwrap();
-        let Some(tx) = guard.as_ref() else {
-            return Err("PipeWire monitor not connected".to_string());
-        };
-        tx.send(PipeWireCommand::SetDefaultSink(sink_name.to_string()))
-            .map_err(|_| "PipeWire command channel closed".to_string())
+    pub async fn set_default_sink(&self, sink_name: &str) -> Result<(), String> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        {
+            let guard = self.cmd_tx.lock().unwrap();
+            let Some(tx) = guard.as_ref() else {
+                return Err("PipeWire monitor not connected".to_string());
+            };
+            tx.send(PipeWireCommand::SetDefaultSink {
+                sink_name: sink_name.to_string(),
+                reply: reply_tx,
+            })
+            .map_err(|_| "PipeWire command channel closed".to_string())?;
+        }
+        match tokio::time::timeout(SET_DEFAULT_SINK_TIMEOUT, reply_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("PipeWire monitor dropped SetDefaultSink reply".to_string()),
+            Err(_) => Err("Timed out waiting for PipeWire SetDefaultSink".to_string()),
+        }
     }
 
     pub fn shutdown(&self) {
@@ -201,6 +220,7 @@ impl Drop for PipeWireMonitor {
 
 #[derive(Default)]
 struct GraphBuilder {
+    initial_ready: bool,
     default_sink: Option<String>,
     sinks: HashMap<u32, SinkEntry>,
     devices: HashMap<u32, DeviceRoutes>,
@@ -223,6 +243,9 @@ impl GraphBuilder {
 }
 
 fn publish_snapshot(tx: &watch::Sender<AudioGraphSnapshot>, builder: &GraphBuilder) {
+    if !builder.initial_ready {
+        return;
+    }
     let next = builder.to_snapshot();
     tx.send_if_modified(|cur| {
         if *cur != next {
@@ -349,13 +372,23 @@ fn run_pipewire_session(monitor: &Arc<PipeWireMonitor>) -> Result<(), String> {
     *monitor.cmd_tx.lock().unwrap() = Some(cmd_tx);
     let cmd_meta = Rc::clone(&default_metadata);
     let _cmd_attached = cmd_rx.attach(mainloop.loop_(), move |cmd| match cmd {
-        PipeWireCommand::SetDefaultSink(sink_name) => {
+        PipeWireCommand::SetDefaultSink { sink_name, reply } => {
             if let Some(meta) = cmd_meta.borrow().as_ref() {
                 let json = serde_json::json!({ "name": sink_name }).to_string();
+                // Update WirePlumber's persistent configured sink AND the active runtime sink
+                // so policy re-evaluations, reconnects, and restarts don't revert to a stale device.
+                meta.set_property(
+                    0,
+                    "default.configured.audio.sink",
+                    Some("Spa:String:JSON"),
+                    Some(&json),
+                );
                 meta.set_property(0, "default.audio.sink", Some("Spa:String:JSON"), Some(&json));
                 info!(sink = %sink_name, "Set default audio sink via native PipeWire metadata");
+                let _ = reply.send(Ok(()));
             } else {
                 warn!(sink = %sink_name, "Cannot set default sink: PipeWire default metadata not bound");
+                let _ = reply.send(Err("PipeWire default metadata not bound".to_string()));
             }
         }
         PipeWireCommand::Shutdown => {
@@ -365,10 +398,38 @@ fn run_pipewire_session(monitor: &Arc<PipeWireMonitor>) -> Result<(), String> {
         }
     });
 
-    // Core error handler triggers clean reconnect on PipeWire daemon restart.
+    // Perform a two-stage initial sync so globals (metadata, sinks, devices) and their
+    // initial property/param callbacks (default.audio.sink, EnumRoute, Route) settle
+    // before publishing the first snapshot to audio_router.
+    let sync_state: Rc<RefCell<(u8, Option<i32>)>> = Rc::new(RefCell::new((0, None)));
+    let sync_core = core.clone();
+    let sync_graph = Rc::clone(&graph);
+    let sync_tx = monitor.snapshot_tx.clone();
+    let sync_tracker = Rc::clone(&sync_state);
     let err_ml = mainloop.downgrade();
     let _core_listener = core
         .add_listener_local()
+        .done(move |_id, seq| {
+            let mut st = sync_tracker.borrow_mut();
+            if st.1 != Some(seq.raw()) {
+                return;
+            }
+            if st.0 == 1 {
+                st.0 = 2;
+                st.1 = sync_core.sync(0).ok().map(|s| s.raw());
+                if st.1.is_none() {
+                    let mut gb = sync_graph.borrow_mut();
+                    gb.initial_ready = true;
+                    publish_snapshot(&sync_tx, &gb);
+                }
+            } else if st.0 == 2 {
+                st.0 = 3;
+                st.1 = None;
+                let mut gb = sync_graph.borrow_mut();
+                gb.initial_ready = true;
+                publish_snapshot(&sync_tx, &gb);
+            }
+        })
         .error(move |_id, _seq, res, msg| {
             debug!(res, message = msg, "PipeWire core error");
             if let Some(ml) = err_ml.upgrade() {
@@ -377,8 +438,15 @@ fn run_pipewire_session(monitor: &Arc<PipeWireMonitor>) -> Result<(), String> {
         })
         .register();
 
-    // Mark connected immediately so consumers know PipeWire is live.
-    publish_snapshot(&monitor.snapshot_tx, &graph.borrow());
+    match core.sync(0) {
+        Ok(seq) => {
+            *sync_state.borrow_mut() = (1, Some(seq.raw()));
+        }
+        Err(_) => {
+            graph.borrow_mut().initial_ready = true;
+            publish_snapshot(&monitor.snapshot_tx, &graph.borrow());
+        }
+    }
 
     let reg_bind = registry.clone();
     let graph_add = Rc::clone(&graph);
@@ -622,5 +690,58 @@ mod tests {
         assert!(wired.is_active);
         assert_eq!(wired.port.as_deref(), Some("analog-output-headphones"));
         assert!(snap.discord_in_vc);
+    }
+
+    #[test]
+    fn test_parse_route_pod_uses_key_7_for_available_not_priority() {
+        use pw::spa::pod::serialize::PodSerializer;
+        use pw::spa::pod::{Object, Property, Value};
+        use pw::spa::utils::{Id, SpaTypes};
+
+        let build_pod = |availability: u32| -> Vec<u8> {
+            let obj = Value::Object(Object {
+                type_: SpaTypes::ObjectParamRoute.as_raw(),
+                id: ParamType::EnumRoute.as_raw(),
+                properties: vec![
+                    Property {
+                        key: SPA_PARAM_ROUTE_DIRECTION,
+                        flags: pw::spa::pod::PropertyFlags::empty(),
+                        value: Value::Id(Id(SPA_DIRECTION_OUTPUT)),
+                    },
+                    Property {
+                        key: SPA_PARAM_ROUTE_NAME,
+                        flags: pw::spa::pod::PropertyFlags::empty(),
+                        value: Value::String("analog-output-headphones".to_string()),
+                    },
+                    Property {
+                        key: 6, // SPA_PARAM_ROUTE_priority (must NOT be misread as availability)
+                        flags: pw::spa::pod::PropertyFlags::empty(),
+                        value: Value::Int(9900),
+                    },
+                    Property {
+                        key: SPA_PARAM_ROUTE_AVAILABLE, // 7
+                        flags: pw::spa::pod::PropertyFlags::empty(),
+                        value: Value::Id(Id(availability)),
+                    },
+                ],
+            });
+            let mut buf = Vec::new();
+            PodSerializer::serialize(std::io::Cursor::new(&mut buf), &obj).unwrap();
+            buf
+        };
+
+        let avail_bytes = build_pod(SPA_PARAM_AVAILABILITY_YES);
+        let avail_pod = Pod::from_bytes(&avail_bytes).unwrap();
+        assert_eq!(
+            parse_route_pod(avail_pod),
+            Some(("analog-output-headphones".to_string(), true))
+        );
+
+        let unavail_bytes = build_pod(1); // SPA_PARAM_AVAILABILITY_no
+        let unavail_pod = Pod::from_bytes(&unavail_bytes).unwrap();
+        assert_eq!(
+            parse_route_pod(unavail_pod),
+            Some(("analog-output-headphones".to_string(), false))
+        );
     }
 }

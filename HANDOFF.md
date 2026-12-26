@@ -1,11 +1,35 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 00:14:00 IST (Finished **#79 zero-global `AppState` migration** — all 8 action modules converted to `<Name>Service` structs owned by `AppState`, `runtime_state::PROCESS_RUNTIME` removed; **Tier 4 Batch B16** `#79`, `#82`, `#80` is now fully complete; only B17 `#77` & `#78` remain open)
+2026-12-27 00:33:00 IST (Fixed 5 bugs + `pactl` bypass in native `pipewire-rs` audio routing: `SPA_PARAM_ROUTE_available` `6→7`, `default.configured.audio.sink` sync + `oneshot` ack, two-stage initial `core.sync(0)`, no force-route on disable/read-only query, and `last_seen_target_key` poisoning; **155/155 tests, 0 release warnings, live verified**; only B17 `#77` & `#78` remain open)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + follow-up `Fixes #79` commit)**.
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + audio-routing fix)**.
 > **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+
+## 🎧 Session 2026-12-27 (90) [00:33 IST] — Fixed Native `pipewire-rs` Audio Routing Bugs
+
+**Current State:**
+- Diagnosed and fixed 5 bugs + 1 `pactl` bypass in `linux/mconnect/src/actions/{pipewire_monitor,audio_router}.rs`:
+  1. **Critical (`pipewire_monitor.rs`):** Fixed off-by-one `SPA_PARAM_ROUTE_AVAILABLE` constant from `6` (`SPA_PARAM_ROUTE_priority`, `Int`) to **`7`** (verified against `/usr/include/spa-0.2/spa/param/route.h`), restoring 3.5mm wired headphone jack-sense detection.
+  2. **High (`pipewire_monitor.rs`):** `SetDefaultSink` now sets both **`default.configured.audio.sink`** (WirePlumber persistent default) and `default.audio.sink` (active runtime sink) so policy re-evals/reconnects/restarts don't revert to a stale sink.
+  3. **High (`audio_router.rs`):** Removed unconditional `force_route = true` from `toggle_auto_route(false)` and `get_auto_route_state()`. Read-only state queries never switch sinks, and toggling auto-routing OFF never force-routes.
+  4. **Medium (`audio_router.rs`):** Moved `last_seen_target_key` onto `AudioRouterService` and stopped updating it when `enabled == false` (or during read-only queries) so headsets connected while disabled auto-route cleanly once re-enabled.
+  5. **Medium (`pipewire_monitor.rs`, `audio_router.rs`):** Added two-stage `core.sync(0)` before publishing the first snapshot (eliminates startup `default_sink = None` race) and `oneshot` reply ack on `SetDefaultSink` (2s timeout + `pactl` fallback) so success is logged only after metadata execution.
+  6. **Minor (`audio_router.rs`):** Routed `route_to_target_device_now()` through `PipeWireMonitor` with `pactl` fallback when disconnected.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **155 passed, 0 failed, 1 ignored** (`2.01s`; +2 new regression tests: `test_parse_route_pod_uses_key_7_for_available_not_priority` and `test_disabled_or_readonly_evaluate_does_not_poison_last_seen_target`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`33.09s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service`: `ActiveState=active`, `MainPID=236851`, **`RSS=14,512 KiB` (`14.2 MiB`)**, `MemoryCurrent=13,066,240` B (`12.5 MiB`), **0 `pactl` processes**, **no spurious auto-route log on startup** (two-stage sync worked), phone WSS auto-reconnected in `21ms`, manual `wpctl set-default 82` preserved with `headphone_active: false`, restoring `118` flipped back to `headphone_active: true`.
+- **Commit/push status:** Committed locally on `main` right after `4aabce2` (not pushed to `origin/main`).
+
+**Next Steps:**
+1. Push `main` to `origin/main` when ready to auto-close `#79`, `#80`, and `#82`.
+2. Verify toggling Auto Audio Routing OFF→ON and plugging/unplugging a 3.5mm wired headset on the live desktop.
+3. Plan and implement final Tier 4 Batch **B17** (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
+
+**Known Issues & Blockers:**
+- B17 (`#77`, `#78`) remains open.
 
 ## 🏗️ Session 2026-12-27 (89) [00:14 IST] — Completed Zero-Global `AppState` Migration (`Fixes #79`)
 
