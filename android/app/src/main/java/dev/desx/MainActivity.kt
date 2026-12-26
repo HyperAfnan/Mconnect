@@ -15,40 +15,58 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
 import dev.desx.discovery.DeckDiscoveryService
-import dev.desx.model.DeckLayoutManager
+import dev.desx.notifications.NotificationFilterManager
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
 import dev.desx.service.DeckService
 import dev.desx.session.DeckSession
-import dev.desx.ui.DeckScreen
-import dev.desx.ui.DiscoveryScreen
+import dev.desx.ui.AboutScreen
+import dev.desx.ui.AppNotificationsScreen
+import dev.desx.ui.CameraBlackoutOverlay
+import dev.desx.ui.ControlScreen
+import dev.desx.ui.HomeScreen
 import dev.desx.ui.PairingScreen
-import dev.desx.notifications.DeckNotificationListenerService
-import dev.desx.notifications.NotificationFilterManager
-import dev.desx.ui.sheets.NotificationFilterSheet
+import dev.desx.ui.RequestFeatureScreen
+import dev.desx.ui.SettingsScreen
+import dev.desx.ui.UpdatesScreen
+import dev.desx.ui.components.MConnectDrawerContent
+import dev.desx.ui.notifications.InstalledAppsLoader
+import dev.desx.ui.notifications.NotificationAppEntry
 import dev.desx.ui.theme.DeckDarkBg
 import dev.desx.ui.theme.DesxTheme
 import dev.desx.widget.DeckActionsWidgetProvider
+import kotlinx.coroutines.launch
 
-enum class ScreenState {
-    DISCOVERY,
-    PAIRING,
-    CONTROL_DECK
+enum class AppScreen {
+    HOME,
+    CONTROL,
+    SCAN,
+    SETTINGS,
+    APP_NOTIFICATIONS,
+    UPDATES,
+    ABOUT,
+    REQUEST_FEATURE
 }
 
 class MainActivity : ComponentActivity() {
@@ -57,7 +75,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var discoveryService: DeckDiscoveryService
     private lateinit var pairingManager: PairingManager
     private lateinit var connectionManager: DeckConnectionManager
-    private lateinit var layoutManager: DeckLayoutManager
     private var isBatteryOptimizationExempt by mutableStateOf(true)
     private var pendingWidgetAction by mutableStateOf<String?>(null)
 
@@ -99,8 +116,12 @@ class MainActivity : ComponentActivity() {
         discoveryService = session.discoveryService
         pairingManager = session.pairingManager
         connectionManager = session.connectionManager
-        layoutManager = session.layoutManager
         captureWidgetAction(intent)
+
+        val appVersionLabel = runCatching {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.0"
 
         setContent {
             CompositionLocalProvider(
@@ -112,490 +133,584 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = DeckDarkBg
                     ) {
-                    val isPairingStoreLoaded by pairingManager.isLoaded.collectAsStateWithLifecycle()
-                    val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) ScreenState.CONTROL_DECK else ScreenState.DISCOVERY
-                    var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
-                    val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
-                    val pairedDaemonIds by pairingManager.pairedDaemonIds.collectAsStateWithLifecycle()
-                    val isSearching by discoveryService.isSearching.collectAsStateWithLifecycle()
-                    val connectionStatus by connectionManager.status.collectAsStateWithLifecycle()
-                    val connectedHost by connectionManager.connectedHost.collectAsStateWithLifecycle()
-                    val liveMetrics by connectionManager.liveMetrics.collectAsStateWithLifecycle()
-                    val obsState by connectionManager.obsState.collectAsStateWithLifecycle()
-                    val discordState by connectionManager.discordState.collectAsStateWithLifecycle()
-                    val syncedChunksCount by connectionManager.syncedChunksCount.collectAsStateWithLifecycle()
-                    val lastSavedRecording by connectionManager.lastSavedRecording.collectAsStateWithLifecycle()
-                    val micLevel by connectionManager.micLevel.collectAsStateWithLifecycle()
-                    val micGain by connectionManager.micGain.collectAsStateWithLifecycle()
-                    val micSourceMode by connectionManager.micSourceMode.collectAsStateWithLifecycle()
-                    val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsStateWithLifecycle()
-                    val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
-                    val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
-                    val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
-                    val audioBridgeState by connectionManager.audioBridgeState.collectAsStateWithLifecycle()
-                    val isProjectionActive by connectionManager.isProjectionActive.collectAsStateWithLifecycle()
-                    val micError by connectionManager.micError.collectAsStateWithLifecycle()
-                    val cameraState by connectionManager.cameraState.collectAsStateWithLifecycle()
-                    val isCameraStreaming by connectionManager.isCameraStreaming.collectAsStateWithLifecycle()
-                    val isCameraTorchEnabled by connectionManager.isCameraTorchEnabled.collectAsStateWithLifecycle()
-                    val cameraLensFacing by connectionManager.cameraLensFacing.collectAsStateWithLifecycle()
-                    val cameraZoomRatio by connectionManager.cameraZoomRatio.collectAsStateWithLifecycle()
-                    val cameraError by connectionManager.cameraError.collectAsStateWithLifecycle()
-                    val tiles by remember { mutableStateOf(layoutManager.getTiles()) }
-                    val filterManager = remember { NotificationFilterManager.getInstance(this@MainActivity) }
-                    val isNotifMasterEnabled by filterManager.masterEnabled.collectAsStateWithLifecycle()
-                    val blockedPackages by filterManager.blockedPackages.collectAsStateWithLifecycle()
-                    val isClipboardSyncEnabled by session.clipboardSyncManager.isSyncEnabled.collectAsStateWithLifecycle()
-                    val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
-                    val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
-                    val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
-                    val adbWirelessState by connectionManager.adbWirelessState.collectAsStateWithLifecycle()
-                    val screenShareState by connectionManager.screenShareState.collectAsStateWithLifecycle()
-                    val screenShareParams by session.screenSharePrefs.params.collectAsStateWithLifecycle()
-                    val hasAdbPermission by session.wirelessAdbManager.hasPermission.collectAsStateWithLifecycle()
-                    val isAdbEnabledOnDevice by session.wirelessAdbManager.isEnabledOnDevice.collectAsStateWithLifecycle()
-                    val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
-                    var isNotifAccessGranted by remember {
-                        mutableStateOf(DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity))
-                    }
-                    var showNotifFilterSheet by rememberSaveable { mutableStateOf(false) }
+                        val pairingStoreState by pairingManager.storeState.collectAsStateWithLifecycle()
+                        val isPairingStoreLoaded by pairingManager.isLoaded.collectAsStateWithLifecycle()
+                        val pairedDecks = pairingStoreState.pairedDecks
+                        val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
+                        val isSearching by discoveryService.isSearching.collectAsStateWithLifecycle()
+                        val connectionStatus by connectionManager.status.collectAsStateWithLifecycle()
+                        val connectedHost by connectionManager.connectedHost.collectAsStateWithLifecycle()
+                        val liveMetrics by connectionManager.liveMetrics.collectAsStateWithLifecycle()
+                        val discordState by connectionManager.discordState.collectAsStateWithLifecycle()
+                        val isMicLive by session.isMicLive.collectAsStateWithLifecycle()
+                        val micGain by connectionManager.micGain.collectAsStateWithLifecycle()
+                        val isNoiseSuppressionEnabled by connectionManager.isNoiseSuppressionEnabled.collectAsStateWithLifecycle()
+                        val isEchoCancellationEnabled by connectionManager.isEchoCancellationEnabled.collectAsStateWithLifecycle()
+                        val isNoiseGateEnabled by connectionManager.isNoiseGateEnabled.collectAsStateWithLifecycle()
+                        val audioRoutingState by connectionManager.audioRoutingState.collectAsStateWithLifecycle()
+                        val audioBridgeState by connectionManager.audioBridgeState.collectAsStateWithLifecycle()
+                        val isProjectionActive by connectionManager.isProjectionActive.collectAsStateWithLifecycle()
+                        val micError by connectionManager.micError.collectAsStateWithLifecycle()
+                        val isCameraStreaming by connectionManager.isCameraStreaming.collectAsStateWithLifecycle()
+                        val isCameraTorchEnabled by connectionManager.isCameraTorchEnabled.collectAsStateWithLifecycle()
+                        val cameraLensFacing by connectionManager.cameraLensFacing.collectAsStateWithLifecycle()
+                        val cameraZoomRatio by connectionManager.cameraZoomRatio.collectAsStateWithLifecycle()
+                        val cameraError by connectionManager.cameraError.collectAsStateWithLifecycle()
 
-                    // Scope FLAG_KEEP_SCREEN_ON strictly to active camera streaming/blackout states
-                    LaunchedEffect(isCameraStreaming) {
-                        if (isCameraStreaming) {
-                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                    }
+                        val filterManager = remember { NotificationFilterManager.getInstance(this@MainActivity) }
+                        val isNotifMasterEnabled by filterManager.masterEnabled.collectAsStateWithLifecycle()
+                        val ignoreOngoingNotifications by filterManager.ignoreOngoing.collectAsStateWithLifecycle()
+                        val privacyModeNotifications by filterManager.privacyMode.collectAsStateWithLifecycle()
+                        val blockedPackages by filterManager.blockedPackages.collectAsStateWithLifecycle()
 
-                    LaunchedEffect(micError) {
-                        micError?.let { message ->
-                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                            connectionManager.clearMicError()
-                        }
-                    }
+                        val isClipboardSyncEnabled by session.clipboardSyncManager.isSyncEnabled.collectAsStateWithLifecycle()
+                        val skipSensitiveClipboard by session.clipboardSyncManager.skipSensitive.collectAsStateWithLifecycle()
+                        val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
+                        val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
+                        val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
 
-                    LaunchedEffect(cameraError) {
-                        cameraError?.let { message ->
-                            Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                        }
-                    }
+                        val adbWirelessState by connectionManager.adbWirelessState.collectAsStateWithLifecycle()
+                        val screenShareState by connectionManager.screenShareState.collectAsStateWithLifecycle()
+                        val screenShareParams by session.screenSharePrefs.params.collectAsStateWithLifecycle()
+                        val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
 
-                    val cameraPermissionLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.RequestPermission()
-                    ) { isGranted ->
-                        if (isGranted) {
-                            connectionManager.startCamera(this@MainActivity)
-                        } else {
-                            Toast.makeText(this@MainActivity, "Camera permission required for Virtual Camera", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                        val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) AppScreen.CONTROL else AppScreen.HOME
+                        var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
+                        var previousRoot by rememberSaveable { mutableStateOf(initialScreen) }
+                        var isBlackoutMode by rememberSaveable { mutableStateOf(false) }
 
-                    val recordAudioLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.RequestPermission()
-                    ) { isGranted ->
-                        if (isGranted) {
-                            DeckService.setMic(this@MainActivity, true)
-                        } else {
-                            Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                        val settingsListState = rememberLazyListState()
+                        var installedApps by remember { mutableStateOf<List<NotificationAppEntry>>(emptyList()) }
+                        var isLoadingApps by remember { mutableStateOf(true) }
 
-                    val mediaProjectionLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.StartActivityForResult()
-                    ) { result ->
-                        val data = result.data
-                        if (result.resultCode == Activity.RESULT_OK && data != null) {
-                            DeckService.grantProjection(this@MainActivity, result.resultCode, data)
-                        } else {
-                            Toast.makeText(this@MainActivity, "Audio capture permission denied", Toast.LENGTH_SHORT).show()
+                        LaunchedEffect(Unit) {
+                            installedApps = InstalledAppsLoader.loadApps(this@MainActivity)
+                            isLoadingApps = false
                         }
-                    }
 
-                    LaunchedEffect(pendingWidgetAction) {
-                        val action = pendingWidgetAction ?: return@LaunchedEffect
-                        pendingWidgetAction = null
-                        if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
-                            Toast.makeText(this@MainActivity, "Connecting to desktop…", Toast.LENGTH_SHORT).show()
-                            session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
-                            return@LaunchedEffect
+                        val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+                        val coroutineScope = rememberCoroutineScope()
+
+                        fun navigateTo(target: AppScreen) {
+                            if (currentScreen == AppScreen.HOME || currentScreen == AppScreen.CONTROL) {
+                                previousRoot = currentScreen
+                            }
+                            currentScreen = target
+                            coroutineScope.launch { drawerState.close() }
                         }
-                        when (action) {
-                            DeckActionsWidgetProvider.ACTIVITY_ACTION_MIC_ON -> {
-                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                    DeckService.setMic(this@MainActivity, true)
-                                } else {
-                                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+
+                        fun navigateBack() {
+                            when {
+                                drawerState.isOpen -> coroutineScope.launch { drawerState.close() }
+                                currentScreen == AppScreen.APP_NOTIFICATIONS ||
+                                    currentScreen == AppScreen.UPDATES ||
+                                    currentScreen == AppScreen.ABOUT -> {
+                                    currentScreen = AppScreen.SETTINGS
                                 }
-                            }
-                            DeckActionsWidgetProvider.ACTIVITY_ACTION_CAMERA_ON -> {
-                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                    connectionManager.startCamera(this@MainActivity)
-                                } else {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                }
-                            }
-                        }
-                    }
-
-                    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.RequestPermission()
-                    ) { }
-
-                    val requestNotificationPermissionIfNeeded = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                            ContextCompat.checkSelfPermission(
-                                this@MainActivity,
-                                Manifest.permission.POST_NOTIFICATIONS
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }
-
-                    LaunchedEffect(Unit) {
-                        val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                        val savedGain = prefs.getFloat("mic_gain", 1.5f)
-                        val savedMode = prefs.getString("mic_mode", MicSourceMode.MIC.name) ?: MicSourceMode.MIC.name
-                        val savedNS = prefs.getBoolean("mic_ns", true)
-                        val savedAEC = prefs.getBoolean("mic_aec", true)
-                        val savedGate = prefs.getBoolean("mic_gate", true)
-
-                        connectionManager.setMicGain(savedGain)
-                        try {
-                            connectionManager.setMicSourceMode(MicSourceMode.valueOf(savedMode))
-                        } catch (_: Exception) {}
-                        connectionManager.setNoiseSuppression(savedNS)
-                        connectionManager.setEchoCancellation(savedAEC)
-                        connectionManager.setNoiseGate(savedGate)
-
-                        val loadedPairingState = pairingManager.awaitLoaded()
-                        val paired = loadedPairingState.pairedDecks.firstOrNull()
-                        if (paired != null) {
-                            if (currentScreen == ScreenState.DISCOVERY) {
-                                currentScreen = ScreenState.CONTROL_DECK
-                            }
-                            if (connectionStatus == ConnectionStatus.DISCONNECTED) {
-                                requestNotificationPermissionIfNeeded()
-                                session.connect(paired)
-                            }
-                        }
-                    }
-
-                    LaunchedEffect(connectionStatus) {
-                        when (connectionStatus) {
-                            ConnectionStatus.CONNECTED -> {
-                                currentScreen = ScreenState.CONTROL_DECK
-                            }
-                            ConnectionStatus.AUTH_FAILED -> {
-                                if (currentScreen != ScreenState.PAIRING) {
-                                    Toast.makeText(this@MainActivity, "Authentication failed. Re-pair device.", Toast.LENGTH_LONG).show()
-                                    currentScreen = ScreenState.DISCOVERY
-                                }
-                            }
-                            ConnectionStatus.DISCONNECTED -> {
-                                if (currentScreen != ScreenState.PAIRING && (connectionManager.isUserDisconnected || (isPairingStoreLoaded && pairingManager.getPairedDecks().isEmpty()))) {
-                                    currentScreen = ScreenState.DISCOVERY
-                                }
-                            }
-                            else -> {}
-                        }
-                    }
-
-                    when (currentScreen) {
-                        ScreenState.DISCOVERY -> {
-                            DiscoveryScreen(
-                                decks = decks,
-                                pairedDaemonIds = pairedDaemonIds,
-                                isSearching = isSearching,
-                                onRefresh = {
-                                    discoveryService.stopDiscovery()
-                                    discoveryService.startDiscovery()
-                                },
-                                onOpenQrScanner = {
-                                    currentScreen = ScreenState.PAIRING
-                                },
-                                onConnectToDeck = { deck ->
-                                    val paired = pairingManager.getPairedDecks().find { it.daemonId == deck.daemonId }
-                                    if (paired != null) {
-                                        val updated = paired.copy(lastKnownEndpoint = deck.endpoint)
-                                        pairingManager.updatePairedDeck(updated)
-                                        requestNotificationPermissionIfNeeded()
-                                        session.connect(updated)
-                                        currentScreen = ScreenState.CONTROL_DECK
-                                    } else {
-                                        currentScreen = ScreenState.PAIRING
-                                    }
-                                }
-                            )
-                        }
-
-                        ScreenState.PAIRING -> {
-                            PairingScreen(
-                                connectionStatus = connectionStatus,
-                                lastErrorMessage = lastErrorMessage,
-                                onBack = {
+                                currentScreen == AppScreen.SCAN -> {
                                     connectionManager.disconnect()
-                                    currentScreen = ScreenState.DISCOVERY
-                                },
-                                onCancelPairing = {
-                                    connectionManager.disconnect()
-                                },
-                                onPairSuccess = { payload ->
-                                    val pairedDeck = PairedDeck(
-                                        daemonId = payload.daemonId,
-                                        deviceName = payload.deviceName,
-                                        lastKnownEndpoint = payload.endpoint,
-                                        certFingerprintSha256 = payload.certFingerprintSha256
-                                    )
-                                    session.connect(
-                                        deck = pairedDeck,
-                                        isPairing = true,
-                                        pairingToken = payload.pairingToken
-                                    )
+                                    currentScreen = previousRoot
                                 }
-                            )
+                                currentScreen == AppScreen.SETTINGS || currentScreen == AppScreen.REQUEST_FEATURE -> {
+                                    currentScreen = previousRoot
+                                }
+                                else -> finish()
+                            }
                         }
 
-                        ScreenState.CONTROL_DECK -> {
-                            DeckScreen(
-                                connectedHost = connectedHost,
-                                connectionStatus = connectionStatus,
-                                liveMetrics = liveMetrics,
-                                obsState = obsState,
-                                tiles = tiles,
-                                onTriggerAction = { action, callback ->
-                                    connectionManager.sendCommand(action) { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onKillProcess = { pid, callback ->
-                                    connectionManager.killProcess(pid) { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onSetObsScene = { scene, callback ->
-                                    connectionManager.setObsScene(scene) { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onToggleObsRecord = { callback ->
-                                    connectionManager.toggleObsRecord { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onToggleObsVirtualCam = { callback ->
-                                    connectionManager.toggleObsVirtualCam { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onToggleObsWindow = { callback ->
-                                    connectionManager.toggleObsWindow { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onToggleObsSource = { scene, itemId, enabled, callback ->
-                                    connectionManager.toggleObsSource(scene, itemId, enabled) { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                discordState = discordState,
-                                syncedChunksCount = syncedChunksCount,
-                                lastSavedRecording = lastSavedRecording,
-                                micLevel = micLevel,
-                                micGain = micGain,
-                                onSetMicGain = { newGain ->
-                                    connectionManager.setMicGain(newGain)
-                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                                    prefs.edit().putFloat("mic_gain", newGain).apply()
-                                },
-                                micSourceMode = micSourceMode,
-                                onSetMicSourceMode = { newMode ->
-                                    connectionManager.setMicSourceMode(newMode)
-                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                                    prefs.edit().putString("mic_mode", newMode.name).apply()
-                                },
-                                isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
-                                onSetNoiseSuppression = { enabled ->
-                                    connectionManager.setNoiseSuppression(enabled)
-                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                                    prefs.edit().putBoolean("mic_ns", enabled).apply()
-                                },
-                                isEchoCancellationEnabled = isEchoCancellationEnabled,
-                                onSetEchoCancellation = { enabled ->
-                                    connectionManager.setEchoCancellation(enabled)
-                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                                    prefs.edit().putBoolean("mic_aec", enabled).apply()
-                                },
-                                isNoiseGateEnabled = isNoiseGateEnabled,
-                                onSetNoiseGate = { enabled ->
-                                    connectionManager.setNoiseGate(enabled)
-                                    val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
-                                    prefs.edit().putBoolean("mic_gate", enabled).apply()
-                                },
-                                onToggleDiscordRecord = { callback ->
-                                    connectionManager.toggleDiscordRecord { result ->
-                                        callback(result.success, result.message)
-                                    }
-                                },
-                                onToggleDiscordMic = { callback ->
+                        // Scope FLAG_KEEP_SCREEN_ON strictly to active camera streaming/blackout states
+                        LaunchedEffect(isCameraStreaming) {
+                            if (isCameraStreaming) {
+                                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
+                        }
+
+                        LaunchedEffect(micError) {
+                            micError?.let { message ->
+                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                                connectionManager.clearMicError()
+                            }
+                        }
+
+                        LaunchedEffect(cameraError) {
+                            cameraError?.let { message ->
+                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                            }
+                        }
+
+                        val cameraPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) { isGranted ->
+                            if (isGranted) {
+                                connectionManager.startCamera(this@MainActivity)
+                            } else {
+                                Toast.makeText(this@MainActivity, "Camera permission required for Virtual Camera", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        val recordAudioLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) { isGranted ->
+                            if (isGranted) {
+                                DeckService.setMic(this@MainActivity, true)
+                            } else {
+                                Toast.makeText(this@MainActivity, "Microphone permission required for Phone Mic", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        val mediaProjectionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.StartActivityForResult()
+                        ) { result ->
+                            val data = result.data
+                            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                                DeckService.grantProjection(this@MainActivity, result.resultCode, data)
+                            } else {
+                                Toast.makeText(this@MainActivity, "Audio capture permission denied", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        val requestProjectionPermission = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
+                            } else {
+                                Toast.makeText(this@MainActivity, "Phone → PC audio requires Android 10+", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+
+                        LaunchedEffect(pendingWidgetAction) {
+                            val action = pendingWidgetAction ?: return@LaunchedEffect
+                            pendingWidgetAction = null
+                            if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
+                                Toast.makeText(this@MainActivity, "Connecting to desktop…", Toast.LENGTH_SHORT).show()
+                                session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
+                                return@LaunchedEffect
+                            }
+                            when (action) {
+                                DeckActionsWidgetProvider.ACTIVITY_ACTION_MIC_ON -> {
                                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        val turningOn = !session.isMicLive.value
-                                        DeckService.setMic(this@MainActivity, turningOn)
-                                        callback(true, if (turningOn) "Starting microphone…" else "Microphone off")
+                                        DeckService.setMic(this@MainActivity, true)
                                     } else {
                                         recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
-                                },
-                                audioRoutingState = audioRoutingState,
-                                onToggleAutoAudioRoute = {
-                                    connectionManager.toggleAutoAudioRouting()
-                                },
-                                onRouteAudioNow = {
-                                    connectionManager.routeToBluetoothNow()
-                                },
-                                audioBridgeState = audioBridgeState,
-                                isProjectionActive = isProjectionActive,
-                                onSelectBridgeDirection = { dir ->
-                                    if (dir == "off") {
-                                        connectionManager.stopAudioBridge()
-                                    } else {
-                                        connectionManager.startAudioBridge(dir)
-                                    }
-                                },
-                                onToggleAutoBridge = { enabled ->
-                                    connectionManager.setAudioBridgeMode(autoEnabled = enabled)
-                                },
-                                onToggleMutePcSpeakers = { mute ->
-                                    connectionManager.setAudioBridgeMode(
-                                        autoEnabled = audioBridgeState.autoEnabled,
-                                        mutePcSpeakers = mute
-                                    )
-                                },
-                                onRequestProjectionPermission = {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                        val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                        mediaProjectionLauncher.launch(mgr.createScreenCaptureIntent())
-                                    } else {
-                                        Toast.makeText(this@MainActivity, "Phone → PC audio requires Android 10+", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                cameraState = cameraState,
-                                isCameraStreaming = isCameraStreaming,
-                                isCameraTorchEnabled = isCameraTorchEnabled,
-                                cameraLensFacing = cameraLensFacing,
-                                cameraZoomRatio = cameraZoomRatio,
-                                cameraError = cameraError,
-                                onToggleCamera = {
+                                }
+                                DeckActionsWidgetProvider.ACTIVITY_ACTION_CAMERA_ON -> {
                                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                        connectionManager.toggleCamera(this@MainActivity)
+                                        connectionManager.startCamera(this@MainActivity)
                                     } else {
                                         cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                     }
-                                },
-                                onToggleCameraTorch = { connectionManager.toggleCameraTorch() },
-                                onSwitchCameraLens = { connectionManager.switchCameraLens(this@MainActivity) },
-                                onSetCameraZoom = { zoom -> connectionManager.setCameraZoom(zoom) },
-                                onClearCameraError = { connectionManager.clearCameraError() },
-                                isNotificationSyncEnabled = isNotifMasterEnabled,
-                                isNotificationPermissionGranted = isNotifAccessGranted,
-                                blockedNotificationsCount = blockedPackages.size,
-                                onToggleNotificationSync = { filterManager.setMasterEnabled(it) },
-                                onOpenNotificationFilterSheet = { showNotifFilterSheet = true },
-                                isClipboardSyncEnabled = isClipboardSyncEnabled,
-                                lastSyncedClipboardText = lastSyncedClipboardText,
-                                lastSyncedClipboardTimestamp = lastSyncedClipboardTimestamp,
-                                lastSyncedClipboardDirection = lastSyncedClipboardDirection,
-                                onToggleClipboardSync = { session.clipboardSyncManager.toggleSync() },
-                                onPushClipboard = { session.clipboardSyncManager.readAndSendCurrentClipboard() },
-                                onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },
-                                isBatteryOptimizationExempt = isBatteryOptimizationExempt,
-                                onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
-                                adbWirelessState = adbWirelessState,
-                                screenShareState = screenShareState,
-                                screenShareParams = screenShareParams,
-                                hasAdbPermission = hasAdbPermission,
-                                isAdbEnabledOnDevice = isAdbEnabledOnDevice,
-                                onConnectWirelessAdb = {
-                                    session.enableAndConnectWirelessAdb { success, message ->
-                                        runOnUiThread {
-                                            if (!success && message.isNotBlank()) {
-                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                                onDisconnectWirelessAdb = {
-                                    session.disconnectWirelessAdb { success, message ->
-                                        runOnUiThread {
-                                            if (!success && message.isNotBlank()) {
-                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                                onPairWirelessAdb = { code ->
-                                    session.pairWirelessAdb(code) { success, message ->
-                                        runOnUiThread {
-                                            Toast.makeText(
-                                                this@MainActivity,
-                                                if (success) message else message.ifBlank { "Pairing failed" },
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                        }
-                                    }
-                                },
-                                onStartScreenShare = {
-                                    session.startScreenShare(screenShareParams) { success, message ->
-                                        runOnUiThread {
-                                            if (!success && message.isNotBlank()) {
-                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                                onStopScreenShare = {
-                                    session.stopScreenShare { success, message ->
-                                        runOnUiThread {
-                                            if (!success && message.isNotBlank()) {
-                                                Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                    }
-                                },
-                                onSelectScreenPreset = { preset -> session.screenSharePrefs.selectPreset(preset) },
-                                onUpdateScreenFlags = { audio, stayAwake, turnScreenOff, viewOnly, newDisplay ->
-                                    session.screenSharePrefs.updateFlags(
-                                        audio = audio,
-                                        stayAwake = stayAwake,
-                                        turnScreenOff = turnScreenOff,
-                                        viewOnly = viewOnly,
-                                        newDisplay = newDisplay
-                                    )
-                                },
-                                onOpenDeveloperOptions = { session.wirelessAdbManager.openDeveloperOptions() },
-                                onDisconnect = {
-                                    session.disconnect()
-                                    currentScreen = ScreenState.DISCOVERY
                                 }
-                            )
+                            }
+                        }
 
-                            if (showNotifFilterSheet) {
-                                NotificationFilterSheet(
-                                    filterManager = filterManager,
-                                    onDismiss = {
-                                        showNotifFilterSheet = false
-                                        isNotifAccessGranted = DeckNotificationListenerService.isNotificationAccessGranted(this@MainActivity)
+                        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.RequestPermission()
+                        ) { }
+
+                        val requestNotificationPermissionIfNeeded = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    this@MainActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+
+                        LaunchedEffect(Unit) {
+                            val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                            val savedGain = prefs.getFloat("mic_gain", 1.5f)
+                            val savedMode = prefs.getString("mic_mode", MicSourceMode.MIC.name) ?: MicSourceMode.MIC.name
+                            val savedNS = prefs.getBoolean("mic_ns", true)
+                            val savedAEC = prefs.getBoolean("mic_aec", true)
+                            val savedGate = prefs.getBoolean("mic_gate", true)
+
+                            connectionManager.setMicGain(savedGain)
+                            try {
+                                connectionManager.setMicSourceMode(MicSourceMode.valueOf(savedMode))
+                            } catch (_: Exception) {}
+                            connectionManager.setNoiseSuppression(savedNS)
+                            connectionManager.setEchoCancellation(savedAEC)
+                            connectionManager.setNoiseGate(savedGate)
+
+                            val loadedPairingState = pairingManager.awaitLoaded()
+                            val paired = loadedPairingState.pairedDecks.firstOrNull()
+                            if (paired != null) {
+                                if (currentScreen == AppScreen.HOME) {
+                                    currentScreen = AppScreen.CONTROL
+                                    previousRoot = AppScreen.CONTROL
+                                }
+                                if (connectionStatus == ConnectionStatus.DISCONNECTED) {
+                                    requestNotificationPermissionIfNeeded()
+                                    session.connect(paired)
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(connectionStatus) {
+                            when (connectionStatus) {
+                                ConnectionStatus.CONNECTED -> {
+                                    previousRoot = AppScreen.CONTROL
+                                    if (currentScreen == AppScreen.HOME || currentScreen == AppScreen.SCAN) {
+                                        currentScreen = AppScreen.CONTROL
                                     }
-                                )
+                                }
+                                ConnectionStatus.AUTH_FAILED -> {
+                                    if (currentScreen != AppScreen.SCAN) {
+                                        Toast.makeText(this@MainActivity, "Authentication failed. Re-pair device.", Toast.LENGTH_LONG).show()
+                                        previousRoot = AppScreen.HOME
+                                        currentScreen = AppScreen.HOME
+                                    }
+                                }
+                                ConnectionStatus.DISCONNECTED -> {
+                                    val stayOnSubScreen = currentScreen in setOf(
+                                        AppScreen.SCAN,
+                                        AppScreen.SETTINGS,
+                                        AppScreen.APP_NOTIFICATIONS,
+                                        AppScreen.UPDATES,
+                                        AppScreen.ABOUT,
+                                        AppScreen.REQUEST_FEATURE
+                                    )
+                                    if (!stayOnSubScreen && (connectionManager.isUserDisconnected || (isPairingStoreLoaded && pairingManager.getPairedDecks().isEmpty()))) {
+                                        previousRoot = AppScreen.HOME
+                                        currentScreen = AppScreen.HOME
+                                    }
+                                }
+                                else -> {}
+                            }
+                        }
+
+                        if (isBlackoutMode && isCameraStreaming) {
+                            CameraBlackoutOverlay(
+                                isTorchEnabled = isCameraTorchEnabled,
+                                onToggleTorch = { connectionManager.toggleCameraTorch() },
+                                onExit = { isBlackoutMode = false }
+                            )
+                        } else {
+                            val drawerGesturesEnabled = currentScreen != AppScreen.ABOUT && currentScreen != AppScreen.UPDATES
+
+                            BackHandler(
+                                enabled = drawerState.isOpen || (currentScreen != AppScreen.HOME && currentScreen != AppScreen.CONTROL)
+                            ) {
+                                navigateBack()
+                            }
+
+                            ModalNavigationDrawer(
+                                drawerState = drawerState,
+                                gesturesEnabled = drawerGesturesEnabled,
+                                scrimColor = Color.Black.copy(alpha = 0.6f),
+                                drawerContent = {
+                                    MConnectDrawerContent(
+                                        onPairNewDevice = { navigateTo(AppScreen.SCAN) },
+                                        onRequestFeature = { navigateTo(AppScreen.REQUEST_FEATURE) },
+                                        onOpenSettings = { navigateTo(AppScreen.SETTINGS) }
+                                    )
+                                }
+                            ) {
+                                val openMenu: () -> Unit = { coroutineScope.launch { drawerState.open() } }
+
+                                when (currentScreen) {
+                                    AppScreen.HOME -> {
+                                        HomeScreen(
+                                            pairedDecks = pairedDecks,
+                                            discoveredDecks = decks,
+                                            isSearching = isSearching,
+                                            connectionStatus = connectionStatus,
+                                            onOpenMenu = openMenu,
+                                            onOpenScan = { navigateTo(AppScreen.SCAN) },
+                                            onRefresh = {
+                                                discoveryService.stopDiscovery()
+                                                discoveryService.startDiscovery()
+                                            },
+                                            onConnectSavedDeck = { saved, liveMatch ->
+                                                val target = if (liveMatch != null && liveMatch.endpoint.isNotBlank()) {
+                                                    saved.copy(lastKnownEndpoint = liveMatch.endpoint).also {
+                                                        pairingManager.updatePairedDeck(it)
+                                                    }
+                                                } else {
+                                                    saved
+                                                }
+                                                requestNotificationPermissionIfNeeded()
+                                                session.connect(target)
+                                                previousRoot = AppScreen.CONTROL
+                                                currentScreen = AppScreen.CONTROL
+                                            }
+                                        )
+                                    }
+
+                                    AppScreen.CONTROL -> {
+                                        ControlScreen(
+                                            connectedHost = connectedHost,
+                                            liveMetrics = liveMetrics,
+                                            isMicActive = isMicLive || discordState?.isMicActive == true,
+                                            isCameraStreaming = isCameraStreaming,
+                                            isScreenShareActive = screenShareState.active,
+                                            isDiscordRecording = discordState?.isRecording == true,
+                                            isWirelessAdbConnected = adbWirelessState.connected,
+                                            audioBridgeState = audioBridgeState,
+                                            isProjectionActive = isProjectionActive,
+                                            lastSyncedClipboardText = lastSyncedClipboardText,
+                                            lastSyncedClipboardTimestamp = lastSyncedClipboardTimestamp,
+                                            lastSyncedClipboardDirection = lastSyncedClipboardDirection,
+                                            onOpenMenu = openMenu,
+                                            onDisconnect = {
+                                                session.disconnect()
+                                                previousRoot = AppScreen.HOME
+                                                currentScreen = AppScreen.HOME
+                                            },
+                                            onToggleMic = {
+                                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                                    DeckService.setMic(this@MainActivity, !session.isMicLive.value)
+                                                } else {
+                                                    recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                }
+                                            },
+                                            onToggleCamera = {
+                                                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                                    connectionManager.toggleCamera(this@MainActivity)
+                                                } else {
+                                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                                }
+                                            },
+                                            onToggleScreenShare = {
+                                                if (screenShareState.active) {
+                                                    session.stopScreenShare { ok, msg ->
+                                                        if (!ok && msg.isNotBlank()) {
+                                                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                                                        }
+                                                    }
+                                                } else {
+                                                    session.startScreenShare(screenShareParams) { ok, msg ->
+                                                        if (!ok && msg.isNotBlank()) {
+                                                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onToggleRecord = {
+                                                connectionManager.toggleDiscordRecord { result ->
+                                                    if (!result.success && result.message.isNotBlank()) {
+                                                        runOnUiThread { Toast.makeText(this@MainActivity, result.message, Toast.LENGTH_SHORT).show() }
+                                                    }
+                                                }
+                                            },
+                                            onSendClipboard = {
+                                                session.clipboardSyncManager.readAndSendCurrentClipboard { _, msg ->
+                                                    if (msg.isNotBlank()) {
+                                                        runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                                                    }
+                                                }
+                                            },
+                                            onCycleAudioBridge = {
+                                                when (audioBridgeState.activeDirection) {
+                                                    "off" -> connectionManager.startAudioBridge("pc_to_phone")
+                                                    "pc_to_phone" -> {
+                                                        connectionManager.startAudioBridge("phone_to_pc")
+                                                        if (!isProjectionActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                            requestProjectionPermission()
+                                                        }
+                                                    }
+                                                    else -> connectionManager.stopAudioBridge()
+                                                }
+                                            },
+                                            onRequestProjectionPermission = requestProjectionPermission,
+                                            onToggleWirelessAdb = {
+                                                if (adbWirelessState.connected) {
+                                                    session.disconnectWirelessAdb { ok, msg ->
+                                                        if (!ok && msg.isNotBlank()) {
+                                                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                                                        }
+                                                    }
+                                                } else {
+                                                    session.enableAndConnectWirelessAdb { ok, msg ->
+                                                        if (!ok && msg.isNotBlank()) {
+                                                            runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onVolumeUp = { connectionManager.sendCommand("audio_volume_up") },
+                                            onVolumeDown = { connectionManager.sendCommand("audio_volume_down") },
+                                            onToggleMute = { connectionManager.sendCommand("audio_mute_toggle") },
+                                            onKillProcess = { pid, callback ->
+                                                connectionManager.killProcess(pid) { result ->
+                                                    callback(result.success, result.message)
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    AppScreen.SCAN -> {
+                                        PairingScreen(
+                                            connectionStatus = connectionStatus,
+                                            lastErrorMessage = lastErrorMessage,
+                                            onOpenMenu = openMenu,
+                                            onBack = { navigateBack() },
+                                            onCancelPairing = { connectionManager.disconnect() },
+                                            onPairSuccess = { payload ->
+                                                val pairedDeck = PairedDeck(
+                                                    daemonId = payload.daemonId,
+                                                    deviceName = payload.deviceName,
+                                                    lastKnownEndpoint = payload.endpoint,
+                                                    certFingerprintSha256 = payload.certFingerprintSha256
+                                                )
+                                                session.connect(
+                                                    deck = pairedDeck,
+                                                    isPairing = true,
+                                                    pairingToken = payload.pairingToken
+                                                )
+                                            }
+                                        )
+                                    }
+
+                                    AppScreen.SETTINGS -> {
+                                        SettingsScreen(
+                                            appVersionLabel = appVersionLabel,
+                                            isBatteryOptimizationExempt = isBatteryOptimizationExempt,
+                                            onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
+                                            autoAudioRoutingEnabled = audioRoutingState.enabled,
+                                            onToggleAutoAudioRouting = { enabled ->
+                                                connectionManager.toggleAutoAudioRouting(enabled)
+                                            },
+                                            mutePcSpeakers = audioBridgeState.mutePcSpeakers,
+                                            onToggleMutePcSpeakers = { mute ->
+                                                connectionManager.setAudioBridgeMode(
+                                                    autoEnabled = audioBridgeState.autoEnabled,
+                                                    mutePcSpeakers = mute
+                                                )
+                                            },
+                                            autoBridgeEnabled = audioBridgeState.autoEnabled,
+                                            onToggleAutoBridge = { enabled ->
+                                                connectionManager.setAudioBridgeMode(autoEnabled = enabled)
+                                            },
+                                            micGain = micGain,
+                                            onSetMicGain = { newGain ->
+                                                connectionManager.setMicGain(newGain)
+                                                getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                                    .edit().putFloat("mic_gain", newGain).apply()
+                                            },
+                                            isNoiseSuppressionEnabled = isNoiseSuppressionEnabled,
+                                            onSetNoiseSuppression = { enabled ->
+                                                connectionManager.setNoiseSuppression(enabled)
+                                                getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("mic_ns", enabled).apply()
+                                            },
+                                            isEchoCancellationEnabled = isEchoCancellationEnabled,
+                                            onSetEchoCancellation = { enabled ->
+                                                connectionManager.setEchoCancellation(enabled)
+                                                getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("mic_aec", enabled).apply()
+                                            },
+                                            isNoiseGateEnabled = isNoiseGateEnabled,
+                                            onSetNoiseGate = { enabled ->
+                                                connectionManager.setNoiseGate(enabled)
+                                                getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
+                                                    .edit().putBoolean("mic_gate", enabled).apply()
+                                            },
+                                            isCameraStreaming = isCameraStreaming,
+                                            cameraLensFacing = cameraLensFacing,
+                                            onSelectCameraLens = { desiredFacing ->
+                                                if (desiredFacing != cameraLensFacing) {
+                                                    connectionManager.switchCameraLens(this@MainActivity)
+                                                }
+                                            },
+                                            isCameraTorchEnabled = isCameraTorchEnabled,
+                                            onToggleCameraTorch = { connectionManager.toggleCameraTorch() },
+                                            cameraZoomRatio = cameraZoomRatio,
+                                            onSetCameraZoom = { zoom -> connectionManager.setCameraZoom(zoom) },
+                                            onEnterBlackoutMode = { isBlackoutMode = true },
+                                            screenShareParams = screenShareParams,
+                                            onSelectScreenPreset = { preset -> session.screenSharePrefs.selectPreset(preset) },
+                                            onUpdateScreenAudio = { audio ->
+                                                session.screenSharePrefs.updateFlags(audio = audio)
+                                            },
+                                            onUpdateScreenTurnOff = { turnOff ->
+                                                session.screenSharePrefs.updateFlags(turnScreenOff = turnOff)
+                                            },
+                                            onUpdateScreenStayAwake = { stayAwake ->
+                                                session.screenSharePrefs.updateFlags(stayAwake = stayAwake)
+                                            },
+                                            onPairWirelessAdb = { code ->
+                                                session.pairWirelessAdb(code) { success, message ->
+                                                    runOnUiThread {
+                                                        Toast.makeText(
+                                                            this@MainActivity,
+                                                            if (success) message else message.ifBlank { "Pairing failed" },
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                }
+                                            },
+                                            onOpenDeveloperOptions = { session.wirelessAdbManager.openDeveloperOptions() },
+                                            isClipboardSyncEnabled = isClipboardSyncEnabled,
+                                            onSetClipboardSyncEnabled = { enabled ->
+                                                session.clipboardSyncManager.setSyncEnabled(enabled)
+                                            },
+                                            skipSensitiveClipboard = skipSensitiveClipboard,
+                                            onSetSkipSensitiveClipboard = { skip ->
+                                                session.clipboardSyncManager.setSkipSensitive(skip)
+                                            },
+                                            onPushClipboard = { session.clipboardSyncManager.readAndSendCurrentClipboard() },
+                                            onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },
+                                            isNotificationSyncEnabled = isNotifMasterEnabled,
+                                            onSetNotificationSyncEnabled = { filterManager.setMasterEnabled(it) },
+                                            ignoreOngoingNotifications = ignoreOngoingNotifications,
+                                            onSetIgnoreOngoingNotifications = { filterManager.setIgnoreOngoing(it) },
+                                            privacyModeNotifications = privacyModeNotifications,
+                                            onSetPrivacyModeNotifications = { filterManager.setPrivacyMode(it) },
+                                            appNotificationsSummary = if (isLoadingApps) {
+                                                "Choose which apps forward to your PC"
+                                            } else {
+                                                val allowed = installedApps.count { it.packageName !in blockedPackages }
+                                                "$allowed / ${installedApps.size} allowed"
+                                            },
+                                            onOpenAppNotifications = { navigateTo(AppScreen.APP_NOTIFICATIONS) },
+                                            onOpenMenu = openMenu,
+                                            onOpenUpdates = { navigateTo(AppScreen.UPDATES) },
+                                            onOpenAbout = { navigateTo(AppScreen.ABOUT) },
+                                            listState = settingsListState
+                                        )
+                                    }
+
+                                    AppScreen.APP_NOTIFICATIONS -> {
+                                        AppNotificationsScreen(
+                                            installedApps = installedApps,
+                                            isLoadingApps = isLoadingApps,
+                                            blockedNotificationPackages = blockedPackages,
+                                            onToggleNotificationPackage = { filterManager.togglePackage(it) },
+                                            onOpenMenu = openMenu,
+                                            onBack = { navigateBack() }
+                                        )
+                                    }
+
+                                    AppScreen.UPDATES -> {
+                                        UpdatesScreen(
+                                            appVersionLabel = appVersionLabel,
+                                            onBack = { navigateBack() }
+                                        )
+                                    }
+
+                                    AppScreen.ABOUT -> {
+                                        AboutScreen(onBack = { navigateBack() })
+                                    }
+
+                                    AppScreen.REQUEST_FEATURE -> {
+                                        RequestFeatureScreen(
+                                            onOpenMenu = openMenu,
+                                            onBack = { navigateBack() }
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -14,18 +14,25 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -34,14 +41,16 @@ import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import dev.desx.connection.ConnectionStatus
 import dev.desx.pairing.QrPayload
+import dev.desx.ui.components.MConnectTopBar
+import dev.desx.ui.components.TopBarTrailingAction
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PairingScreen(
     connectionStatus: ConnectionStatus = ConnectionStatus.DISCONNECTED,
     lastErrorMessage: String? = null,
+    onOpenMenu: () -> Unit = {},
     onBack: () -> Unit,
     onPairSuccess: (QrPayload) -> Unit,
     onCancelPairing: () -> Unit = {}
@@ -82,18 +91,10 @@ fun PairingScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Pair with Arch Laptop", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+            MConnectTopBar(
+                title = "Pair new device",
+                onOpenMenu = onOpenMenu,
+                trailingAction = TopBarTrailingAction.Back(onClick = onBack)
             )
         },
         containerColor = MaterialTheme.colorScheme.background
@@ -102,24 +103,39 @@ fun PairingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .verticalScroll(rememberScrollState())
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            val promptText = buildAnnotatedString {
+                append("Run ")
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                ) {
+                    append("mconnect pair")
+                }
+                append(" on your PC, then point the camera at the QR code.")
+            }
             Text(
-                text = "Run 'mconnect pair' in your terminal and point the camera at the QR code.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = promptText,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Camera Viewfinder Box
+            // 280dp viewfinder with 190dp accent target frame matching v2 prototype
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.large)
-                    .background(Color.Black, MaterialTheme.shapes.large),
+                    .size(280.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
                 if (hasCameraPermission) {
@@ -141,141 +157,166 @@ fun PairingScreen(
                             }
                         }
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(190.dp)
+                            .border(
+                                width = 3.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                    )
                 } else {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
                         Icon(
-                            Icons.Default.CameraAlt,
+                            imageVector = Icons.Default.CameraAlt,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(44.dp)
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            "Camera permission required",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "Camera permission required",
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                            shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
-                            )
+                            ),
+                            modifier = Modifier.height(48.dp)
                         ) {
-                            Text("Grant Permission")
+                            Text(
+                                text = "Grant permission",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
             }
 
             scanError?.let { err ->
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Icon(
-                        Icons.Default.ErrorOutline,
+                        imageVector = Icons.Default.ErrorOutline,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        err,
+                        text = err,
                         color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodyMedium
+                        fontSize = 14.sp
                     )
                 }
             }
 
             scannedPayload?.let { payload ->
-                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         color = MaterialTheme.colorScheme.primary,
                         strokeWidth = 2.dp
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        "Connecting to ${payload.deviceName}...",
+                        text = "Approve this phone on ${payload.deviceName}…",
                         color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.bodyMedium
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 14.sp
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
                     TextButton(onClick = {
                         scannedPayload = null
                         scanError = null
                         onCancelPairing()
                     }) {
                         Text(
-                            "Cancel",
+                            text = "Cancel",
                             color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.labelLarge
+                            fontSize = 14.sp
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Manual JSON entry button for emulators or testing
+            // Secondary manual JSON entry fallback for emulators or headless testing
             TextButton(onClick = { showManualEntry = !showManualEntry }) {
                 Text(
-                    if (showManualEntry) "Hide Manual Entry" else "Or Paste Pairing JSON Manually",
+                    text = if (showManualEntry) "Hide manual entry" else "Paste pairing JSON manually",
                     color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge
+                    fontSize = 14.sp
                 )
             }
 
             if (showManualEntry) {
-                OutlinedTextField(
-                    value = manualTokenText,
-                    onValueChange = { manualTokenText = it },
-                    placeholder = {
-                        Text(
-                            "Paste payload JSON from terminal",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface
-                    )
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        val parsed = QrPayload.parse(manualTokenText.trim())
-                        parsed.onSuccess { payload ->
-                            if (payload.isExpired) {
-                                scanError = "QR code has expired. Run 'mconnect pair' again."
-                            } else {
-                                scanError = null
-                                scannedPayload = payload
-                                onPairSuccess(payload)
-                            }
-                        }.onFailure {
-                            scanError = "Failed to parse JSON"
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Submit Pairing", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = manualTokenText,
+                        onValueChange = { manualTokenText = it },
+                        placeholder = {
+                            Text(
+                                text = "Paste payload JSON from terminal",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface
+                        )
+                    )
+                    Button(
+                        onClick = {
+                            val parsed = QrPayload.parse(manualTokenText.trim())
+                            parsed.onSuccess { payload ->
+                                if (payload.isExpired) {
+                                    scanError = "QR code has expired. Run 'mconnect pair' again."
+                                } else {
+                                    scanError = null
+                                    scannedPayload = payload
+                                    onPairSuccess(payload)
+                                }
+                            }.onFailure {
+                                scanError = "Failed to parse JSON"
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text(
+                            text = "Submit pairing",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
@@ -287,7 +328,6 @@ fun CameraPreview(
     isScanning: Boolean = true,
     onQrDetected: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }

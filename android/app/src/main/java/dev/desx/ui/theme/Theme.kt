@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 
 private val M3DarkColorScheme = darkColorScheme(
     primary = M3Primary,
-    onPrimary = M3OnPrimary,
+    onPrimary = M3OnAccent,
     primaryContainer = M3PrimaryContainer,
     onPrimaryContainer = M3OnPrimaryContainer,
     secondary = M3Secondary,
@@ -24,22 +24,29 @@ private val M3DarkColorScheme = darkColorScheme(
     onTertiaryContainer = M3OnTertiaryContainer,
     error = M3Error,
     onError = M3OnError,
-    errorContainer = M3ErrorContainer,
+    errorContainer = M3OnError,
     onErrorContainer = M3OnErrorContainer,
     background = M3DarkBg,
     onBackground = M3OnDarkBg,
     surface = M3Surface,
     onSurface = M3OnSurface,
+    surfaceContainerLowest = M3SurfaceContainerLowest,
+    surfaceContainerLow = M3SurfaceContainerLow,
+    surfaceContainer = M3SurfaceContainer,
+    surfaceContainerHigh = M3SurfaceContainerHigh,
+    surfaceContainerHighest = M3SurfaceContainerHighest,
     surfaceVariant = M3SurfaceVariant,
     onSurfaceVariant = M3OnSurfaceVariant,
     outline = M3Outline,
     outlineVariant = M3OutlineVariant,
+    inverseSurface = M3InverseSurface,
+    inverseOnSurface = M3InverseOnSurface,
     scrim = Color(0xFF000000)
 )
 
 @Composable
 fun MConnectTheme(
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -62,6 +69,6 @@ fun MConnectTheme(
 
 @Composable
 fun DesxTheme(
-    dynamicColor: Boolean = true,
+    dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) = MConnectTheme(dynamicColor = dynamicColor, content = content)

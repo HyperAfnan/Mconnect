@@ -30,11 +30,19 @@ val M3OnTertiaryContainer = Color(0xFFFFD8E4)
 val M3DarkBg = Color(0xFF141218)
 val M3OnDarkBg = Color(0xFFE6E0E9)
 val M3Surface = Color(0xFF1D1B20)
+val M3SurfaceContainerLowest = Color(0xFF0F0D13)
+val M3SurfaceContainerLow = Color(0xFF1D1B20)      // s1 — section cards, control cards
+val M3SurfaceContainer = Color(0xFF211F26)         // s2 — saved device card, drawer, update banner
+val M3SurfaceContainerHigh = Color(0xFF2B2930)     // s3 — idle tiles, rows, top-bar action pill, dialog
+val M3SurfaceContainerHighest = Color(0xFF36343B)
 val M3OnSurface = Color(0xFFE6E0E9)
 val M3SurfaceVariant = Color(0xFF2B2930)
 val M3OnSurfaceVariant = Color(0xFFCAC4D0)
-val M3Outline = Color(0xFF49454F)
-val M3OutlineVariant = Color(0xFF36343B)
+val M3Outline = Color(0xFF79747E)
+val M3OutlineVariant = Color(0xFF49454F)
+val M3InverseSurface = Color(0xFFE6E0E9)
+val M3InverseOnSurface = Color(0xFF1D1B20)
+val M3OnAccent = Color(0xFF1D1B20)
 
 // M3 Semantic Status Tokens (Soft pastel tones instead of harsh neons)
 val M3Success = Color(0xFF81C784)
