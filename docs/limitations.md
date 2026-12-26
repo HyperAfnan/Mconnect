@@ -74,7 +74,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 |---|---|---|---|
 | Placeholder launcher icon & non-saveable Compose screen state | Default Android robot icon; rotation may reset `currentScreen` | Reconnect state recovers automatically from `DeckSession` | [#54](https://github.com/HyperAfnan/Mconnect/issues/54) |
 | Unconditional `FLAG_KEEP_SCREEN_ON` & redundant `promoteForeground` calls | Extra battery usage while app stays foregrounded | Background or lock screen when not interacting | [#15](https://github.com/HyperAfnan/Mconnect/issues/15) |
-| D-Bus notification listener does not reconnect on bus restart; Mute App not persisted | Desktop mute rules reset on restart | Re-mute or configure `ignored_packages` in `config.toml` | [#39](https://github.com/HyperAfnan/Mconnect/issues/39), [#40](https://github.com/HyperAfnan/Mconnect/issues/40) |
 | `obs_toggle_window` requires Niri compositor | Returns error outside Niri | Use OBS directly on other compositors | — |
 | `targetSdk` is still `34` | Behind current Android 15/16 targetSdk | Planned upgrade alongside decomposition | [#80](https://github.com/HyperAfnan/Mconnect/issues/80) |
 | Hardware audio test (`test_phone_mic_lifecycle`) is ignored by default | Requires live PipeWire session | Run explicitly with `--ignored` on desktop | — |

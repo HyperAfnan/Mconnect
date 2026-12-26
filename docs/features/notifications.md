@@ -23,7 +23,12 @@ To prevent desktop distraction and notification spam, MConnect provides granular
 5. **Bidirectional Remote Actions:**
    - **Dismiss on Desktop → Dismiss on Phone:** Dismissing or swiping away a notification popup on SwayNC sends a `notification_dismiss` wire event back to Android, clearing the alert on the phone (`cancelNotification`).
    - **Dismiss on Phone → Close on Desktop:** Clearing or swiping away a notification on the phone dispatches `notification_remove`, closing the desktop popup via `CloseNotification`.
-   - **"Mute App" Action on Desktop:** Clicking "Mute App" on a desktop notification automatically adds the application to the phone's blocklist and mutes future alerts.
+   - **"Mute App" Action on Desktop:** Clicking "Mute App" on a desktop notification persists the package into
+     `[notifications].ignored_packages` in `config.toml` (via serialized atomic `Config::update_file()`), enforces it
+     authoritatively on the daemon, and emits `notification_block_package` to Android.
+   - **Supervised D-Bus Connection:** Reuses a single shared `zbus::Connection` across all notification calls and watches
+     `org.freedesktop.DBus.NameOwnerChanged` for `org.freedesktop.Notifications` with `2s → 30s` backoff so restarts of
+     `swaync` / `dms` automatically re-subscribe without restarting `mconnect`.
 6. **Privacy Mode:**
    - Redacts `title` (`""`), `subtext` (`null`), and `body` (`"New notification"`) before transmitting over the wire, so
      desktop popups display only the app name and `"New notification"`.

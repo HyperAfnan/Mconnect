@@ -457,6 +457,21 @@ impl Config {
         }
         Ok(())
     }
+
+    /// Serializes a load-modify-write update to `path` so concurrent subsystems
+    /// (e.g., `audio_router` and `notifications`) never overwrite each other's changes.
+    pub fn update_file<F>(path: &Path, mutate: F) -> Result<(), ConfigError>
+    where
+        F: FnOnce(&mut Config),
+    {
+        static CONFIG_SAVE_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+            std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+        let _guard = CONFIG_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut cfg, resolved_path) = Self::load_or_create(Some(path))?;
+        mutate(&mut cfg);
+        cfg.save_to(&resolved_path)
+    }
 }
 
 #[cfg(test)]
@@ -684,5 +699,40 @@ obs_websocket_password = "super-secret-value"
             };
             assert!(cfg.validate_url().is_err(), "expected error for {bad}");
         }
+    }
+
+    #[test]
+    fn test_config_update_file_preserves_other_sections() {
+        let root = std::env::temp_dir().join(format!("mconnect-upd-cfg-{}", uuid::Uuid::new_v4()));
+        let cfg_path = root.join("config.toml");
+
+        let mut initial = Config::default();
+        initial.server.port = 9123;
+        initial.audio_router.enabled = false;
+        initial.obs.websocket_password = Some("secret-pw".to_string());
+        initial.save_to(&cfg_path).expect("initial save");
+
+        Config::update_file(&cfg_path, |cfg| {
+            cfg.notifications.ignored_packages.push("com.example.muted".to_string());
+        })
+        .expect("update_file should succeed");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let (loaded, _) = Config::load_or_create(Some(&cfg_path)).expect("reload");
+        assert_eq!(loaded.server.port, 9123);
+        assert!(!loaded.audio_router.enabled);
+        assert_eq!(loaded.obs.websocket_password.as_deref(), Some("secret-pw"));
+        assert!(loaded
+            .notifications
+            .ignored_packages
+            .contains(&"com.example.muted".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

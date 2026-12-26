@@ -1,10 +1,21 @@
-use crate::config::ContextRule;
+use crate::config::{Config, ContextRule};
 use crate::protocol::WireMessage;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, Mutex};
+use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
+
+const DBUS_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
+const DBUS_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const NOTIFICATIONS_BUS_NAME: &str = "org.freedesktop.Notifications";
+
+fn next_dbus_backoff(current: Duration) -> Duration {
+    current.saturating_mul(2).min(DBUS_BACKOFF_MAX)
+}
 
 #[zbus::proxy(
     default_service = "org.freedesktop.Notifications",
@@ -41,10 +52,74 @@ pub struct NotificationRouter {
     pub context_rules: Vec<ContextRule>,
     pub timeout_ms: i32,
     pub event_tx: Option<broadcast::Sender<WireMessage>>,
+    pub config_path: Option<PathBuf>,
 }
 
 static ROUTER: std::sync::LazyLock<Arc<Mutex<NotificationRouter>>> =
     std::sync::LazyLock::new(|| Arc::new(Mutex::new(NotificationRouter::default())));
+
+// Separate lock so D-Bus connection establishment never blocks router state reads/writes.
+static DBUS_CONN: std::sync::LazyLock<Mutex<Option<zbus::Connection>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+
+async fn get_or_connect_session_bus() -> Result<zbus::Connection, String> {
+    let mut guard = DBUS_CONN.lock().await;
+    if let Some(conn) = guard.as_ref() {
+        return Ok(conn.clone());
+    }
+    let conn = zbus::Connection::session()
+        .await
+        .map_err(|e| format!("D-Bus session bus unavailable: {e}"))?;
+    *guard = Some(conn.clone());
+    Ok(conn)
+}
+
+async fn clear_cached_session_bus() {
+    let mut guard = DBUS_CONN.lock().await;
+    *guard = None;
+}
+
+async fn get_notifications_proxy() -> Result<NotificationsProxy<'static>, String> {
+    let conn = get_or_connect_session_bus().await?;
+    match NotificationsProxy::new(&conn).await {
+        Ok(proxy) => Ok(proxy),
+        Err(first_err) => {
+            clear_cached_session_bus().await;
+            let fresh = get_or_connect_session_bus().await?;
+            NotificationsProxy::new(&fresh)
+                .await
+                .map_err(|_| format!("Notifications proxy unavailable: {first_err}"))
+        }
+    }
+}
+
+fn persist_ignored_package_sync(path: &std::path::Path, package_name: &str) -> Result<(), String> {
+    let pkg = package_name.to_string();
+    Config::update_file(path, move |cfg| {
+        if !cfg
+            .notifications
+            .ignored_packages
+            .iter()
+            .any(|existing| existing == &pkg)
+        {
+            cfg.notifications.ignored_packages.push(pkg);
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+async fn persist_ignored_package(config_path: Option<PathBuf>, package_name: String) {
+    let Some(path) = config_path else {
+        return;
+    };
+    let res = tokio::task::spawn_blocking(move || persist_ignored_package_sync(&path, &package_name))
+        .await;
+    match res {
+        Ok(Ok(())) => debug!("Persisted muted notification package to config.toml"),
+        Ok(Err(e)) => warn!(error = %e, "Failed to persist muted notification package"),
+        Err(e) => warn!(error = %e, "Join error persisting muted notification package"),
+    }
+}
 
 pub fn matching_desktop_app_ids(rules: &[ContextRule], package_name: &str) -> Vec<String> {
     let mut app_ids = Vec::new();
@@ -60,13 +135,15 @@ pub fn matching_desktop_app_ids(rules: &[ContextRule], package_name: &str) -> Ve
     app_ids
 }
 
-/// Initialize notification router with configuration and wire event broadcaster
+/// Initialize notification router with configuration, config persistence path,
+/// and wire event broadcaster. Returns the supervised D-Bus listener task handle.
 pub async fn init(
     ignored_packages: &[String],
     context_rules: &[ContextRule],
     timeout_ms: i32,
     event_tx: broadcast::Sender<WireMessage>,
-) {
+    config_path: Option<PathBuf>,
+) -> JoinHandle<()> {
     let mut router = ROUTER.lock().await;
     router.ignored_packages.clear();
     for pkg in ignored_packages {
@@ -77,6 +154,7 @@ pub async fn init(
     router.context_rules = context_rules.to_vec();
     router.timeout_ms = timeout_ms;
     router.event_tx = Some(event_tx);
+    router.config_path = config_path;
 
     info!(
         ignored_count = router.ignored_packages.len(),
@@ -84,46 +162,91 @@ pub async fn init(
         timeout_ms = timeout_ms,
         "Notification router initialized"
     );
+    drop(router);
 
-    // Spawn background D-Bus listener for user actions (Dismiss on Phone, Mute App)
+    // Spawn supervised D-Bus listener that reconnects across notification daemon restarts
     tokio::spawn(async move {
-        if let Err(e) = run_dbus_signal_listener().await {
-            warn!(error = %e, "Notification D-Bus signal listener stopped or unavailable");
-        }
-    });
+        run_dbus_supervisor().await;
+    })
 }
 
-/// Spawns D-Bus signal monitoring for desktop interactive actions and closes
-async fn run_dbus_signal_listener() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let connection = match zbus::Connection::session().await {
-        Ok(c) => c,
-        Err(e) => {
-            debug!(error = %e, "D-Bus session bus not available for notification signal listener");
-            return Ok(());
-        }
-    };
+async fn run_dbus_supervisor() {
+    let mut backoff = DBUS_BACKOFF_INITIAL;
 
-    let proxy = NotificationsProxy::new(&connection).await?;
+    loop {
+        match run_dbus_signal_listener().await {
+            Ok(should_reset_backoff) => {
+                if should_reset_backoff {
+                    backoff = DBUS_BACKOFF_INITIAL;
+                }
+            }
+            Err(e) => {
+                warn!(error = %e, retry_in_secs = backoff.as_secs(), "Notification D-Bus listener disconnected");
+                clear_cached_session_bus().await;
+            }
+        }
+
+        tokio::time::sleep(backoff).await;
+        backoff = next_dbus_backoff(backoff);
+    }
+}
+
+/// Subscribes to `org.freedesktop.Notifications` signals on the shared `zbus::Connection`
+/// and watches `org.freedesktop.DBus.NameOwnerChanged` to re-subscribe automatically
+/// whenever the desktop notification daemon (e.g., swaync/dms) restarts.
+async fn run_dbus_signal_listener() -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    use futures_util::StreamExt;
+
+    let connection = get_or_connect_session_bus()
+        .await
+        .map_err(|e| std::io::Error::other(e))?;
+
+    let dbus_proxy = zbus::fdo::DBusProxy::new(&connection).await?;
+    let mut owner_stream = dbus_proxy
+        .receive_name_owner_changed_with_args(&[(0, NOTIFICATIONS_BUS_NAME)])
+        .await?;
+
+    let mut proxy = NotificationsProxy::new(&connection).await?;
     let mut action_stream = proxy.receive_action_invoked().await?;
     let mut close_stream = proxy.receive_notification_closed().await?;
 
-    info!("Listening for desktop notification actions and closures on D-Bus");
-
-    use futures_util::StreamExt;
+    info!("Listening for desktop notification actions and closures on shared D-Bus connection");
 
     loop {
         tokio::select! {
-            Some(signal) = action_stream.next() => {
+            owner_opt = owner_stream.next() => {
+                let Some(signal) = owner_opt else {
+                    clear_cached_session_bus().await;
+                    return Err("D-Bus NameOwnerChanged stream ended".into());
+                };
+                if let Ok(args) = signal.args() {
+                    let new_owner = args.new_owner();
+                    if new_owner.is_some() {
+                        info!("Notification daemon owner changed; re-subscribing to D-Bus signals");
+                        proxy = NotificationsProxy::new(&connection).await?;
+                        action_stream = proxy.receive_action_invoked().await?;
+                        close_stream = proxy.receive_notification_closed().await?;
+                    } else {
+                        debug!("Notification daemon left session bus; awaiting restart");
+                    }
+                }
+            }
+            action_opt = action_stream.next() => {
+                let Some(signal) = action_opt else {
+                    clear_cached_session_bus().await;
+                    return Ok(true);
+                };
                 if let Ok(args) = signal.args() {
                     let id = args.id;
                     let action = args.action_key;
                     debug!(id = id, action = action, "Desktop notification action invoked");
 
-                    let (maybe_target, maybe_tx) = {
+                    let (maybe_target, maybe_tx, config_path) = {
                         let router = ROUTER.lock().await;
                         (
                             router.desktop_id_to_key.get(&id).cloned(),
                             router.event_tx.clone(),
+                            router.config_path.clone(),
                         )
                     };
 
@@ -144,6 +267,7 @@ async fn run_dbus_signal_listener() -> Result<(), Box<dyn std::error::Error + Se
                                     let mut router = ROUTER.lock().await;
                                     router.ignored_packages.insert(pkg.clone());
                                 }
+                                persist_ignored_package(config_path, pkg.clone()).await;
                                 let msg = WireMessage::event(
                                     "notification_block_package",
                                     json!({ "package_name": pkg }),
@@ -156,7 +280,11 @@ async fn run_dbus_signal_listener() -> Result<(), Box<dyn std::error::Error + Se
                     }
                 }
             }
-            Some(signal) = close_stream.next() => {
+            close_opt = close_stream.next() => {
+                let Some(signal) = close_opt else {
+                    clear_cached_session_bus().await;
+                    return Ok(true);
+                };
                 if let Ok(args) = signal.args() {
                     let id = args.id;
                     let reason = args.reason;
@@ -189,11 +317,8 @@ async fn run_dbus_signal_listener() -> Result<(), Box<dyn std::error::Error + Se
                     }
                 }
             }
-            else => break,
         }
     }
-
-    Ok(())
 }
 
 pub const MAX_NOTIF_KEY_BYTES: usize = 512;
@@ -293,26 +418,18 @@ pub async fn post_notification(params: &serde_json::Value) -> Result<String, Str
         };
 
         if let Some(desktop_id) = stale_desktop_id {
-            if let Ok(conn) = zbus::Connection::session().await {
-                if let Ok(proxy) = NotificationsProxy::new(&conn).await {
-                    // CloseNotification emits reason 3 (not user dismissal reason 2),
-                    // so the Android notification remains untouched.
-                    let _ = proxy.close_notification(desktop_id).await;
-                }
+            if let Ok(proxy) = get_notifications_proxy().await {
+                // CloseNotification emits reason 3 (not user dismissal reason 2),
+                // so the Android notification remains untouched.
+                let _ = proxy.close_notification(desktop_id).await;
             }
         }
 
         return Ok("suppressed:context".to_string());
     }
 
-    // Connect to session D-Bus
-    let connection = zbus::Connection::session()
-        .await
-        .map_err(|e| format!("D-Bus session bus unavailable: {}", e))?;
-
-    let proxy = NotificationsProxy::new(&connection)
-        .await
-        .map_err(|e| format!("Notifications proxy unavailable: {}", e))?;
+    // Reuse shared session D-Bus connection
+    let proxy = get_notifications_proxy().await?;
 
     let summary = if title.is_empty() {
         app_name.to_string()
@@ -387,12 +504,10 @@ pub async fn remove_notification(params: &serde_json::Value) -> Result<String, S
     };
 
     if let Some(desktop_id) = maybe_desktop_id {
-        if let Ok(conn) = zbus::Connection::session().await {
-            if let Ok(proxy) = NotificationsProxy::new(&conn).await {
-                let _ = proxy.close_notification(desktop_id).await;
-                info!(key = %key, desktop_id = desktop_id, "Notification closed on desktop");
-                return Ok("closed".to_string());
-            }
+        if let Ok(proxy) = get_notifications_proxy().await {
+            let _ = proxy.close_notification(desktop_id).await;
+            info!(key = %key, desktop_id = desktop_id, "Notification closed on desktop");
+            return Ok("closed".to_string());
         }
     }
 
@@ -456,8 +571,9 @@ async fn run_pairing_notification(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use futures_util::StreamExt;
 
-    let connection = zbus::Connection::session().await?;
-    let proxy = NotificationsProxy::new(&connection).await?;
+    let proxy = get_notifications_proxy()
+        .await
+        .map_err(std::io::Error::other)?;
 
     // Subscribe before Notify so rapid clicks cannot race signal registration.
     let mut action_stream = proxy.receive_action_invoked().await?;
@@ -638,5 +754,33 @@ mod tests {
                 .expect_err("invalid key must be rejected");
             assert!(remove_err.contains("Invalid 'key' length"));
         }
+    }
+
+    #[test]
+    fn test_next_dbus_backoff_caps_at_30s() {
+        assert_eq!(next_dbus_backoff(Duration::from_secs(2)), Duration::from_secs(4));
+        assert_eq!(next_dbus_backoff(Duration::from_secs(16)), Duration::from_secs(30));
+        assert_eq!(next_dbus_backoff(Duration::from_secs(30)), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn test_persist_ignored_package_deduplicates() {
+        let root = std::env::temp_dir().join(format!("mconnect-notif-cfg-{}", uuid::Uuid::new_v4()));
+        let cfg_path = root.join("config.toml");
+        Config::default().save_to(&cfg_path).unwrap();
+
+        persist_ignored_package_sync(&cfg_path, "com.example.noisy").unwrap();
+        persist_ignored_package_sync(&cfg_path, "com.example.noisy").unwrap();
+
+        let (loaded, _) = Config::load_or_create(Some(&cfg_path)).unwrap();
+        let count = loaded
+            .notifications
+            .ignored_packages
+            .iter()
+            .filter(|p| p.as_str() == "com.example.noisy")
+            .count();
+        assert_eq!(count, 1);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
