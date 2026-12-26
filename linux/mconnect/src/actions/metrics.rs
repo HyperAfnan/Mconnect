@@ -80,14 +80,12 @@ pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
                 let _ = event_tx.send(msg);
             }
 
-            // Reconcile first: a slow or hung OBS probe must not delay tearing down
-            // capture that no longer belongs to a voice channel.
             let mut discord = super::discord::detect_discord_state().await;
             if super::discord::reconcile_state(discord.in_vc).await {
                 discord = super::discord::detect_discord_state().await;
             }
 
-            let obs = super::obs::query_obs_state().await;
+            let obs = super::obs::get_cached_obs_state();
             let obs_msg = WireMessage {
                 msg_type: "event".to_string(),
                 id: None,

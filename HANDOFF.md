@@ -1,11 +1,55 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 21:52:47 IST (Live smoke-tested Batches 7–9 on signed `2.4M` R8 APK + `realme RMX3868`; caught & fixed 2 real-hardware bugs in `OpusEncoderWrapper.kt` and `camera.rs` — **all checks passed**)
+2026-12-26 22:02:11 IST (Implemented **Batch 10** `#35`, `#47`, `#89`: supervised event-driven OBS WebSocket v5 client with SHA-256 auth, `2s` timeouts, backoff, flexible `/proc` matching, and async Niri commands — deployed & verified)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007` + live-verified), Batch 8 (`#18`, `#19`, `#30`, `#84`, local `aa704d6` + live-verified), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, local `ae0998f`)**.
-> **Confirmed Open:** Remaining 22 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 10–17 (all `wave:2` bugs cleared!).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, uncommitted)**.
+> **Confirmed Open:** Remaining 19 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 11–17.
+
+## 🎥 Session 2026-12-26 (85) [22:02 IST] — Implemented Batch 10 (`#35`, `#47`, `#89`): Supervised OBS WebSocket v5 Client & Async Niri Focus
+
+**Current State:**
+- Implemented Batch 10 (`#35`, `#47`, `#89`, Linux-only, zero new dependencies, zero wire/Android changes) across `config.rs`, `obs.rs`, `metrics.rs`, `main.rs`, `docs/features/obs-studio.md`, and `docs/limitations.md`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **133 passed, 0 failed, 1 ignored** (`2.00s`; +7 net new OBS/ObsConfig tests).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (**0 clippy warnings in `obs.rs`**; 44 pre-existing bin warnings elsewhere).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`24.77s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service` (`ActiveState=active`, `MainPID=165689`, `RSS=11,348 KiB` / `11.1 MiB`, `MemoryCurrent=11,649,024` B).
+  - Verified log hygiene live with OBS closed: **1 single `WARN` on startup**, repeated backoff retries demoted to `DEBUG`.
+- **Commit/push status:** Uncommitted in working tree on top of `73f3f3d` (`origin/main`).
+
+**Recent Changes:**
+1. **`linux/mconnect/src/config.rs` (`#89`):**
+   - Added `ObsConfig` under `[obs]` (`enabled = true`, `websocket_url = "ws://127.0.0.1:4455"`, optional `websocket_password` with `#[serde(alias = "obs_websocket_password", skip_serializing_if = "Option::is_none")]`).
+   - Added custom `Debug` impl redacting `websocket_password` as `<redacted>`, `validate_url()` / `is_non_loopback_plaintext()`, and Unix `0600` file mode in `Config::save_to()` when a password is set.
+   - Added `test_obs_config_backward_compat_alias_and_debug_redaction` and `test_obs_config_url_validation`.
+2. **`linux/mconnect/src/actions/obs.rs` (`#35`, `#47`, `#89`):**
+   - Replaced ad-hoc 3s unauthenticated WS polling with a single supervised WS v5 task (`spawn_obs_supervisor()`), bounded command queue (`32`), `watch::Sender<ObsState>`, and synchronous `get_cached_obs_state()`.
+   - Enforced strict `2s` connect/handshake/request/send timeouts and `2s → 30s` exponential backoff; resets backoff after initial snapshot (`GetSceneList`); logs state transitions once and demotes repeated identical failures to `debug!`.
+   - Added OBS WS v5 SHA-256 challenge-response auth (`compute_obs_auth()` reusing `sha2` + `discord::encode_base64`), `4009` close-code handling, and clear missing-password error.
+   - Subscribed to `Scenes | Outputs | SceneItems` (`196`): updates `ObsState` + broadcasts `obs_state` immediately on `CurrentProgramSceneChanged`, `SceneListChanged`, `RecordStateChanged`, `VirtualcamStateChanged`, `SceneItemEnableStateChanged`, and scene item list changes, with stale-scene guard on `GetSceneItemList`.
+   - Replaced `comm == "obs"` gate with WS reachability as primary liveness signal + `spawn_blocking` flexible `/proc` fallback (`matches_obs_process()` matching `obs`, `obs64`, `obs-studio`, Flatpak `com.obsproject.Studio`, and OBS AppImages while rejecting `obsidian`/`observer`/`mconnect`).
+   - Replaced blocking `std::process::Command("niri")` with async `tokio::process::Command` (`2s` timeout), graceful non-Niri error messages (`NIRI_SOCKET` check + `ErrorKind::NotFound`), detached OBS launch with `flatpak run com.obsproject.Studio` fallback, and reaper tasks.
+   - Added 7 hermetic unit tests (including mock WS v5 server auth/events/command round-trip, hung-TCP `2s` timeout, missing-password error, flexible matcher, Niri parser, non-Niri error).
+3. **`linux/mconnect/src/actions/metrics.rs` & `main.rs` (`#35`, `#89`):**
+   - Switched `metrics.rs` to zero-I/O `super::obs::get_cached_obs_state()`.
+   - Spawned and aborted `obs_task` alongside `metrics_task`, `audio_router_task`, and `clipboard_task` in `main.rs`.
+4. **Docs:** Updated `docs/features/obs-studio.md` and removed `#35`/`#47`/`#89` from `docs/limitations.md`.
+
+**Decisions & Rationales:**
+- Placed config under `[obs]` (`enabled`, `websocket_url`, `websocket_password`) matching existing section conventions, with `alias = "obs_websocket_password"` for compatibility with `#89`.
+- Reused `sha2` and `discord::encode_base64` instead of adding a new `base64` crate.
+- Always supervises the OBS WS endpoint with `2s → 30s` backoff regardless of `/proc` state so Flatpak/AppImage/wrapped OBS launches are discovered reliably.
+
+**Next Steps:**
+1. Commit Batch 10 locally (`Fixes #35`, `Fixes #47`, `Fixes #89`) when ready.
+2. Start **Tier 3, Batch 11 (`#38`, `#45`, `#91`)**: `process_kill` confirmation dialog + protected process list + non-blocking kill, `sysconf(_SC_PAGESIZE)` for RSS, and close `#91`.
+3. Optional live test against a real OBS instance (with and without WebSocket password auth enabled).
+
+**Known Issues & Blockers:**
+- Live end-to-end test against a real OBS Studio instance was not run in this session (OBS not listening on `4455`); verified via hermetic mock WS v5 server tests + live daemon startup/log check.
+- Remaining 19 non-doc GitHub issues open across Batches 11–17.
 
 ## ✅ Session 2026-12-26 (84) [21:52 IST] — Live Smoke Test Passed + 2 Hardware Hotfixes (`OpusEncoderWrapper.kt` & `camera.rs`)
 

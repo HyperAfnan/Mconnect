@@ -34,6 +34,92 @@ pub struct Config {
     pub screen_share: ScreenShareConfig,
     #[serde(default)]
     pub audio_router: AudioRouterConfig,
+    #[serde(default)]
+    pub obs: ObsConfig,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObsConfig {
+    #[serde(default = "default_obs_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_obs_websocket_url")]
+    pub websocket_url: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "obs_websocket_password"
+    )]
+    pub websocket_password: Option<String>,
+}
+
+impl std::fmt::Debug for ObsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ObsConfig")
+            .field("enabled", &self.enabled)
+            .field("websocket_url", &self.websocket_url)
+            .field(
+                "websocket_password",
+                &self.websocket_password.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+fn default_obs_enabled() -> bool {
+    true
+}
+
+fn default_obs_websocket_url() -> String {
+    "ws://127.0.0.1:4455".to_string()
+}
+
+impl Default for ObsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_obs_enabled(),
+            websocket_url: default_obs_websocket_url(),
+            websocket_password: None,
+        }
+    }
+}
+
+impl ObsConfig {
+    /// Validates the configured OBS WebSocket URL scheme and authority.
+    pub fn validate_url(&self) -> Result<(), String> {
+        let trimmed = self.websocket_url.trim();
+        let rest = if let Some(r) = trimmed.strip_prefix("ws://") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("wss://") {
+            r
+        } else {
+            return Err(format!(
+                "Invalid OBS WebSocket URL '{}' (must start with ws:// or wss://)",
+                trimmed
+            ));
+        };
+        let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+        if authority.is_empty() || authority.contains(char::is_whitespace) {
+            return Err(format!(
+                "Invalid OBS WebSocket URL '{}' (missing or malformed host)",
+                trimmed
+            ));
+        }
+        Ok(())
+    }
+
+    /// Returns true if a plaintext `ws://` URL targets a non-loopback host.
+    pub fn is_non_loopback_plaintext(&self) -> bool {
+        let Some(rest) = self.websocket_url.trim().strip_prefix("ws://") else {
+            return false;
+        };
+        let authority = rest.split(&['/', '?', '#'][..]).next().unwrap_or("");
+        let host = if let Some(bracketed) = authority.strip_prefix('[') {
+            bracketed.split(']').next().unwrap_or("")
+        } else {
+            authority.split(':').next().unwrap_or("")
+        };
+        !matches!(host, "127.0.0.1" | "::1" | "localhost")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -350,14 +436,17 @@ impl Config {
             uuid::Uuid::new_v4().simple()
         );
         let temp_path = path.with_file_name(temp_name);
-        let write_res = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)
-            .and_then(|mut f| {
-                f.write_all(toml_string.as_bytes())?;
-                f.sync_all()
-            });
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if self.obs.websocket_password.is_some() {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let write_res = opts.open(&temp_path).and_then(|mut f| {
+            f.write_all(toml_string.as_bytes())?;
+            f.sync_all()
+        });
         if let Err(e) = write_res {
             let _ = fs::remove_file(&temp_path);
             return Err(ConfigError::Io(e));
@@ -513,5 +602,87 @@ view_only = true
         assert!(!loaded.audio_router.enabled);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_obs_config_backward_compat_alias_and_debug_redaction() {
+        let minimal: Config = toml::from_str("").expect("Empty config uses obs defaults");
+        assert!(minimal.obs.enabled);
+        assert_eq!(minimal.obs.websocket_url, "ws://127.0.0.1:4455");
+        assert!(minimal.obs.websocket_password.is_none());
+
+        // Serialized default omits websocket_password
+        let default_toml = toml::to_string(&minimal).expect("Serialize default config");
+        assert!(!default_toml.contains("websocket_password"));
+
+        // Alias `obs_websocket_password` works
+        let with_alias: Config = toml::from_str(
+            r#"
+[obs]
+enabled = true
+websocket_url = "ws://127.0.0.1:4455"
+obs_websocket_password = "super-secret-value"
+"#,
+        )
+        .expect("Deserialize obs alias");
+        assert_eq!(
+            with_alias.obs.websocket_password.as_deref(),
+            Some("super-secret-value")
+        );
+
+        // Debug redacts password
+        let dbg = format!("{:?}", with_alias.obs);
+        assert!(!dbg.contains("super-secret-value"));
+        assert!(dbg.contains("<redacted>"));
+
+        // Round-trip via save_to enforces 0600 on Unix when password is set
+        let root = std::env::temp_dir().join(format!("mconnect-obs-cfg-{}", uuid::Uuid::new_v4()));
+        let cfg_path = root.join("config.toml");
+        with_alias.save_to(&cfg_path).expect("save_to should succeed");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let (loaded, _) = Config::load_or_create(Some(&cfg_path)).expect("reload should succeed");
+        assert_eq!(loaded.obs, with_alias.obs);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_obs_config_url_validation() {
+        assert!(ObsConfig::default().validate_url().is_ok());
+        assert!(!ObsConfig::default().is_non_loopback_plaintext());
+
+        let wss = ObsConfig {
+            websocket_url: "wss://obs.example.com:4455".to_string(),
+            ..Default::default()
+        };
+        assert!(wss.validate_url().is_ok());
+        assert!(!wss.is_non_loopback_plaintext());
+
+        let lan_ws = ObsConfig {
+            websocket_url: "ws://192.168.1.50:4455".to_string(),
+            ..Default::default()
+        };
+        assert!(lan_ws.validate_url().is_ok());
+        assert!(lan_ws.is_non_loopback_plaintext());
+
+        let ipv6_loopback = ObsConfig {
+            websocket_url: "ws://[::1]:4455".to_string(),
+            ..Default::default()
+        };
+        assert!(ipv6_loopback.validate_url().is_ok());
+        assert!(!ipv6_loopback.is_non_loopback_plaintext());
+
+        for bad in ["http://127.0.0.1:4455", "ws://", "ws:///path", "not-a-url"] {
+            let cfg = ObsConfig {
+                websocket_url: bad.to_string(),
+                ..Default::default()
+            };
+            assert!(cfg.validate_url().is_err(), "expected error for {bad}");
+        }
     }
 }

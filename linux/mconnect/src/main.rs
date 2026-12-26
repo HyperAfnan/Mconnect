@@ -856,7 +856,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, audio_router_task, clipboard_task) = match server {
+    let (server_task, metrics_task, obs_task, audio_router_task, clipboard_task) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
             actions::wireless_adb::init(event_tx.clone()).await;
@@ -869,6 +869,7 @@ async fn main() -> ExitCode {
                     event_tx.clone(),
                 ).await;
             }
+            let obs_t = actions::obs::spawn_obs_supervisor(config_arc.obs.clone(), event_tx.clone());
             let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx.clone()));
             actions::audio_router::set_config_persistence(
                 config_path.clone(),
@@ -889,9 +890,9 @@ async fn main() -> ExitCode {
             };
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), Some(ar_task), clip_task)
+            (Some(s_task), Some(m_task), obs_t, Some(ar_task), clip_task)
         }
-        None => (None, None, None, None),
+        None => (None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -940,6 +941,9 @@ async fn main() -> ExitCode {
         task.abort();
     }
     if let Some(task) = metrics_task {
+        task.abort();
+    }
+    if let Some(task) = obs_task {
         task.abort();
     }
     if let Some(task) = audio_router_task {
