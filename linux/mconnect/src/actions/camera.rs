@@ -153,6 +153,10 @@ pub async fn broadcast_camera_state() {
     }
 }
 
+fn is_virtual_v4l2_sysfs_path(canonical_device_path: &Path) -> bool {
+    canonical_device_path.starts_with("/sys/devices/virtual/video4linux")
+}
+
 fn is_loopback_device_name(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
     lower.contains("virtual") || lower.contains("loopback") || lower.contains("dummy video")
@@ -274,18 +278,24 @@ fn is_verified_loopback_node(dev_path: &str) -> Result<String, String> {
             dev_path
         ));
     }
-    let name = read_device_name(dev_path).ok_or_else(|| {
+    let dev_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Invalid preferred_device '{}'", dev_path))?;
+    let sys_node_path = format!("/sys/class/video4linux/{dev_name}");
+    let canonical_dev = fs::canonicalize(&sys_node_path).map_err(|_| {
         format!(
-            "Device '{}' has no V4L2 sysfs name; refusing non-loopback node",
+            "Device '{}' has no V4L2 sysfs entry; refusing non-loopback node",
             dev_path
         )
     })?;
-    if !is_loopback_device_name(&name) {
+    if !is_virtual_v4l2_sysfs_path(&canonical_dev) {
         return Err(format!(
-            "Rejected preferred_device '{}' ('{}'): not a v4l2loopback virtual camera device",
-            dev_path, name
+            "Rejected preferred_device '{}': not a virtual v4l2loopback device",
+            dev_path
         ));
     }
+    let name = read_device_name(dev_path).unwrap_or_else(|| "Virtual Camera".to_string());
     Ok(name)
 }
 
@@ -729,6 +739,16 @@ mod tests {
         assert!(validate_preferred_device_path("video10").is_err());
         assert!(validate_preferred_device_path("/dev/video10a").is_err());
         assert!(validate_preferred_device_path("/dev/sda").is_err());
+    }
+
+    #[test]
+    fn test_is_virtual_v4l2_sysfs_path() {
+        assert!(is_virtual_v4l2_sysfs_path(Path::new(
+            "/sys/devices/virtual/video4linux/video10"
+        )));
+        assert!(!is_virtual_v4l2_sysfs_path(Path::new(
+            "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-6/1-6:1.0/video4linux/video4"
+        )));
     }
 
     #[test]

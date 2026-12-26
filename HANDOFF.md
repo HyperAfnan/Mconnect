@@ -1,11 +1,34 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 21:40:27 IST (Implemented Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`) — Wireless ADB & Screen Sharing hardening; uncommitted on top of `aa704d6`, daemon redeployed & live)
+2026-12-26 21:52:47 IST (Live smoke-tested Batches 7–9 on signed `2.4M` R8 APK + `realme RMX3868`; caught & fixed 2 real-hardware bugs in `OpusEncoderWrapper.kt` and `camera.rs` — **all checks passed**)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, local `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, uncommitted, tested & daemon redeployed)**.
-> **Confirmed Open:** Remaining 22 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 10–17 (all `wave:2` bugs done except `#82` PipeWire native arch enhancement!).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007` + live-verified), Batch 8 (`#18`, `#19`, `#30`, `#84`, local `aa704d6` + live-verified), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, local `ae0998f`)**.
+> **Confirmed Open:** Remaining 22 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 10–17 (all `wave:2` bugs cleared!).
+
+## ✅ Session 2026-12-26 (84) [21:52 IST] — Live Smoke Test Passed + 2 Hardware Hotfixes (`OpusEncoderWrapper.kt` & `camera.rs`)
+
+**Current State:**
+- Live smoke-tested Batches 7, 8, and 9 end-to-end on the signed **`2.4M` R8 APK** (`realme RMX3868` / `LBN75TE6ZXMFDAYD`, `lastUpdateTime=2026-12-26 21:52:15`).
+- **Two real-hardware bugs caught on the first pass and fixed immediately:**
+  1. **`linux/mconnect/src/actions/camera.rs` (`#18`):** User's `v4l2loopback` device `/dev/video10` is labeled `"MConnect Camera"` (without `"virtual"`/`"loopback"`), causing fallback to `/dev/video11` (`"OBS Virtual Camera"`). Replaced name-only verification with canonical kernel sysfs check on `/sys/class/video4linux/<name>` resolving under `/sys/devices/virtual/video4linux` (works for any `card_label` while still rejecting physical PCI/USB webcams like `/dev/video4`). Added `test_is_virtual_v4l2_sysfs_path`.
+  2. **`android/app/src/main/java/dev/desx/audio/OpusEncoderWrapper.kt` (`#83`):** `isInitialized.set(true)` ran **after** `encoder.start()`, so the initial 4 `onInputBufferAvailable(0..3)` callbacks were silently dropped, starving all 4 input slots (`Opus input queue full`). Fixed by publishing `handlerThread`/`handler`/`codec` and setting `isInitialized = true` **before** `encoder.start()`, and removing the `!isInitialized` gate inside `onInputBufferAvailable`.
+- **Re-verified live after both fixes:**
+  - **Launch & WSS:** `576ms`, **0 crashes** in crash buffer, auto-reconnected & authenticated over WSS.
+  - **Async Opus Mic (`#20`, `#21`, `#83`):** `Async MediaCodec Opus encoder initialized at 48000 bps`, `onOutputFormatChanged` handled cleanly, 83-byte `csd-0` codec-config buffer skipped, **0 `Opus input queue full` warnings**, **0 PCM fallback frames**, continuous 50 Hz decoded Opus frames on daemon (`chunk_num=0`, `50`, `100`, `150`; `opus_bytes=105–121`, `queued_chunks=1–3`).
+  - **Rapid Mic ON/OFF (`#20`):** Started at `21:52:35.637`, stopped cleanly at `21:52:35.851` with **0 crashes / 0 double-release errors**.
+  - **Virtual Camera (`#18`, `#19`, `#30`, `#84`):** Picked `/dev/video10` (`"MConnect Camera"`, `1920x1080`, `30fps`, `tls=true`), `LifecycleService` bound cleanly, TLS authenticated in `19ms`, `worker_id=2` cleaned up automatically on stop (`active: false`).
+  - **Daemon RSS (`PID 160096`):** **`11.4 MiB`** (`11,676 KiB` RSS after active mic + rapid toggle + camera).
+  - **Cleanup:** Deleted `/tmp/mconnect-release-signed.apk`.
+- **Tests/Builds:** `cargo test --locked`: **126 passed, 0 failed, 1 ignored** (`1.04s`); `cargo build --release --locked`: **0 warnings** (`30.96s`); Android `testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL** (`1m 37s`, `2.4M`).
+
+**Next Steps:**
+1. Push `main` to `origin/main` when ready to auto-close `#20`, `#21`, `#34`, `#83`, `#18`, `#19`, `#30`, `#84`, `#24`, `#25`, `#31`, `#32`, `#33`.
+2. Start planning **Wave 3** (`#35`, `#36`, `#38`–`#47`, plus `#15` and remaining arch issues `#77`–`#80`, `#82`, `#89`–`#91`).
+
+**Known Issues & Blockers:**
+- Remaining 22 non-doc GitHub issues open across Wave 3 & architecture tracks.
 
 ## 📡 Session 2026-12-26 (83) [21:40 IST] — Implemented Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`): Wireless ADB & Screen Sharing Hardening
 

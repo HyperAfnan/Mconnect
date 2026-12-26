@@ -97,7 +97,7 @@ class OpusEncoderWrapper(
 
     private val callback = object : MediaCodec.Callback() {
         override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
-            if (released.get() || !isInitialized.get() || index < 0) return
+            if (released.get() || index < 0) return
             availableInputIndices.addLast(index)
             drainInputOnHandler()
         }
@@ -166,12 +166,15 @@ class OpusEncoderWrapper(
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
             encoder.setCallback(callback, callbackHandler)
             encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            encoder.start()
 
+            // Publish handles and mark initialized BEFORE start() so initial
+            // onInputBufferAvailable(0..N-1) callbacks fired immediately on start
+            // are never dropped and starving the encoder.
             handlerThread = thread
             handler = callbackHandler
             codec = encoder
             isInitialized.set(true)
+            encoder.start()
             Log.i(TAG, "Async MediaCodec Opus encoder initialized at $bitrate bps")
         } catch (e: Exception) {
             Log.w(
