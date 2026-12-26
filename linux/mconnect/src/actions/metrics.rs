@@ -3,9 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::time::Duration;
-use crate::channels::StateWatchers;
-use crate::protocol::WireMessage;
-use tokio::sync::broadcast;
+use crate::app_state::AppState;
+use std::sync::Arc;
 
 use super::processes::{get_top_ram_processes, ProcessTask};
 
@@ -60,12 +59,11 @@ fn parse_meminfo_val(line: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub async fn run_metrics_broadcaster(
-    event_tx: broadcast::Sender<WireMessage>,
-    state_watch: StateWatchers,
-) {
-    super::discord::set_event_broadcaster(event_tx.clone()).await;
-    super::camera::set_state_watcher(state_watch.clone()).await;
+pub async fn run_metrics_broadcaster(app: Arc<AppState>) {
+    let event_tx = app.event_tx().clone();
+    let state_watch = app.state_watch().clone();
+    app.discord.set_event_broadcaster(event_tx.clone()).await;
+    app.camera.set_state_watcher(state_watch.clone()).await;
     let mut interval = tokio::time::interval(Duration::from_secs(3));
     loop {
         interval.tick().await;
@@ -76,9 +74,9 @@ pub async fn run_metrics_broadcaster(
                 state_watch.publish_metrics(metrics);
             }
 
-            let mut discord = super::discord::detect_discord_state().await;
-            if super::discord::reconcile_state(discord.in_vc).await {
-                discord = super::discord::detect_discord_state().await;
+            let mut discord = app.discord.detect_discord_state().await;
+            if app.discord.reconcile_state(discord.in_vc, &app.runtime).await {
+                discord = app.discord.detect_discord_state().await;
             }
             state_watch.publish_discord(discord);
         }

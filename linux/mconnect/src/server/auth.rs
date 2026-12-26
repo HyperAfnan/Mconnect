@@ -146,7 +146,7 @@ pub(super) async fn handle_pair_request(
             .await;
 
         let (notif_decision_tx, notif_decision_rx) = tokio::sync::oneshot::channel::<bool>();
-        let notif_close_tx = crate::actions::notifications::spawn_pairing_notification(
+        let notif_close_tx = state.notifications.spawn_pairing_notification(
             req_id.clone(),
             payload.device_name.clone(),
             peer_addr.ip().to_string(),

@@ -7,7 +7,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
@@ -22,22 +22,65 @@ pub struct DiscordState {
     pub is_mic_active: bool,
 }
 
-static IS_RECORDING: AtomicBool = AtomicBool::new(false);
-static IS_MIC_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Owns all Discord VC recording, phone-mic jitter buffer, Opus decoder, and
+/// PipeWire monitor state explicitly (no global mutable singletons).
+pub struct DiscordService {
+    is_recording: AtomicBool,
+    is_mic_active: AtomicBool,
+    record_child: Mutex<Option<Child>>,
+    mic_stdin: Mutex<Option<ChildStdin>>,
+    mic_module_ids: Mutex<Vec<String>>,
+    pacat_child: Mutex<Option<Child>>,
+    opus_decode_errors: AtomicU64,
+    jitter_buffer: Arc<JitterBuffer>,
+    feeder_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    opus_decoder: Mutex<Option<opus::Decoder>>,
+    mic_chunk_counter: AtomicU64,
+    last_vc_seen_at: std::sync::Mutex<Option<Instant>>,
+    pw_monitor: std::sync::Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>,
+    active_session_id: Mutex<Option<String>>,
+    event_tx: Mutex<Option<tokio::sync::broadcast::Sender<crate::protocol::WireMessage>>>,
+    recording_sessions: std::sync::Mutex<HashMap<String, RecordingSessionState>>,
+    dispatcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
 
-static RECORD_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
+impl Default for DiscordService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DiscordService {
+    pub fn new() -> Self {
+        Self {
+            is_recording: AtomicBool::new(false),
+            is_mic_active: AtomicBool::new(false),
+            record_child: Mutex::new(None),
+            mic_stdin: Mutex::new(None),
+            mic_module_ids: Mutex::new(Vec::new()),
+            pacat_child: Mutex::new(None),
+            opus_decode_errors: AtomicU64::new(0),
+            jitter_buffer: Arc::new(JitterBuffer::new(MIC_FRAME_BYTES, 3, 8)),
+            feeder_abort: Mutex::new(None),
+            opus_decoder: Mutex::new(opus::Decoder::new(48000, opus::Channels::Mono).ok()),
+            mic_chunk_counter: AtomicU64::new(0),
+            last_vc_seen_at: std::sync::Mutex::new(None),
+            pw_monitor: std::sync::Mutex::new(None),
+            active_session_id: Mutex::new(None),
+            event_tx: Mutex::new(None),
+            recording_sessions: std::sync::Mutex::new(HashMap::new()),
+            dispatcher_task: Mutex::new(None),
+        }
+    }
+}
+
+
+
 
 use crate::actions::jitter_buffer::JitterBuffer;
 
-static MIC_STDIN: LazyLock<Arc<Mutex<Option<ChildStdin>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-static MIC_MODULE_IDS: LazyLock<Arc<Mutex<Vec<String>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(Vec::new())));
 
-static PACAT_CHILD: LazyLock<Arc<Mutex<Option<Child>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 /// 20 ms of 48 kHz mono s16le PCM.
 const MIC_FRAME_BYTES: usize = 1920;
@@ -46,109 +89,33 @@ const MIC_FRAME_SAMPLES: usize = 960;
 /// Concealment frame pushed when an Opus packet cannot be decoded.
 static SILENCE_FRAME: [u8; MIC_FRAME_BYTES] = [0u8; MIC_FRAME_BYTES];
 
-static OPUS_DECODE_ERRORS: AtomicU64 = AtomicU64::new(0);
 
-static JITTER_BUFFER: LazyLock<Arc<JitterBuffer>> = LazyLock::new(|| {
-    // 3 chunks prebuffer (60ms), 8 chunks max (160ms)
-    Arc::new(JitterBuffer::new(MIC_FRAME_BYTES, 3, 8))
-});
 
-static FEEDER_ABORT: LazyLock<Arc<Mutex<Option<tokio::task::AbortHandle>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-static OPUS_DECODER: LazyLock<Arc<Mutex<Option<opus::Decoder>>>> = LazyLock::new(|| {
-    let dec = opus::Decoder::new(48000, opus::Channels::Mono).ok();
-    Arc::new(Mutex::new(dec))
-});
 
-static MIC_CHUNK_COUNTER: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(0);
 
 /// How long Discord may report "not in a VC" before capture is torn down.
 /// Discord recreates its recStream on device changes, so a short absence is normal.
 const VC_LEAVE_GRACE: Duration = Duration::from_secs(10);
 
 /// Timestamp of the last poll that saw an active Discord voice channel.
-static LAST_VC_SEEN_AT: LazyLock<std::sync::Mutex<Option<Instant>>> =
-    LazyLock::new(|| std::sync::Mutex::new(None));
 
-fn note_vc_seen() {
-    if let Ok(mut lock) = LAST_VC_SEEN_AT.lock() {
-        *lock = Some(Instant::now());
-    }
-}
 
-fn clear_vc_tracking() {
-    if let Ok(mut lock) = LAST_VC_SEEN_AT.lock() {
-        *lock = None;
-    }
-}
 
-fn vc_absence_elapsed() -> Option<Duration> {
-    LAST_VC_SEEN_AT
-        .lock()
-        .ok()
-        .and_then(|guard| guard.map(|at| at.elapsed()))
-}
+
+
+
 
 fn absence_exceeded_grace(elapsed: Option<Duration>) -> bool {
     elapsed.is_some_and(|elapsed| elapsed >= VC_LEAVE_GRACE)
 }
 
-/// Registers a VC the user was already in when capture started, so leaving shortly
-/// after starting (before the next metrics tick) is still detected.
-async fn note_activity_started() {
-    if detect_discord_state().await.in_vc {
-        note_vc_seen();
-    }
-}
 
-static PW_MONITOR: LazyLock<std::sync::Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>> =
-    LazyLock::new(|| std::sync::Mutex::new(None));
 
-pub fn set_pipewire_monitor(monitor: Arc<super::pipewire_monitor::PipeWireMonitor>) {
-    *PW_MONITOR.lock().unwrap() = Some(monitor);
-}
 
-/// Detects whether Discord is currently in an active voice channel and reads channel title
-pub async fn detect_discord_state() -> DiscordState {
-    // 1. Prefer the live native pipewire-rs graph snapshot (zero subprocess spawns).
-    let pw_vc = PW_MONITOR
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|m| m.discord_in_vc());
 
-    let mut in_vc = false;
-    if let Some(active) = pw_vc {
-        in_vc = active;
-    } else if let Ok(output) = Command::new("pactl").arg("list").arg("source-outputs").output().await {
-        let text = String::from_utf8_lossy(&output.stdout);
-        for block in text.split("Source Output #") {
-            if block.contains("application.process.binary = \"Discord\"")
-                && block.contains("media.name = \"recStream\"")
-                && block.contains("Corked: no")
-            {
-                in_vc = true;
-                break;
-            }
-        }
-    }
 
-    // 2. Fetch active window title from Niri if in VC
-    let channel_title = if in_vc {
-        extract_discord_title().await
-    } else {
-        None
-    };
 
-    DiscordState {
-        in_vc,
-        channel_title,
-        is_recording: IS_RECORDING.load(Ordering::SeqCst),
-        is_mic_active: IS_MIC_ACTIVE.load(Ordering::SeqCst),
-    }
-}
 
 async fn extract_discord_title() -> Option<String> {
     let output = Command::new("niri").arg("msg").arg("windows").output().await.ok()?;
@@ -165,16 +132,9 @@ async fn extract_discord_title() -> Option<String> {
     None
 }
 
-static ACTIVE_SESSION_ID: LazyLock<Arc<Mutex<Option<String>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-static EVENT_TX: LazyLock<Arc<Mutex<Option<tokio::sync::broadcast::Sender<crate::protocol::WireMessage>>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-pub async fn set_event_broadcaster(tx: tokio::sync::broadcast::Sender<crate::protocol::WireMessage>) {
-    let mut lock = EVENT_TX.lock().await;
-    *lock = Some(tx);
-}
+
 
 pub fn encode_base64(data: &[u8]) -> String {
     const CHARSET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -210,12 +170,8 @@ struct RecordingSessionState {
 }
 
 /// Tracks recording sessions, their server-chosen directories, sent digests, and acked chunks.
-static RECORDING_SESSIONS: LazyLock<std::sync::Mutex<HashMap<String, RecordingSessionState>>> =
-    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// JoinHandle for the background chunk dispatcher task of the active recording.
-static DISPATCHER_TASK: LazyLock<Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 /// Resolves the private recordings base directory under `$XDG_STATE_HOME/mconnect/recordings`,
 /// falling back to the private runtime directory when no state directory is available.
@@ -332,8 +288,9 @@ fn validate_session_id(session_id: &str) -> Result<(), String> {
     }
 }
 
-fn register_owned_session(session_id: &str, dir: PathBuf) {
-    if let Ok(mut map) = RECORDING_SESSIONS.lock() {
+impl DiscordService {
+fn register_owned_session(&self, session_id: &str, dir: PathBuf) {
+    if let Ok(mut map) = self.recording_sessions.lock() {
         map.entry(session_id.to_string())
             .or_insert_with(|| RecordingSessionState {
                 dir,
@@ -343,15 +300,15 @@ fn register_owned_session(session_id: &str, dir: PathBuf) {
     }
 }
 
-fn lookup_session_dir(session_id: &str) -> Option<PathBuf> {
-    RECORDING_SESSIONS
+fn lookup_session_dir(&self, session_id: &str) -> Option<PathBuf> {
+    self.recording_sessions
         .lock()
         .ok()
         .and_then(|map| map.get(session_id).map(|s| s.dir.clone()))
 }
 
-fn record_sent_chunk_if_unsent(session_id: &str, chunk_index: usize, sha256_hex: &str) -> bool {
-    if let Ok(mut map) = RECORDING_SESSIONS.lock() {
+fn record_sent_chunk_if_unsent(&self, session_id: &str, chunk_index: usize, sha256_hex: &str) -> bool {
+    if let Ok(mut map) = self.recording_sessions.lock() {
         if let Some(session) = map.get_mut(session_id) {
             if session.sent_chunks.contains_key(&chunk_index)
                 || session.acked_chunks.contains(&chunk_index)
@@ -367,8 +324,8 @@ fn record_sent_chunk_if_unsent(session_id: &str, chunk_index: usize, sha256_hex:
     false
 }
 
-fn remove_owned_session_if_complete(session_id: &str) {
-    if let Ok(mut map) = RECORDING_SESSIONS.lock() {
+fn remove_owned_session_if_complete(&self, session_id: &str) {
+    if let Ok(mut map) = self.recording_sessions.lock() {
         if map
             .get(session_id)
             .is_some_and(|s| s.sent_chunks.is_empty())
@@ -376,6 +333,7 @@ fn remove_owned_session_if_complete(session_id: &str) {
             map.remove(session_id);
         }
     }
+}
 }
 
 fn validate_contained_session_dir(base_dir: &Path, session_dir: &Path) -> Result<PathBuf, String> {
@@ -427,11 +385,12 @@ fn validate_contained_chunk_path(
     Ok(Some(canon_chunk))
 }
 
-fn collect_unsent_chunks(session_id: &str, session_dir: &Path) -> Vec<(usize, PathBuf)> {
+impl DiscordService {
+fn collect_unsent_chunks(&self, session_id: &str, session_dir: &Path) -> Vec<(usize, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(session_dir) else {
         return Vec::new();
     };
-    let (sent, acked) = RECORDING_SESSIONS
+    let (sent, acked) = self.recording_sessions
         .lock()
         .ok()
         .and_then(|map| {
@@ -458,63 +417,11 @@ fn collect_unsent_chunks(session_id: &str, session_dir: &Path) -> Vec<(usize, Pa
     chunks.sort_by_key(|(idx, _)| *idx);
     chunks
 }
-
-async fn emit_recording_chunk_event(
-    session_id: &str,
-    chunk_index: usize,
-    is_last: bool,
-    data_b64: &str,
-    sha256: Option<&str>,
-) {
-    let lock = EVENT_TX.lock().await;
-    if let Some(tx) = lock.as_ref() {
-        let mut data = serde_json::json!({
-            "session_id": session_id,
-            "chunk_index": chunk_index,
-            "is_last": is_last,
-            "data_b64": data_b64,
-        });
-        if let Some(digest) = sha256 {
-            data["sha256"] = serde_json::Value::String(digest.to_string());
-        }
-        let msg = crate::protocol::WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(serde_json::json!({
-                "event_type": "discord_recording_chunk",
-                "data": data,
-            })),
-        };
-        let _ = tx.send(msg);
-    }
 }
 
-/// Reads a chunk file, computes its SHA-256 digest, marks it sent if not already
-/// sent/acked, and broadcasts it to the connected client.
-async fn broadcast_chunk_if_unsent(
-    session_id: &str,
-    chunk_path: &Path,
-    chunk_index: usize,
-    is_last: bool,
-) -> bool {
-    let Ok(bytes) = std::fs::read(chunk_path) else {
-        return false;
-    };
-    let sha256 = compute_sha256_hex(&bytes);
-    if !record_sent_chunk_if_unsent(session_id, chunk_index, &sha256) {
-        return false;
-    }
-    let b64 = encode_base64(&bytes);
-    info!(
-        chunk = chunk_index,
-        is_last = is_last,
-        session = %session_id,
-        bytes = bytes.len(),
-        "Broadcasting recording segment to phone"
-    );
-    emit_recording_chunk_event(session_id, chunk_index, is_last, &b64, Some(&sha256)).await;
-    true
-}
+
+
+
 
 /// Parses `pactl list cards` to locate an ALSA card with an available analog duplex
 /// (or fallback analog input) profile, avoiding any hardcoded PCI bus address.
@@ -672,433 +579,23 @@ fn spawn_vc_ffmpeg(
         .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))
 }
 
-async fn switch_recording_stream(is_phone_mic_active: bool) {
-    if !IS_RECORDING.load(Ordering::SeqCst) {
-        return;
-    }
 
-    let session_id = {
-        let sess_lock = ACTIVE_SESSION_ID.lock().await;
-        match sess_lock.as_ref() {
-            Some(id) => id.clone(),
-            None => return,
-        }
-    };
 
-    let session_dir = match lookup_session_dir(&session_id) {
-        Some(dir) => dir,
-        None => return,
-    };
-    let next_chunk = if let Ok(entries) = std::fs::read_dir(&session_dir) {
-        entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter_map(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .and_then(|s| s.strip_prefix("chunk_"))
-                    .and_then(|s| s.strip_suffix(".opus"))
-                    .and_then(|s| s.parse::<usize>().ok())
-            })
-            .max()
-            .map(|max_idx| max_idx + 1)
-            .unwrap_or(0)
-    } else {
-        0
-    };
 
-    let old_child = {
-        let mut lock = RECORD_CHILD.lock().await;
-        lock.take()
-    };
-    if let Some(child) = old_child {
-        stop_ffmpeg_child(child).await;
-    }
 
-    let mut lock = RECORD_CHILD.lock().await;
-    match spawn_vc_ffmpeg(&session_id, &session_dir, next_chunk, is_phone_mic_active) {
-        Ok(new_child) => {
-            *lock = Some(new_child);
-            info!(session = %session_id, next_chunk = next_chunk, is_phone_mic = is_phone_mic_active, "Switched VC recording stream configuration dynamically");
-        }
-        Err(e) => {
-            warn!(session = %session_id, error = %e, "Failed to switch VC recording stream dynamically");
-        }
-    }
-}
 
-/// Starts recording of Discord VC (segmented 10s chunks synced to phone)
-pub async fn start_vc_record() -> Result<String, String> {
-    let mut lock = RECORD_CHILD.lock().await;
-    if lock.is_some() {
-        return Ok("VC recording is already active".to_string());
-    }
 
-    note_activity_started().await;
 
-    let session_id = generate_session_id();
-    let base_dir = recordings_base_dir();
-    let session_dir = ensure_recordings_session_dir(&base_dir, &session_id)?;
-    register_owned_session(&session_id, session_dir.clone());
 
-    {
-        let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
-        *sess_lock = Some(session_id.clone());
-    }
 
-    info!(session = %session_id, "Starting Discord VC 10-second segmented recording synced to phone");
 
-    ensure_audio_devices().await;
 
-    let is_phone_mic = IS_MIC_ACTIVE.load(Ordering::SeqCst);
-    let child = match spawn_vc_ffmpeg(&session_id, &session_dir, 0, is_phone_mic) {
-        Ok(c) => c,
-        Err(e) => {
-            let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
-            if sess_lock.as_deref() == Some(session_id.as_str()) {
-                *sess_lock = None;
-            }
-            remove_owned_session_if_complete(&session_id);
-            let _ = std::fs::remove_dir(&session_dir);
-            return Err(e);
-        }
-    };
 
-    *lock = Some(child);
-    IS_RECORDING.store(true, Ordering::SeqCst);
-    crate::runtime_state::set_recording_active(true);
 
-    let notif_msg = if is_phone_mic {
-        "Recording Discord VC + Phone Mic (streaming 10s chunks to phone)"
-    } else {
-        "Recording Discord VC only (streaming 10s chunks to phone)"
-    };
 
-    let _ = Command::new("notify-send")
-        .arg("-i").arg("media-record")
-        .arg("MConnect Call Recording")
-        .arg(notif_msg)
-        .spawn();
 
-    // Spawn chunk dispatcher task watching for completed 10s chunks
-    let session_id_clone = session_id.clone();
-    let session_dir_clone = session_dir.clone();
-    let dispatcher_handle = tokio::spawn(async move {
-        let mut next_chunk_to_send = 0usize;
-        while IS_RECORDING.load(Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
-            if !IS_RECORDING.load(Ordering::SeqCst) {
-                break;
-            }
-            let next_target = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send + 1));
-            // When chunk N+1 appears, chunk N is closed and complete
-            if next_target.exists() {
-                let current_chunk = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send));
-                if current_chunk.exists() {
-                    if broadcast_chunk_if_unsent(
-                        &session_id_clone,
-                        &current_chunk,
-                        next_chunk_to_send,
-                        false,
-                    )
-                    .await
-                    {
-                        next_chunk_to_send += 1;
-                    }
-                }
-            }
-        }
-    });
-    {
-        let mut task_lock = DISPATCHER_TASK.lock().await;
-        if let Some(prev) = task_lock.take() {
-            prev.abort();
-        }
-        *task_lock = Some(dispatcher_handle);
-    }
 
-    Ok(format!("Started segmented VC recording (session {})", session_id))
-}
 
-/// Stops active VC recording cleanly and notifies user
-pub async fn stop_vc_record() -> Result<String, String> {
-    stop_vc_record_internal(true).await
-}
-
-/// Stops VC recording. With `sync_to_phone = false` the remaining segments are
-/// kept on the desktop instead of being broadcast to a client that is gone.
-async fn stop_vc_record_internal(sync_to_phone: bool) -> Result<String, String> {
-    let child = {
-        let mut lock = RECORD_CHILD.lock().await;
-        lock.take()
-    };
-    let child = match child {
-        Some(c) => c,
-        None => return Ok("No active recording to stop".to_string()),
-    };
-
-    IS_RECORDING.store(false, Ordering::SeqCst);
-    crate::runtime_state::set_recording_active(false);
-
-    // Finalize ffmpeg gracefully without holding RECORD_CHILD across waits
-    stop_ffmpeg_child(child).await;
-
-    // Wait for the background dispatcher to exit before scanning/finalizing chunks
-    // so the same chunk cannot be broadcast concurrently during shutdown.
-    let dispatcher_handle = {
-        let mut task_lock = DISPATCHER_TASK.lock().await;
-        task_lock.take()
-    };
-    if let Some(handle) = dispatcher_handle {
-        let abort_handle = handle.abort_handle();
-        if tokio::time::timeout(Duration::from_secs(2), handle).await.is_err() {
-            abort_handle.abort();
-        }
-    }
-
-    let session_id = {
-        let mut sess_lock = ACTIVE_SESSION_ID.lock().await;
-        sess_lock.take()
-    };
-
-    let kept_dir = session_id.as_deref().and_then(lookup_session_dir);
-
-    if sync_to_phone {
-        if let Some(session_id) = session_id {
-            if let Some(session_dir) = lookup_session_dir(&session_id) {
-                let unsent = collect_unsent_chunks(&session_id, &session_dir);
-                if !unsent.is_empty() {
-                    let last_pos = unsent.len() - 1;
-                    for (pos, (chunk_idx, file)) in unsent.into_iter().enumerate() {
-                        let is_last = pos == last_pos;
-                        broadcast_chunk_if_unsent(&session_id, &file, chunk_idx, is_last).await;
-                    }
-                } else {
-                    // All chunk files were already sent by the dispatcher; emit a lightweight
-                    // completion marker so Android still runs OggOpusStitcher.
-                    let last_sent_idx = RECORDING_SESSIONS
-                        .lock()
-                        .ok()
-                        .and_then(|map| {
-                            map.get(&session_id).and_then(|s| {
-                                s.sent_chunks
-                                    .keys()
-                                    .chain(s.acked_chunks.iter())
-                                    .copied()
-                                    .max()
-                            })
-                        });
-                    if let Some(last_idx) = last_sent_idx {
-                        info!(session = %session_id, last_chunk = last_idx, "All recording chunks already sent; broadcasting finalization marker");
-                        emit_recording_chunk_event(&session_id, last_idx, true, "", None).await;
-                    } else {
-                        remove_owned_session_if_complete(&session_id);
-                    }
-                }
-            }
-        }
-    }
-
-    let (notif_body, result) = if sync_to_phone {
-        (
-            "Recording finalized and uploaded to phone".to_string(),
-            "Recording stopped and synced to phone",
-        )
-    } else {
-        let dir_label = kept_dir
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| recordings_base_dir().display().to_string());
-        (
-            format!("Recording stopped (phone disconnected) — segments kept in {dir_label}"),
-            "Recording stopped; segments kept on desktop",
-        )
-    };
-
-    let _ = Command::new("notify-send")
-        .arg("-i").arg("document-save")
-        .arg("MConnect Call Recording")
-        .arg(&notif_body)
-        .spawn();
-
-    info!(synced_to_phone = sync_to_phone, "Discord VC recording finalized");
-    Ok(result.to_string())
-}
-
-/// Single reconciliation entry point: stops the phone microphone and/or VC
-/// recording once Discord has reported "not in a VC" for longer than
-/// [`VC_LEAVE_GRACE`]. Returns true when something was actually torn down.
-pub async fn reconcile_state(in_vc: bool) -> bool {
-    if in_vc {
-        note_vc_seen();
-        return false;
-    }
-
-    if !absence_exceeded_grace(vc_absence_elapsed()) {
-        return false;
-    }
-
-    let recording = IS_RECORDING.load(Ordering::SeqCst);
-    let mic_active = IS_MIC_ACTIVE.load(Ordering::SeqCst);
-    if !recording && !mic_active {
-        clear_vc_tracking();
-        return false;
-    }
-
-    warn!(
-        recording = recording,
-        mic_active = mic_active,
-        grace_secs = VC_LEAVE_GRACE.as_secs(),
-        "Discord VC absent past grace period; reconciling capture state"
-    );
-
-    if recording {
-        if let Err(err) = stop_vc_record_internal(true).await {
-            warn!(error = %err, "Failed to stop VC recording during reconciliation");
-        }
-    }
-    if mic_active {
-        if let Err(err) = stop_phone_mic().await {
-            warn!(error = %err, "Failed to stop phone mic during reconciliation");
-        }
-    }
-
-    clear_vc_tracking();
-    true
-}
-
-/// Everything that depends on a connected phone (recordings are streamed to it,
-/// the mic is fed by it) is torn down when the client goes away.
-pub async fn reconcile_client_disconnect() {
-    if IS_RECORDING.load(Ordering::SeqCst) {
-        if let Err(err) = stop_vc_record_internal(false).await {
-            warn!(error = %err, "Failed to stop VC recording after client disconnect");
-        }
-    }
-    if IS_MIC_ACTIVE.load(Ordering::SeqCst) {
-        if let Err(err) = stop_phone_mic().await {
-            warn!(error = %err, "Failed to stop phone mic after client disconnect");
-        }
-    }
-    clear_vc_tracking();
-}
-
-pub async fn handle_chunk_ack(params: &serde_json::Value) -> Result<String, String> {
-    handle_chunk_ack_in_base(&recordings_base_dir(), params).await
-}
-
-async fn handle_chunk_ack_in_base(
-    base_dir: &Path,
-    params: &serde_json::Value,
-) -> Result<String, String> {
-    let session_id = params
-        .get("session_id")
-        .or_else(|| params.get("params").and_then(|p| p.get("session_id")))
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Missing 'session_id' parameter".to_string())?;
-
-    validate_session_id(session_id)?;
-
-    let chunk_index = params
-        .get("chunk_index")
-        .or_else(|| params.get("params").and_then(|p| p.get("chunk_index")))
-        .and_then(|v| v.as_u64())
-        .and_then(|n| usize::try_from(n).ok())
-        .ok_or_else(|| "Missing or invalid 'chunk_index' parameter".to_string())?;
-
-    let provided_sha = params
-        .get("sha256")
-        .or_else(|| params.get("params").and_then(|p| p.get("sha256")))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_ascii_lowercase())
-        .ok_or_else(|| "Missing 'sha256' parameter".to_string())?;
-    if provided_sha.len() != 64
-        || !provided_sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err("Invalid 'sha256' parameter".to_string());
-    }
-
-    // Look up the server-recorded session directory and expected chunk digest;
-    // never construct deletion paths from the raw wire session_id.
-    let session_dir = {
-        let map = RECORDING_SESSIONS
-            .lock()
-            .map_err(|_| "Recording session registry unavailable".to_string())?;
-        let session = map.get(session_id).ok_or_else(|| {
-            format!("Unknown session {}", session_id)
-        })?;
-        if session.acked_chunks.contains(&chunk_index) {
-            return Err(format!(
-                "Chunk {} for session {} already acknowledged",
-                chunk_index, session_id
-            ));
-        }
-        let expected_sha = session.sent_chunks.get(&chunk_index).ok_or_else(|| {
-            format!(
-                "Unknown chunk {} for session {}",
-                chunk_index, session_id
-            )
-        })?;
-        if !constant_time_eq_hex(expected_sha, &provided_sha) {
-            return Err(format!(
-                "SHA-256 mismatch for chunk {} of session {}",
-                chunk_index, session_id
-            ));
-        }
-        session.dir.clone()
-    };
-
-    let canon_session = validate_contained_session_dir(base_dir, &session_dir)?;
-    if let Some(chunk_path) = validate_contained_chunk_path(&canon_session, chunk_index)? {
-        match std::fs::remove_file(&chunk_path) {
-            Ok(()) => {
-                info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk (SHA-256 verified): deleted temporary file from desktop");
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Failed to remove chunk file: {e}")),
-        }
-    }
-
-    if let Ok(mut map) = RECORDING_SESSIONS.lock() {
-        if let Some(session) = map.get_mut(session_id) {
-            session.sent_chunks.remove(&chunk_index);
-            session.acked_chunks.insert(chunk_index);
-        }
-    }
-
-    let is_active_session = {
-        let sess_lock = ACTIVE_SESSION_ID.lock().await;
-        sess_lock.as_deref() == Some(session_id)
-    };
-
-    if !is_active_session {
-        let verified_dir = validate_contained_session_dir(base_dir, &session_dir)?;
-        if let Ok(mut entries) = std::fs::read_dir(&verified_dir) {
-            if entries.next().is_none() {
-                match std::fs::remove_dir(&verified_dir) {
-                    Ok(()) => {
-                        info!(session = %session_id, "All chunks synced and removed; cleaned up temporary desktop session directory");
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        warn!(session = %session_id, error = %e, "Failed to remove empty session directory");
-                    }
-                }
-            }
-        }
-        remove_owned_session_if_complete(session_id);
-    }
-
-    Ok(format!("Chunk {} for session {} acknowledged and removed", chunk_index, session_id))
-}
-
-pub async fn toggle_vc_record() -> Result<String, String> {
-    if IS_RECORDING.load(Ordering::SeqCst) {
-        stop_vc_record().await
-    } else {
-        start_vc_record().await
-    }
-}
 
 fn pacat_pid_file_path() -> PathBuf {
     crate::runtime_state::resolve_secure_runtime_dir().join("mconnect-pacat.pid")
@@ -1242,7 +739,8 @@ async fn has_virtual_mic_nodes() -> bool {
 }
 
 /// Ensures the virtual mic nodes exist, creating them dynamically only if permanent config is absent
-async fn ensure_virtual_mic() -> Result<(), String> {
+impl DiscordService {
+async fn ensure_virtual_mic(&self) -> Result<(), String> {
     if has_virtual_mic_nodes().await {
         debug!("Static MConnect virtual microphone nodes already present");
         return Ok(());
@@ -1286,28 +784,629 @@ async fn ensure_virtual_mic() -> Result<(), String> {
         return Err(format!("Failed to load remap source: {}", remap_mod_id));
     }
 
-    let mut mod_lock = MIC_MODULE_IDS.lock().await;
+    let mut mod_lock = self.mic_module_ids.lock().await;
     mod_lock.clear();
     mod_lock.push(remap_mod_id);
     mod_lock.push(sink_mod_id);
 
     Ok(())
 }
+}
+
+
+
+/// Wire framing for phone-mic binary frames.
+enum WireFrame<'a> {
+    Opus(&'a [u8]),
+    Pcm(&'a [u8]),
+}
+
+/// Splits the 1-byte wire prefix from an audio frame. `0x01` is always Opus and
+/// `0x00` is always prefixed PCM; any other leading byte is legacy un-prefixed PCM.
+fn classify_frame(chunk: &[u8]) -> Option<WireFrame<'_>> {
+    match *chunk.first()? {
+        0x01 if chunk.len() > 1 => Some(WireFrame::Opus(&chunk[1..])),
+        0x00 if chunk.len() > 1 => Some(WireFrame::Pcm(&chunk[1..])),
+        0x01 | 0x00 => None,
+        _ => Some(WireFrame::Pcm(chunk)),
+    }
+}
+
+impl DiscordService {
+fn push_pcm_frame(&self, pcm_data: &[u8]) {
+    let count = self.mic_chunk_counter.fetch_add(1, Ordering::SeqCst);
+    if count % 50 == 0 {
+        let mut sum_squares = 0.0f64;
+        let mut samples = 0usize;
+        for c in pcm_data.chunks_exact(2) {
+            let sample = i16::from_le_bytes([c[0], c[1]]) as f64;
+            sum_squares += sample * sample;
+            samples += 1;
+        }
+        let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
+        info!(chunk_num = count, bytes = pcm_data.len(), queued_chunks = self.jitter_buffer.len(), rms = format!("{:.1}", rms), "Buffered raw PCM phone mic chunk");
+    }
+    self.jitter_buffer.push(pcm_data);
+}
+}
+
+impl DiscordService {
+fn note_vc_seen(&self) {
+    if let Ok(mut lock) = self.last_vc_seen_at.lock() {
+        *lock = Some(Instant::now());
+    }
+}
+
+fn clear_vc_tracking(&self) {
+    if let Ok(mut lock) = self.last_vc_seen_at.lock() {
+        *lock = None;
+    }
+}
+
+fn vc_absence_elapsed(&self) -> Option<Duration> {
+    self.last_vc_seen_at
+        .lock()
+        .ok()
+        .and_then(|guard| guard.map(|at| at.elapsed()))
+}
+
+/// Registers a VC the user was already in when capture started, so leaving shortly
+/// after starting (before the next metrics tick) is still detected.
+async fn note_activity_started(&self) {
+    if self.detect_discord_state().await.in_vc {
+        self.note_vc_seen();
+    }
+}
+
+pub fn set_pipewire_monitor(&self, monitor: Arc<super::pipewire_monitor::PipeWireMonitor>) {
+    *self.pw_monitor.lock().unwrap() = Some(monitor);
+}
+
+/// Detects whether Discord is currently in an active voice channel and reads channel title
+pub async fn detect_discord_state(&self) -> DiscordState {
+    // 1. Prefer the live native pipewire-rs graph snapshot (zero subprocess spawns).
+    let pw_vc = self.pw_monitor
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.discord_in_vc());
+
+    let mut in_vc = false;
+    if let Some(active) = pw_vc {
+        in_vc = active;
+    } else if let Ok(output) = Command::new("pactl").arg("list").arg("source-outputs").output().await {
+        let text = String::from_utf8_lossy(&output.stdout);
+        for block in text.split("Source Output #") {
+            if block.contains("application.process.binary = \"Discord\"")
+                && block.contains("media.name = \"recStream\"")
+                && block.contains("Corked: no")
+            {
+                in_vc = true;
+                break;
+            }
+        }
+    }
+
+    // 2. Fetch active window title from Niri if in VC
+    let channel_title = if in_vc {
+        extract_discord_title().await
+    } else {
+        None
+    };
+
+    DiscordState {
+        in_vc,
+        channel_title,
+        is_recording: self.is_recording.load(Ordering::SeqCst),
+        is_mic_active: self.is_mic_active.load(Ordering::SeqCst),
+    }
+}
+
+pub async fn set_event_broadcaster(&self, tx: tokio::sync::broadcast::Sender<crate::protocol::WireMessage>) {
+    let mut lock = self.event_tx.lock().await;
+    *lock = Some(tx);
+}
+
+async fn emit_recording_chunk_event(&self, 
+    session_id: &str,
+    chunk_index: usize,
+    is_last: bool,
+    data_b64: &str,
+    sha256: Option<&str>,
+) {
+    let lock = self.event_tx.lock().await;
+    if let Some(tx) = lock.as_ref() {
+        let mut data = serde_json::json!({
+            "session_id": session_id,
+            "chunk_index": chunk_index,
+            "is_last": is_last,
+            "data_b64": data_b64,
+        });
+        if let Some(digest) = sha256 {
+            data["sha256"] = serde_json::Value::String(digest.to_string());
+        }
+        let msg = crate::protocol::WireMessage {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(serde_json::json!({
+                "event_type": "discord_recording_chunk",
+                "data": data,
+            })),
+        };
+        let _ = tx.send(msg);
+    }
+}
+
+/// Reads a chunk file, computes its SHA-256 digest, marks it sent if not already
+/// sent/acked, and broadcasts it to the connected client.
+async fn broadcast_chunk_if_unsent(&self, 
+    session_id: &str,
+    chunk_path: &Path,
+    chunk_index: usize,
+    is_last: bool,
+) -> bool {
+    let Ok(bytes) = std::fs::read(chunk_path) else {
+        return false;
+    };
+    let sha256 = compute_sha256_hex(&bytes);
+    if !self.record_sent_chunk_if_unsent(session_id, chunk_index, &sha256) {
+        return false;
+    }
+    let b64 = encode_base64(&bytes);
+    info!(
+        chunk = chunk_index,
+        is_last = is_last,
+        session = %session_id,
+        bytes = bytes.len(),
+        "Broadcasting recording segment to phone"
+    );
+    self.emit_recording_chunk_event(session_id, chunk_index, is_last, &b64, Some(&sha256)).await;
+    true
+}
+
+async fn switch_recording_stream(&self, is_phone_mic_active: bool) {
+    if !self.is_recording.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let session_id = {
+        let sess_lock = self.active_session_id.lock().await;
+        match sess_lock.as_ref() {
+            Some(id) => id.clone(),
+            None => return,
+        }
+    };
+
+    let session_dir = match self.lookup_session_dir(&session_id) {
+        Some(dir) => dir,
+        None => return,
+    };
+    let next_chunk = if let Ok(entries) = std::fs::read_dir(&session_dir) {
+        entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|s| s.strip_prefix("chunk_"))
+                    .and_then(|s| s.strip_suffix(".opus"))
+                    .and_then(|s| s.parse::<usize>().ok())
+            })
+            .max()
+            .map(|max_idx| max_idx + 1)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let old_child = {
+        let mut lock = self.record_child.lock().await;
+        lock.take()
+    };
+    if let Some(child) = old_child {
+        stop_ffmpeg_child(child).await;
+    }
+
+    let mut lock = self.record_child.lock().await;
+    match spawn_vc_ffmpeg(&session_id, &session_dir, next_chunk, is_phone_mic_active) {
+        Ok(new_child) => {
+            *lock = Some(new_child);
+            info!(session = %session_id, next_chunk = next_chunk, is_phone_mic = is_phone_mic_active, "Switched VC recording stream configuration dynamically");
+        }
+        Err(e) => {
+            warn!(session = %session_id, error = %e, "Failed to switch VC recording stream dynamically");
+        }
+    }
+}
+
+/// Starts recording of Discord VC (segmented 10s chunks synced to phone)
+pub async fn start_vc_record(self: &Arc<Self>, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    let mut lock = self.record_child.lock().await;
+    if lock.is_some() {
+        return Ok("VC recording is already active".to_string());
+    }
+
+    self.note_activity_started().await;
+
+    let session_id = generate_session_id();
+    let base_dir = recordings_base_dir();
+    let session_dir = ensure_recordings_session_dir(&base_dir, &session_id)?;
+    self.register_owned_session(&session_id, session_dir.clone());
+
+    {
+        let mut sess_lock = self.active_session_id.lock().await;
+        *sess_lock = Some(session_id.clone());
+    }
+
+    info!(session = %session_id, "Starting Discord VC 10-second segmented recording synced to phone");
+
+    ensure_audio_devices().await;
+
+    let is_phone_mic = self.is_mic_active.load(Ordering::SeqCst);
+    let child = match spawn_vc_ffmpeg(&session_id, &session_dir, 0, is_phone_mic) {
+        Ok(c) => c,
+        Err(e) => {
+            let mut sess_lock = self.active_session_id.lock().await;
+            if sess_lock.as_deref() == Some(session_id.as_str()) {
+                *sess_lock = None;
+            }
+            self.remove_owned_session_if_complete(&session_id);
+            let _ = std::fs::remove_dir(&session_dir);
+            return Err(e);
+        }
+    };
+
+    *lock = Some(child);
+    self.is_recording.store(true, Ordering::SeqCst);
+    runtime.set_recording_active(true);
+
+    let notif_msg = if is_phone_mic {
+        "Recording Discord VC + Phone Mic (streaming 10s chunks to phone)"
+    } else {
+        "Recording Discord VC only (streaming 10s chunks to phone)"
+    };
+
+    let _ = Command::new("notify-send")
+        .arg("-i").arg("media-record")
+        .arg("MConnect Call Recording")
+        .arg(notif_msg)
+        .spawn();
+
+    // Spawn chunk dispatcher task watching for completed 10s chunks
+    let session_id_clone = session_id.clone();
+    let session_dir_clone = session_dir.clone();
+    let svc = Arc::clone(self);
+    let dispatcher_handle = tokio::spawn(async move {
+        let mut next_chunk_to_send = 0usize;
+        while svc.is_recording.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+            if !svc.is_recording.load(Ordering::SeqCst) {
+                break;
+            }
+            let next_target = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send + 1));
+            // When chunk N+1 appears, chunk N is closed and complete
+            if next_target.exists() {
+                let current_chunk = session_dir_clone.join(format!("chunk_{:04}.opus", next_chunk_to_send));
+                if current_chunk.exists() {
+                    if svc.broadcast_chunk_if_unsent(
+                        &session_id_clone,
+                        &current_chunk,
+                        next_chunk_to_send,
+                        false,
+                    )
+                    .await
+                    {
+                        next_chunk_to_send += 1;
+                    }
+                }
+            }
+        }
+    });
+    {
+        let mut task_lock = self.dispatcher_task.lock().await;
+        if let Some(prev) = task_lock.take() {
+            prev.abort();
+        }
+        *task_lock = Some(dispatcher_handle);
+    }
+
+    Ok(format!("Started segmented VC recording (session {})", session_id))
+}
+
+/// Stops active VC recording cleanly and notifies user
+pub async fn stop_vc_record(&self, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    self.stop_vc_record_internal(true, runtime).await
+}
+
+/// Stops VC recording. With `sync_to_phone = false` the remaining segments are
+/// kept on the desktop instead of being broadcast to a client that is gone.
+async fn stop_vc_record_internal(&self, sync_to_phone: bool, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    let child = {
+        let mut lock = self.record_child.lock().await;
+        lock.take()
+    };
+    let child = match child {
+        Some(c) => c,
+        None => return Ok("No active recording to stop".to_string()),
+    };
+
+    self.is_recording.store(false, Ordering::SeqCst);
+    runtime.set_recording_active(false);
+
+    // Finalize ffmpeg gracefully without holding self.record_child across waits
+    stop_ffmpeg_child(child).await;
+
+    // Wait for the background dispatcher to exit before scanning/finalizing chunks
+    // so the same chunk cannot be broadcast concurrently during shutdown.
+    let dispatcher_handle = {
+        let mut task_lock = self.dispatcher_task.lock().await;
+        task_lock.take()
+    };
+    if let Some(handle) = dispatcher_handle {
+        let abort_handle = handle.abort_handle();
+        if tokio::time::timeout(Duration::from_secs(2), handle).await.is_err() {
+            abort_handle.abort();
+        }
+    }
+
+    let session_id = {
+        let mut sess_lock = self.active_session_id.lock().await;
+        sess_lock.take()
+    };
+
+    let kept_dir = session_id.as_deref().and_then(|id| self.lookup_session_dir(id));
+
+    if sync_to_phone {
+        if let Some(session_id) = session_id {
+            if let Some(session_dir) = self.lookup_session_dir(&session_id) {
+                let unsent = self.collect_unsent_chunks(&session_id, &session_dir);
+                if !unsent.is_empty() {
+                    let last_pos = unsent.len() - 1;
+                    for (pos, (chunk_idx, file)) in unsent.into_iter().enumerate() {
+                        let is_last = pos == last_pos;
+                        self.broadcast_chunk_if_unsent(&session_id, &file, chunk_idx, is_last).await;
+                    }
+                } else {
+                    // All chunk files were already sent by the dispatcher; emit a lightweight
+                    // completion marker so Android still runs OggOpusStitcher.
+                    let last_sent_idx = self.recording_sessions
+                        .lock()
+                        .ok()
+                        .and_then(|map| {
+                            map.get(&session_id).and_then(|s| {
+                                s.sent_chunks
+                                    .keys()
+                                    .chain(s.acked_chunks.iter())
+                                    .copied()
+                                    .max()
+                            })
+                        });
+                    if let Some(last_idx) = last_sent_idx {
+                        info!(session = %session_id, last_chunk = last_idx, "All recording chunks already sent; broadcasting finalization marker");
+                        self.emit_recording_chunk_event(&session_id, last_idx, true, "", None).await;
+                    } else {
+                        self.remove_owned_session_if_complete(&session_id);
+                    }
+                }
+            }
+        }
+    }
+
+    let (notif_body, result) = if sync_to_phone {
+        (
+            "Recording finalized and uploaded to phone".to_string(),
+            "Recording stopped and synced to phone",
+        )
+    } else {
+        let dir_label = kept_dir
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| recordings_base_dir().display().to_string());
+        (
+            format!("Recording stopped (phone disconnected) — segments kept in {dir_label}"),
+            "Recording stopped; segments kept on desktop",
+        )
+    };
+
+    let _ = Command::new("notify-send")
+        .arg("-i").arg("document-save")
+        .arg("MConnect Call Recording")
+        .arg(&notif_body)
+        .spawn();
+
+    info!(synced_to_phone = sync_to_phone, "Discord VC recording finalized");
+    Ok(result.to_string())
+}
+
+/// Single reconciliation entry point: stops the phone microphone and/or VC
+/// recording once Discord has reported "not in a VC" for longer than
+/// [`VC_LEAVE_GRACE`]. Returns true when something was actually torn down.
+pub async fn reconcile_state(&self, in_vc: bool, runtime: &crate::runtime_state::RuntimeState) -> bool {
+    if in_vc {
+        self.note_vc_seen();
+        return false;
+    }
+
+    if !absence_exceeded_grace(self.vc_absence_elapsed()) {
+        return false;
+    }
+
+    let recording = self.is_recording.load(Ordering::SeqCst);
+    let mic_active = self.is_mic_active.load(Ordering::SeqCst);
+    if !recording && !mic_active {
+        self.clear_vc_tracking();
+        return false;
+    }
+
+    warn!(
+        recording = recording,
+        mic_active = mic_active,
+        grace_secs = VC_LEAVE_GRACE.as_secs(),
+        "Discord VC absent past grace period; reconciling capture state"
+    );
+
+    if recording {
+        if let Err(err) = self.stop_vc_record_internal(true, runtime).await {
+            warn!(error = %err, "Failed to stop VC recording during reconciliation");
+        }
+    }
+    if mic_active {
+        if let Err(err) = self.stop_phone_mic(runtime).await {
+            warn!(error = %err, "Failed to stop phone mic during reconciliation");
+        }
+    }
+
+    self.clear_vc_tracking();
+    true
+}
+
+/// Everything that depends on a connected phone (recordings are streamed to it,
+/// the mic is fed by it) is torn down when the client goes away.
+pub async fn reconcile_client_disconnect(&self, runtime: &crate::runtime_state::RuntimeState) {
+    if self.is_recording.load(Ordering::SeqCst) {
+        if let Err(err) = self.stop_vc_record_internal(false, runtime).await {
+            warn!(error = %err, "Failed to stop VC recording after client disconnect");
+        }
+    }
+    if self.is_mic_active.load(Ordering::SeqCst) {
+        if let Err(err) = self.stop_phone_mic(runtime).await {
+            warn!(error = %err, "Failed to stop phone mic after client disconnect");
+        }
+    }
+    self.clear_vc_tracking();
+}
+
+pub async fn handle_chunk_ack(&self, params: &serde_json::Value) -> Result<String, String> {
+    self.handle_chunk_ack_in_base(&recordings_base_dir(), params).await
+}
+
+async fn handle_chunk_ack_in_base(&self, 
+    base_dir: &Path,
+    params: &serde_json::Value,
+) -> Result<String, String> {
+    let session_id = params
+        .get("session_id")
+        .or_else(|| params.get("params").and_then(|p| p.get("session_id")))
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing 'session_id' parameter".to_string())?;
+
+    validate_session_id(session_id)?;
+
+    let chunk_index = params
+        .get("chunk_index")
+        .or_else(|| params.get("params").and_then(|p| p.get("chunk_index")))
+        .and_then(|v| v.as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or_else(|| "Missing or invalid 'chunk_index' parameter".to_string())?;
+
+    let provided_sha = params
+        .get("sha256")
+        .or_else(|| params.get("params").and_then(|p| p.get("sha256")))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase())
+        .ok_or_else(|| "Missing 'sha256' parameter".to_string())?;
+    if provided_sha.len() != 64
+        || !provided_sha
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("Invalid 'sha256' parameter".to_string());
+    }
+
+    // Look up the server-recorded session directory and expected chunk digest;
+    // never construct deletion paths from the raw wire session_id.
+    let session_dir = {
+        let map = self.recording_sessions
+            .lock()
+            .map_err(|_| "Recording session registry unavailable".to_string())?;
+        let session = map.get(session_id).ok_or_else(|| {
+            format!("Unknown session {}", session_id)
+        })?;
+        if session.acked_chunks.contains(&chunk_index) {
+            return Err(format!(
+                "Chunk {} for session {} already acknowledged",
+                chunk_index, session_id
+            ));
+        }
+        let expected_sha = session.sent_chunks.get(&chunk_index).ok_or_else(|| {
+            format!(
+                "Unknown chunk {} for session {}",
+                chunk_index, session_id
+            )
+        })?;
+        if !constant_time_eq_hex(expected_sha, &provided_sha) {
+            return Err(format!(
+                "SHA-256 mismatch for chunk {} of session {}",
+                chunk_index, session_id
+            ));
+        }
+        session.dir.clone()
+    };
+
+    let canon_session = validate_contained_session_dir(base_dir, &session_dir)?;
+    if let Some(chunk_path) = validate_contained_chunk_path(&canon_session, chunk_index)? {
+        match std::fs::remove_file(&chunk_path) {
+            Ok(()) => {
+                info!(session = %session_id, chunk = chunk_index, "Phone acknowledged chunk (SHA-256 verified): deleted temporary file from desktop");
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to remove chunk file: {e}")),
+        }
+    }
+
+    if let Ok(mut map) = self.recording_sessions.lock() {
+        if let Some(session) = map.get_mut(session_id) {
+            session.sent_chunks.remove(&chunk_index);
+            session.acked_chunks.insert(chunk_index);
+        }
+    }
+
+    let is_active_session = {
+        let sess_lock = self.active_session_id.lock().await;
+        sess_lock.as_deref() == Some(session_id)
+    };
+
+    if !is_active_session {
+        let verified_dir = validate_contained_session_dir(base_dir, &session_dir)?;
+        if let Ok(mut entries) = std::fs::read_dir(&verified_dir) {
+            if entries.next().is_none() {
+                match std::fs::remove_dir(&verified_dir) {
+                    Ok(()) => {
+                        info!(session = %session_id, "All chunks synced and removed; cleaned up temporary desktop session directory");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        warn!(session = %session_id, error = %e, "Failed to remove empty session directory");
+                    }
+                }
+            }
+        }
+        self.remove_owned_session_if_complete(session_id);
+    }
+
+    Ok(format!("Chunk {} for session {} acknowledged and removed", chunk_index, session_id))
+}
+
+pub async fn toggle_vc_record(self: &Arc<Self>, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    if self.is_recording.load(Ordering::SeqCst) {
+        self.stop_vc_record(runtime).await
+    } else {
+        self.start_vc_record(runtime).await
+    }
+}
 
 /// Sets up PipeWire virtual microphone sink, remaps to true source, and launches pacat feeder
-pub async fn start_phone_mic() -> Result<String, String> {
-    let mut stdin_lock = MIC_STDIN.lock().await;
+pub async fn start_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    let mut stdin_lock = self.mic_stdin.lock().await;
     if stdin_lock.is_some() {
         return Ok("Phone microphone is already active".to_string());
     }
 
-    note_activity_started().await;
+    self.note_activity_started().await;
 
     // 0. Clean up any stale owned pacat feeder process recorded in our PID file
     cleanup_stale_owned_pacat().await;
 
     // 1. Ensure virtual microphone exists (prefers static PipeWire node)
-    ensure_virtual_mic().await?;
+    self.ensure_virtual_mic().await?;
 
     // 2. Set default source to 'desx_mic'
     let _ = Command::new("pactl")
@@ -1348,31 +1447,32 @@ pub async fn start_phone_mic() -> Result<String, String> {
         *stdin_lock = Some(stdin);
         drop(stdin_lock);
         {
-            let mut pacat_lock = PACAT_CHILD.lock().await;
+            let mut pacat_lock = self.pacat_child.lock().await;
             *pacat_lock = Some(child);
         }
-        IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
-        crate::runtime_state::set_mic_active(true);
-        MIC_CHUNK_COUNTER.store(0, Ordering::SeqCst);
+        self.is_mic_active.store(true, Ordering::SeqCst);
+        runtime.set_mic_active(true);
+        self.mic_chunk_counter.store(0, Ordering::SeqCst);
 
         // Reset jitter buffer and reinitialize Opus decoder
-        JITTER_BUFFER.reset();
+        self.jitter_buffer.reset();
         {
-            let mut dec_lock = OPUS_DECODER.lock().await;
+            let mut dec_lock = self.opus_decoder.lock().await;
             *dec_lock = opus::Decoder::new(48000, opus::Channels::Mono).ok();
         }
 
         // Spawn high-cadence feeder task running at exact 20ms interval with bounded async writes
-        let feeder_jb = Arc::clone(&JITTER_BUFFER);
+        let feeder_jb = Arc::clone(&self.jitter_buffer);
+        let svc = Arc::clone(self);
         let feeder_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(20));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-            while IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+            while svc.is_mic_active.load(Ordering::SeqCst) {
                 interval.tick().await;
                 let frame = feeder_jb.pop_frame();
                 let mut stdin = {
-                    let mut lock = MIC_STDIN.lock().await;
+                    let mut lock = svc.mic_stdin.lock().await;
                     match lock.take() {
                         Some(s) => s,
                         None => break,
@@ -1386,10 +1486,10 @@ pub async fn start_phone_mic() -> Result<String, String> {
                 let Ok(Ok(())) = write_res else {
                     break;
                 };
-                if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+                if !svc.is_mic_active.load(Ordering::SeqCst) {
                     break;
                 }
-                let mut lock = MIC_STDIN.lock().await;
+                let mut lock = svc.mic_stdin.lock().await;
                 if lock.is_none() {
                     *lock = Some(stdin);
                 } else {
@@ -1399,7 +1499,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
         });
 
         {
-            let mut abort_lock = FEEDER_ABORT.lock().await;
+            let mut abort_lock = self.feeder_abort.lock().await;
             *abort_lock = Some(feeder_task.abort_handle());
         }
 
@@ -1410,7 +1510,7 @@ pub async fn start_phone_mic() -> Result<String, String> {
             .spawn();
 
         info!("Phone microphone active and feeding into desx_mic via desx_mic_sink (jitter buffer + opus decoder active)");
-        switch_recording_stream(true).await;
+        self.switch_recording_stream(true).await;
         Ok("Phone microphone activated".to_string())
     } else {
         let _ = child.kill().await;
@@ -1420,44 +1520,11 @@ pub async fn start_phone_mic() -> Result<String, String> {
     }
 }
 
-/// Wire framing for phone-mic binary frames.
-enum WireFrame<'a> {
-    Opus(&'a [u8]),
-    Pcm(&'a [u8]),
-}
-
-/// Splits the 1-byte wire prefix from an audio frame. `0x01` is always Opus and
-/// `0x00` is always prefixed PCM; any other leading byte is legacy un-prefixed PCM.
-fn classify_frame(chunk: &[u8]) -> Option<WireFrame<'_>> {
-    match *chunk.first()? {
-        0x01 if chunk.len() > 1 => Some(WireFrame::Opus(&chunk[1..])),
-        0x00 if chunk.len() > 1 => Some(WireFrame::Pcm(&chunk[1..])),
-        0x01 | 0x00 => None,
-        _ => Some(WireFrame::Pcm(chunk)),
-    }
-}
-
-fn push_pcm_frame(pcm_data: &[u8]) {
-    let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
-    if count % 50 == 0 {
-        let mut sum_squares = 0.0f64;
-        let mut samples = 0usize;
-        for c in pcm_data.chunks_exact(2) {
-            let sample = i16::from_le_bytes([c[0], c[1]]) as f64;
-            sum_squares += sample * sample;
-            samples += 1;
-        }
-        let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
-        info!(chunk_num = count, bytes = pcm_data.len(), queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Buffered raw PCM phone mic chunk");
-    }
-    JITTER_BUFFER.push(pcm_data);
-}
-
-async fn decode_opus_frame(opus_data: &[u8]) {
+async fn decode_opus_frame(&self, opus_data: &[u8]) {
     let mut pcm_out = vec![0i16; MIC_FRAME_SAMPLES];
 
     let decoded = {
-        let mut dec_lock = OPUS_DECODER.lock().await;
+        let mut dec_lock = self.opus_decoder.lock().await;
         dec_lock
             .as_mut()
             .and_then(|decoder| decoder.decode(opus_data, &mut pcm_out, false).ok())
@@ -1466,7 +1533,7 @@ async fn decode_opus_frame(opus_data: &[u8]) {
     let Some(samples) = decoded else {
         // Never reinterpret the compressed payload as PCM: that produced a
         // full-scale noise burst on a single corrupt frame.
-        let errors = OPUS_DECODE_ERRORS.fetch_add(1, Ordering::SeqCst) + 1;
+        let errors = self.opus_decode_errors.fetch_add(1, Ordering::SeqCst) + 1;
         if errors == 1 || errors % 100 == 0 {
             warn!(
                 errors = errors,
@@ -1474,7 +1541,7 @@ async fn decode_opus_frame(opus_data: &[u8]) {
                 "Dropping undecodable Opus frame; inserting concealment silence"
             );
         }
-        JITTER_BUFFER.push(&SILENCE_FRAME);
+        self.jitter_buffer.push(&SILENCE_FRAME);
         return;
     };
 
@@ -1483,7 +1550,7 @@ async fn decode_opus_frame(opus_data: &[u8]) {
         byte_buf.extend_from_slice(&s.to_le_bytes());
     }
 
-    let count = MIC_CHUNK_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let count = self.mic_chunk_counter.fetch_add(1, Ordering::SeqCst);
     if count % 50 == 0 {
         let mut sum_squares = 0.0f64;
         for &sample in &pcm_out[..samples] {
@@ -1491,51 +1558,51 @@ async fn decode_opus_frame(opus_data: &[u8]) {
             sum_squares += val * val;
         }
         let rms = if samples > 0 { (sum_squares / samples as f64).sqrt() } else { 0.0 };
-        info!(chunk_num = count, opus_bytes = opus_data.len(), pcm_samples = samples, queued_chunks = JITTER_BUFFER.len(), rms = format!("{:.1}", rms), "Decoded Opus phone mic frame");
+        info!(chunk_num = count, opus_bytes = opus_data.len(), pcm_samples = samples, queued_chunks = self.jitter_buffer.len(), rms = format!("{:.1}", rms), "Decoded Opus phone mic frame");
     }
-    JITTER_BUFFER.push(&byte_buf);
+    self.jitter_buffer.push(&byte_buf);
 }
 
 /// Writes an incoming binary audio frame (Opus-compressed or raw PCM) to the
 /// adaptive jitter buffer.
-pub async fn write_phone_mic_chunk(chunk: &[u8]) {
-    if !IS_MIC_ACTIVE.load(Ordering::SeqCst) {
+pub async fn write_phone_mic_chunk(&self, chunk: &[u8]) {
+    if !self.is_mic_active.load(Ordering::SeqCst) {
         return;
     }
 
     match classify_frame(chunk) {
         None => {}
-        Some(WireFrame::Opus(opus_data)) => decode_opus_frame(opus_data).await,
-        Some(WireFrame::Pcm(pcm_data)) => push_pcm_frame(pcm_data),
+        Some(WireFrame::Opus(opus_data)) => self.decode_opus_frame(opus_data).await,
+        Some(WireFrame::Pcm(pcm_data)) => self.push_pcm_frame(pcm_data),
     }
 }
 
 /// Stops phone microphone and cleans up PipeWire modules
-pub async fn stop_phone_mic() -> Result<String, String> {
-    switch_recording_stream(false).await;
-    IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
-    crate::runtime_state::set_mic_active(false);
+pub async fn stop_phone_mic(&self, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    self.switch_recording_stream(false).await;
+    self.is_mic_active.store(false, Ordering::SeqCst);
+    runtime.set_mic_active(false);
 
     {
-        let mut abort_lock = FEEDER_ABORT.lock().await;
+        let mut abort_lock = self.feeder_abort.lock().await;
         if let Some(handle) = abort_lock.take() {
             handle.abort();
         }
     }
 
     {
-        let mut dec_lock = OPUS_DECODER.lock().await;
+        let mut dec_lock = self.opus_decoder.lock().await;
         *dec_lock = None;
     }
 
-    JITTER_BUFFER.reset();
+    self.jitter_buffer.reset();
 
     {
-        let mut stdin_lock = MIC_STDIN.lock().await;
+        let mut stdin_lock = self.mic_stdin.lock().await;
         *stdin_lock = None;
     }
     let child = {
-        let mut child_lock = PACAT_CHILD.lock().await;
+        let mut child_lock = self.pacat_child.lock().await;
         child_lock.take()
     };
     if let Some(mut child) = child {
@@ -1546,7 +1613,7 @@ pub async fn stop_phone_mic() -> Result<String, String> {
 
     // Only unload dynamic fallback modules if they were loaded dynamically by mconnect
     let mod_ids: Vec<String> = {
-        let mut mod_lock = MIC_MODULE_IDS.lock().await;
+        let mut mod_lock = self.mic_module_ids.lock().await;
         mod_lock.drain(..).collect()
     };
     for mod_id in mod_ids {
@@ -1573,12 +1640,13 @@ pub async fn stop_phone_mic() -> Result<String, String> {
     Ok("Phone microphone stopped".to_string())
 }
 
-pub async fn toggle_phone_mic() -> Result<String, String> {
-    if IS_MIC_ACTIVE.load(Ordering::SeqCst) {
-        stop_phone_mic().await
+pub async fn toggle_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    if self.is_mic_active.load(Ordering::SeqCst) {
+        self.stop_phone_mic(runtime).await
     } else {
-        start_phone_mic().await
+        self.start_phone_mic(runtime).await
     }
+}
 }
 
 #[cfg(test)]
@@ -1621,19 +1689,21 @@ mod tests {
 
     #[test]
     fn test_vc_tracking_note_and_clear() {
-        clear_vc_tracking();
-        assert!(vc_absence_elapsed().is_none());
+        let svc = DiscordService::new();
+        svc.clear_vc_tracking();
+        assert!(svc.vc_absence_elapsed().is_none());
 
-        note_vc_seen();
-        assert!(vc_absence_elapsed().is_some());
+        svc.note_vc_seen();
+        assert!(svc.vc_absence_elapsed().is_some());
 
-        clear_vc_tracking();
-        assert!(vc_absence_elapsed().is_none());
+        svc.clear_vc_tracking();
+        assert!(svc.vc_absence_elapsed().is_none());
     }
 
     #[tokio::test]
     async fn test_detect_discord_state() {
-        let state = detect_discord_state().await;
+        let svc = DiscordService::new();
+        let state = svc.detect_discord_state().await;
         println!("Discord state: {:?}", state);
         if state.in_vc {
             assert!(state.channel_title.is_some());
@@ -1695,23 +1765,26 @@ Card #43
     #[tokio::test]
     #[ignore = "requires live PipeWire"]
     async fn test_phone_mic_lifecycle() {
-        let start_res = start_phone_mic().await;
+        let svc = Arc::new(DiscordService::new());
+        let rt = crate::runtime_state::RuntimeState::new();
+        let start_res = svc.start_phone_mic(&rt).await;
         assert!(start_res.is_ok(), "start_phone_mic failed: {:?}", start_res);
-        assert!(IS_MIC_ACTIVE.load(Ordering::SeqCst));
+        assert!(svc.is_mic_active.load(Ordering::SeqCst));
 
         // Verify pactl recognizes the remapped source desx_mic
         let output = std::process::Command::new("pactl").arg("list").arg("short").arg("sources").output().unwrap();
         let sources = String::from_utf8_lossy(&output.stdout);
         assert!(sources.contains("desx_mic"), "desx_mic source should exist in pactl sources: {}", sources);
 
-        let stop_res = stop_phone_mic().await;
+        let stop_res = svc.stop_phone_mic(&rt).await;
         assert!(stop_res.is_ok(), "stop_phone_mic failed: {:?}", stop_res);
-        assert!(!IS_MIC_ACTIVE.load(Ordering::SeqCst));
+        assert!(!svc.is_mic_active.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn test_opus_frame_decoding_to_jitter_buffer() {
         use opus::{Application, Channels, Encoder};
+        let svc = DiscordService::new();
         let mut encoder = Encoder::new(48000, Channels::Mono, Application::Voip).unwrap();
         let pcm_input = vec![500i16; 960];
         let mut opus_buf = vec![0u8; 1000];
@@ -1720,24 +1793,24 @@ Card #43
         let mut packet = vec![0x01]; // Opus prefix
         packet.extend_from_slice(&opus_buf[..encoded_len]);
 
-        IS_MIC_ACTIVE.store(true, Ordering::SeqCst);
+        svc.is_mic_active.store(true, Ordering::SeqCst);
         {
-            let mut dec_lock = OPUS_DECODER.lock().await;
+            let mut dec_lock = svc.opus_decoder.lock().await;
             *dec_lock = opus::Decoder::new(48000, Channels::Mono).ok();
         }
-        JITTER_BUFFER.reset();
+        svc.jitter_buffer.reset();
 
         // Push 3 frames so pre-buffer threshold is reached
         for _ in 0..3 {
-            write_phone_mic_chunk(&packet).await;
+            svc.write_phone_mic_chunk(&packet).await;
         }
 
-        assert_eq!(JITTER_BUFFER.len(), 3);
-        let frame = JITTER_BUFFER.pop_frame();
+        assert_eq!(svc.jitter_buffer.len(), 3);
+        let frame = svc.jitter_buffer.pop_frame();
         assert_eq!(frame.len(), 1920);
 
-        IS_MIC_ACTIVE.store(false, Ordering::SeqCst);
-        JITTER_BUFFER.reset();
+        svc.is_mic_active.store(false, Ordering::SeqCst);
+        svc.jitter_buffer.reset();
     }
 
     #[test]
@@ -1810,6 +1883,7 @@ Card #43
 
     #[test]
     fn test_collect_unsent_chunks_skips_sent_and_sorts_numerically() {
+        let svc = DiscordService::new();
         let root = std::env::temp_dir().join(format!("mconnect-unsent-{}", uuid::Uuid::new_v4()));
         let session_id = generate_session_id();
         let session_dir = root.join(&session_id);
@@ -1818,17 +1892,17 @@ Card #43
         for idx in [0usize, 1, 2, 9, 10] {
             std::fs::write(session_dir.join(format!("chunk_{idx:04}.opus")), b"data").unwrap();
         }
-        register_owned_session(&session_id, session_dir.clone());
+        svc.register_owned_session(&session_id, session_dir.clone());
         let sha = compute_sha256_hex(b"data");
-        assert!(record_sent_chunk_if_unsent(&session_id, 0, &sha));
-        assert!(!record_sent_chunk_if_unsent(&session_id, 0, &sha));
-        assert!(record_sent_chunk_if_unsent(&session_id, 1, &sha));
+        assert!(svc.record_sent_chunk_if_unsent(&session_id, 0, &sha));
+        assert!(!svc.record_sent_chunk_if_unsent(&session_id, 0, &sha));
+        assert!(svc.record_sent_chunk_if_unsent(&session_id, 1, &sha));
 
-        let unsent = collect_unsent_chunks(&session_id, &session_dir);
+        let unsent = svc.collect_unsent_chunks(&session_id, &session_dir);
         let idxs: Vec<usize> = unsent.into_iter().map(|(i, _)| i).collect();
         assert_eq!(idxs, vec![2, 9, 10]);
 
-        if let Ok(mut map) = RECORDING_SESSIONS.lock() {
+        if let Ok(mut map) = svc.recording_sessions.lock() {
             map.remove(&session_id);
         }
         let _ = std::fs::remove_dir_all(&root);
@@ -1836,6 +1910,7 @@ Card #43
 
     #[tokio::test]
     async fn test_handle_chunk_ack_rejects_traversal_negative_and_unowned() {
+        let svc = DiscordService::new();
         let root = std::env::temp_dir().join(format!("mconnect-ack-sec-{}", uuid::Uuid::new_v4()));
         let base = root.join("recordings");
         std::fs::create_dir_all(&base).unwrap();
@@ -1853,7 +1928,7 @@ Card #43
         let dummy_sha = compute_sha256_hex(b"unowned");
 
         // Path traversal rejected
-        let err = handle_chunk_ack_in_base(
+        let err = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": "..", "chunk_index": 0, "sha256": dummy_sha }),
         )
@@ -1864,7 +1939,7 @@ Card #43
 
         // Nested traversal rejected
         assert!(
-            handle_chunk_ack_in_base(
+            svc.handle_chunk_ack_in_base(
                 &base,
                 &serde_json::json!({ "session_id": "vc_1/../../", "chunk_index": 0, "sha256": dummy_sha }),
             )
@@ -1875,7 +1950,7 @@ Card #43
 
         // Negative chunk_index rejected
         assert!(
-            handle_chunk_ack_in_base(
+            svc.handle_chunk_ack_in_base(
                 &base,
                 &serde_json::json!({ "session_id": unowned_id, "chunk_index": -1, "sha256": dummy_sha }),
             )
@@ -1884,7 +1959,7 @@ Card #43
         );
 
         // Valid-format but unowned session rejected without deletion
-        let err_unowned = handle_chunk_ack_in_base(
+        let err_unowned = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": unowned_id, "chunk_index": 0, "sha256": dummy_sha }),
         )
@@ -1900,6 +1975,7 @@ Card #43
     #[tokio::test]
     async fn test_handle_chunk_ack_rejects_symlinks() {
         use std::os::unix::fs::symlink;
+        let svc = DiscordService::new();
 
         let root = std::env::temp_dir().join(format!("mconnect-ack-sym-{}", uuid::Uuid::new_v4()));
         let base = root.join("recordings");
@@ -1915,10 +1991,10 @@ Card #43
         let sym_session_id = "vc_1000000001_0123456789abcdef0123456789abcdef";
         let sym_dir = base.join(sym_session_id);
         symlink(&outside, &sym_dir).unwrap();
-        register_owned_session(sym_session_id, sym_dir);
-        record_sent_chunk_if_unsent(sym_session_id, 0, &sha);
+        svc.register_owned_session(sym_session_id, sym_dir);
+        svc.record_sent_chunk_if_unsent(sym_session_id, 0, &sha);
 
-        let err = handle_chunk_ack_in_base(
+        let err = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": sym_session_id, "chunk_index": 0, "sha256": sha }),
         )
@@ -1932,10 +2008,10 @@ Card #43
         let real_dir = base.join(file_session_id);
         std::fs::create_dir_all(&real_dir).unwrap();
         symlink(&outside_chunk, real_dir.join("chunk_0000.opus")).unwrap();
-        register_owned_session(file_session_id, real_dir);
-        record_sent_chunk_if_unsent(file_session_id, 0, &sha);
+        svc.register_owned_session(file_session_id, real_dir);
+        svc.record_sent_chunk_if_unsent(file_session_id, 0, &sha);
 
-        let err2 = handle_chunk_ack_in_base(
+        let err2 = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": file_session_id, "chunk_index": 0, "sha256": sha }),
         )
@@ -1944,7 +2020,7 @@ Card #43
         assert!(err2.contains("symlink"), "unexpected err: {err2}");
         assert!(outside_chunk.exists(), "target file must survive symlinked chunk ack");
 
-        if let Ok(mut map) = RECORDING_SESSIONS.lock() {
+        if let Ok(mut map) = svc.recording_sessions.lock() {
             map.remove(sym_session_id);
             map.remove(file_session_id);
         }
@@ -1953,6 +2029,7 @@ Card #43
 
     #[tokio::test]
     async fn test_handle_chunk_ack_requires_sha256_and_prevents_duplicates() {
+        let svc = DiscordService::new();
         let root = std::env::temp_dir().join(format!("mconnect-ack-ok-{}", uuid::Uuid::new_v4()));
         let base = root.join("recordings");
         let session_id = "vc_1728879999_abcdef0123456789abcdef0123456789";
@@ -1962,12 +2039,12 @@ Card #43
         std::fs::write(&chunk0, b"opus-data").unwrap();
         let good_sha = compute_sha256_hex(b"opus-data");
         let bad_sha = compute_sha256_hex(b"wrong-data");
-        register_owned_session(session_id, session_dir.clone());
-        assert!(record_sent_chunk_if_unsent(session_id, 0, &good_sha));
+        svc.register_owned_session(session_id, session_dir.clone());
+        assert!(svc.record_sent_chunk_if_unsent(session_id, 0, &good_sha));
 
         // Missing sha256 must fail without deleting file
         assert!(
-            handle_chunk_ack_in_base(
+            svc.handle_chunk_ack_in_base(
                 &base,
                 &serde_json::json!({ "session_id": session_id, "chunk_index": 0 }),
             )
@@ -1977,7 +2054,7 @@ Card #43
         assert!(chunk0.exists(), "chunk must survive missing sha256 ack");
 
         // Mismatched sha256 must fail without deleting file
-        let err_mismatch = handle_chunk_ack_in_base(
+        let err_mismatch = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": session_id, "chunk_index": 0, "sha256": bad_sha }),
         )
@@ -1987,7 +2064,7 @@ Card #43
         assert!(chunk0.exists(), "chunk must survive mismatched sha256 ack");
 
         // Matching sha256 deletes file and cleans up empty dir
-        let ok = handle_chunk_ack_in_base(
+        let ok = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": session_id, "chunk_index": 0, "sha256": good_sha }),
         )
@@ -1998,7 +2075,7 @@ Card #43
         assert!(!session_dir.exists(), "empty inactive session dir must be cleaned up");
 
         // Duplicate ack must be rejected
-        let dup = handle_chunk_ack_in_base(
+        let dup = svc.handle_chunk_ack_in_base(
             &base,
             &serde_json::json!({ "session_id": session_id, "chunk_index": 0, "sha256": good_sha }),
         )

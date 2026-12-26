@@ -3,7 +3,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -50,24 +50,274 @@ impl Default for CameraServerConfig {
     }
 }
 
-static CAMERA_SERVER_CONFIG: LazyLock<std::sync::Mutex<CameraServerConfig>> =
-    LazyLock::new(|| std::sync::Mutex::new(CameraServerConfig::default()));
-
-pub static CAMERA_TLS_ACCEPTOR: LazyLock<std::sync::Mutex<Option<tokio_rustls::TlsAcceptor>>> =
-    LazyLock::new(|| std::sync::Mutex::new(None));
-
-pub fn set_camera_tls_acceptor(acceptor: Option<tokio_rustls::TlsAcceptor>) {
-    let mut lock = CAMERA_TLS_ACCEPTOR.lock().unwrap();
-    *lock = acceptor;
+/// Owns virtual camera server config, TLS acceptor, active worker, and state (no globals).
+pub struct CameraService {
+    server_config: std::sync::Mutex<CameraServerConfig>,
+    tls_acceptor: std::sync::Mutex<Option<tokio_rustls::TlsAcceptor>>,
+    state: Mutex<CameraState>,
+    active_worker: Mutex<Option<CameraWorker>>,
+    worker_id_counter: AtomicU64,
+    state_watch: Mutex<Option<crate::channels::StateWatchers>>,
+    is_active: AtomicBool,
 }
 
-pub fn set_camera_server_config(bind_address: String, ws_port: u16, tls_enabled: bool) {
-    let mut lock = CAMERA_SERVER_CONFIG.lock().unwrap();
-    *lock = CameraServerConfig {
-        bind_address,
-        ws_port,
-        tls_enabled,
-    };
+impl Default for CameraService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CameraService {
+    pub fn new() -> Self {
+        Self {
+            server_config: std::sync::Mutex::new(CameraServerConfig::default()),
+            tls_acceptor: std::sync::Mutex::new(None),
+            state: Mutex::new(CameraState::default()),
+            active_worker: Mutex::new(None),
+            worker_id_counter: AtomicU64::new(1),
+            state_watch: Mutex::new(None),
+            is_active: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_tls_acceptor(&self, acceptor: Option<tokio_rustls::TlsAcceptor>) {
+        *self.tls_acceptor.lock().unwrap() = acceptor;
+    }
+
+    pub fn set_server_config(&self, bind_address: String, ws_port: u16, tls_enabled: bool) {
+        *self.server_config.lock().unwrap() = CameraServerConfig {
+            bind_address,
+            ws_port,
+            tls_enabled,
+        };
+    }
+
+    pub async fn set_state_watcher(&self, watch: crate::channels::StateWatchers) {
+        *self.state_watch.lock().await = Some(watch);
+    }
+
+    pub async fn broadcast_state(&self) {
+        let state = self.state.lock().await.clone();
+        let maybe_watch = self.state_watch.lock().await.clone();
+        if let Some(watch) = maybe_watch {
+            watch.publish_camera(state);
+        }
+    }
+
+    pub async fn start_camera(
+        self: &Arc<Self>,
+        params: &serde_json::Value,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let mut worker_lock = self.active_worker.lock().await;
+        let mut state_lock = self.state.lock().await;
+
+        if worker_lock.is_some() && state_lock.is_active {
+            info!("Camera ingestion already running, returning active non-secret session info");
+            return serde_json::to_string(&*state_lock)
+                .map_err(|e| format!("Serialization error: {}", e));
+        }
+
+        let server_cfg = self.server_config.lock().unwrap().clone();
+        let resolution = validate_resolution(params.get("resolution"))?;
+        let fps = validate_fps(params.get("fps"))?;
+        let port = validate_camera_port(params.get("port"), server_cfg.ws_port)?;
+
+        let (v4l2_device, label) = if let Some(preferred_val) = params.get("preferred_device") {
+            let preferred = preferred_val
+                .as_str()
+                .ok_or_else(|| "Invalid preferred_device: must be a string path".to_string())?;
+            let name = is_verified_loopback_node(preferred)?;
+            (preferred.to_string(), name)
+        } else {
+            let (dev, name) = detect_virtual_camera_device();
+            let verified_name = is_verified_loopback_node(&dev)?;
+            (dev, if name.is_empty() { verified_name } else { name })
+        };
+
+        let raw_acceptor = self.tls_acceptor.lock().unwrap().clone();
+        let tls_acceptor = resolve_tls_mode(server_cfg.tls_enabled, raw_acceptor)?;
+
+        let listener = TcpListener::bind((server_cfg.bind_address.as_str(), port))
+            .await
+            .map_err(|e| {
+                format!(
+                    "Failed to bind camera streaming socket {}:{}: {}",
+                    server_cfg.bind_address, port, e
+                )
+            })?;
+
+        let session_token = generate_camera_session_token();
+
+        info!(
+            device = %v4l2_device,
+            resolution = %resolution,
+            fps = fps,
+            bind = %server_cfg.bind_address,
+            port = port,
+            tls = tls_acceptor.is_some(),
+            "Spawning FFmpeg V4L2 ingestion pipeline"
+        );
+
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-r",
+                &fps.to_string(),
+                "-f",
+                "h264",
+                "-fflags",
+                "nobuffer",
+                "-flags",
+                "low_delay",
+                "-i",
+                "pipe:0",
+                "-pix_fmt",
+                "yuyv422",
+                "-f",
+                "v4l2",
+                &v4l2_device,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
+
+        let stdin = match child.stdin.take() {
+            Some(s) => s,
+            None => {
+                let _ = child.kill().await;
+                return Err("Failed to capture ffmpeg stdin".to_string());
+            }
+        };
+
+        let worker_id = self.worker_id_counter.fetch_add(1, Ordering::SeqCst);
+        let token_clone = session_token.clone();
+        let svc = Arc::clone(self);
+        let rt = runtime.clone();
+        let listener_handle = tokio::spawn(async move {
+            let _ = run_ingest_loop(
+                listener,
+                stdin,
+                token_clone,
+                tls_acceptor,
+                CAMERA_ACCEPT_TIMEOUT,
+                crate::server::is_trusted_peer_ip,
+            )
+            .await;
+            svc.cleanup_worker_if_current(worker_id, &rt).await;
+        });
+
+        state_lock.is_active = true;
+        state_lock.v4l2_device = v4l2_device.clone();
+        state_lock.device_label = label;
+        state_lock.resolution = resolution.clone();
+        state_lock.fps = fps;
+        state_lock.stream_port = port;
+        self.is_active.store(true, Ordering::SeqCst);
+        runtime.set_camera_active(true, v4l2_device.clone(), resolution, fps);
+
+        *worker_lock = Some(CameraWorker {
+            id: worker_id,
+            child,
+            listener_handle,
+        });
+
+        drop(state_lock);
+        drop(worker_lock);
+
+        self.broadcast_state().await;
+
+        let reply = serde_json::json!({
+            "status": "ready",
+            "stream_port": port,
+            "session_token": session_token,
+            "v4l2_device": v4l2_device
+        });
+
+        Ok(reply.to_string())
+    }
+
+    async fn cleanup_worker_if_current(
+        &self,
+        worker_id: u64,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) {
+        let maybe_worker = {
+            let mut worker_lock = self.active_worker.lock().await;
+            if worker_lock.as_ref().map(|w| w.id) == Some(worker_id) {
+                worker_lock.take()
+            } else {
+                None
+            }
+        };
+
+        let Some(mut worker) = maybe_worker else {
+            return;
+        };
+
+        info!(worker_id = worker_id, "Cleaning up exited camera ingestion worker");
+        let _ = worker.child.kill().await;
+        let _ = worker.child.wait().await;
+
+        self.state.lock().await.is_active = false;
+        self.is_active.store(false, Ordering::SeqCst);
+        runtime.set_camera_active(false, String::new(), String::new(), 0);
+        self.broadcast_state().await;
+    }
+
+    pub async fn stop_camera(
+        &self,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        self.stop_camera_internal(runtime).await;
+        self.broadcast_state().await;
+        Ok("Camera stream stopped".to_string())
+    }
+
+    async fn stop_camera_internal(&self, runtime: &crate::runtime_state::RuntimeState) {
+        let mut worker_lock = self.active_worker.lock().await;
+        if let Some(mut worker) = worker_lock.take() {
+            info!("Stopping FFmpeg camera ingestion worker and TCP listener");
+            worker.listener_handle.abort();
+            let _ = worker.child.kill().await;
+            let _ = worker.child.wait().await;
+        }
+
+        self.state.lock().await.is_active = false;
+        self.is_active.store(false, Ordering::SeqCst);
+        runtime.set_camera_active(false, String::new(), String::new(), 0);
+    }
+
+    pub async fn set_camera_control(&self, params: &serde_json::Value) -> Result<String, String> {
+        let mut state_lock = self.state.lock().await;
+        if let Some(lens) = params.get("lens").and_then(|v| v.as_str()) {
+            state_lock.lens = lens.to_string();
+        }
+        if let Some(torch) = params.get("torch").and_then(|v| v.as_bool()) {
+            state_lock.torch_on = torch;
+        }
+        if let Some(zoom) = params.get("zoom_ratio").and_then(|v| v.as_f64()) {
+            state_lock.zoom_ratio = zoom as f32;
+        }
+        drop(state_lock);
+        self.broadcast_state().await;
+        Ok("Camera controls updated".to_string())
+    }
+
+    pub async fn get_camera_state(&self) -> Result<String, String> {
+        let state_lock = self.state.lock().await;
+        serde_json::to_string(&*state_lock).map_err(|e| format!("Serialization error: {}", e))
+    }
+
+    pub async fn reconcile_client_disconnect(&self, runtime: &crate::runtime_state::RuntimeState) {
+        if self.is_active.load(Ordering::SeqCst) {
+            info!("Client disconnected, cleaning up active camera stream");
+            self.stop_camera_internal(runtime).await;
+            self.broadcast_state().await;
+        }
+    }
 }
 
 /// Public camera state broadcast to connected clients.
@@ -104,45 +354,12 @@ impl Default for CameraState {
     }
 }
 
-static CAMERA_STATE: LazyLock<Arc<Mutex<CameraState>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(CameraState::default())));
-
-static ACTIVE_WORKER: LazyLock<Arc<Mutex<Option<CameraWorker>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
-
-static WORKER_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-static STATE_WATCH: LazyLock<Arc<Mutex<Option<crate::channels::StateWatchers>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
-
-pub static IS_CAMERA_ACTIVE: AtomicBool = AtomicBool::new(false);
-
 struct CameraWorker {
     id: u64,
     child: Child,
     listener_handle: JoinHandle<()>,
 }
 
-pub async fn set_state_watcher(watch: crate::channels::StateWatchers) {
-    let mut lock = STATE_WATCH.lock().await;
-    *lock = Some(watch);
-}
-
-pub async fn broadcast_camera_state() {
-    let state = {
-        let lock = CAMERA_STATE.lock().await;
-        lock.clone()
-    };
-
-    let maybe_watch = {
-        let lock = STATE_WATCH.lock().await;
-        lock.clone()
-    };
-
-    if let Some(watch) = maybe_watch {
-        watch.publish_camera(state);
-    }
-}
 
 fn is_virtual_v4l2_sysfs_path(canonical_device_path: &Path) -> bool {
     canonical_device_path.starts_with("/sys/devices/virtual/video4linux")
@@ -321,141 +538,6 @@ fn read_device_name(dev_path: &str) -> Option<String> {
     fs::read_to_string(sys_name_path).ok().map(|s| s.trim().to_string())
 }
 
-/// Starts the camera ingestion pipeline and binds the video stream listener.
-pub async fn start_camera(params: &serde_json::Value) -> Result<String, String> {
-    let mut worker_lock = ACTIVE_WORKER.lock().await;
-    let mut state_lock = CAMERA_STATE.lock().await;
-
-    if worker_lock.is_some() && state_lock.is_active {
-        info!("Camera ingestion already running, returning active non-secret session info");
-        return serde_json::to_string(&*state_lock)
-            .map_err(|e| format!("Serialization error: {}", e));
-    }
-
-    let server_cfg = CAMERA_SERVER_CONFIG.lock().unwrap().clone();
-    let resolution = validate_resolution(params.get("resolution"))?;
-    let fps = validate_fps(params.get("fps"))?;
-    let port = validate_camera_port(params.get("port"), server_cfg.ws_port)?;
-
-    let (v4l2_device, label) = if let Some(preferred_val) = params.get("preferred_device") {
-        let preferred = preferred_val
-            .as_str()
-            .ok_or_else(|| "Invalid preferred_device: must be a string path".to_string())?;
-        let name = is_verified_loopback_node(preferred)?;
-        (preferred.to_string(), name)
-    } else {
-        let (dev, name) = detect_virtual_camera_device();
-        let verified_name = is_verified_loopback_node(&dev)?;
-        (dev, if name.is_empty() { verified_name } else { name })
-    };
-
-    // Fail closed when TLS is enabled but no TLS acceptor is configured.
-    let raw_acceptor = CAMERA_TLS_ACCEPTOR.lock().unwrap().clone();
-    let tls_acceptor = resolve_tls_mode(server_cfg.tls_enabled, raw_acceptor)?;
-
-    // Bind listener BEFORE spawning ffmpeg so bind failures never leak a child process.
-    let listener = TcpListener::bind((server_cfg.bind_address.as_str(), port))
-        .await
-        .map_err(|e| {
-            format!(
-                "Failed to bind camera streaming socket {}:{}: {}",
-                server_cfg.bind_address, port, e
-            )
-        })?;
-
-    // Generate cryptographically secure 128-bit random hex session token.
-    let session_token = generate_camera_session_token();
-
-    info!(
-        device = %v4l2_device,
-        resolution = %resolution,
-        fps = fps,
-        bind = %server_cfg.bind_address,
-        port = port,
-        tls = tls_acceptor.is_some(),
-        "Spawning FFmpeg V4L2 ingestion pipeline"
-    );
-
-    let mut child = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-r",
-            &fps.to_string(),
-            "-f",
-            "h264",
-            "-fflags",
-            "nobuffer",
-            "-flags",
-            "low_delay",
-            "-i",
-            "pipe:0",
-            "-pix_fmt",
-            "yuyv422",
-            "-f",
-            "v4l2",
-            &v4l2_device,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
-
-    let stdin = match child.stdin.take() {
-        Some(s) => s,
-        None => {
-            let _ = child.kill().await;
-            return Err("Failed to capture ffmpeg stdin".to_string());
-        }
-    };
-
-    let worker_id = WORKER_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let token_clone = session_token.clone();
-    let listener_handle = tokio::spawn(async move {
-        let _ = run_ingest_loop(
-            listener,
-            stdin,
-            token_clone,
-            tls_acceptor,
-            CAMERA_ACCEPT_TIMEOUT,
-            crate::server::is_trusted_peer_ip,
-        )
-        .await;
-        cleanup_worker_if_current(worker_id).await;
-    });
-
-    state_lock.is_active = true;
-    state_lock.v4l2_device = v4l2_device.clone();
-    state_lock.device_label = label;
-    state_lock.resolution = resolution.clone();
-    state_lock.fps = fps;
-    state_lock.stream_port = port;
-    IS_CAMERA_ACTIVE.store(true, Ordering::SeqCst);
-    crate::runtime_state::set_camera_active(true, v4l2_device.clone(), resolution, fps);
-
-    *worker_lock = Some(CameraWorker {
-        id: worker_id,
-        child,
-        listener_handle,
-    });
-
-    drop(state_lock);
-    drop(worker_lock);
-
-    broadcast_camera_state().await;
-
-    // Return session_token strictly in the direct command response to the initiating client.
-    let reply = serde_json::json!({
-        "status": "ready",
-        "stream_port": port,
-        "session_token": session_token,
-        "v4l2_device": v4l2_device
-    });
-
-    Ok(reply.to_string())
-}
-
-/// Helper to generate a cryptographically secure 128-bit random hex session token.
 pub fn generate_camera_session_token() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -598,90 +680,6 @@ where
                 return Err(format!("Stream interrupted: {e}"));
             }
         }
-    }
-}
-
-async fn cleanup_worker_if_current(worker_id: u64) {
-    let maybe_worker = {
-        let mut worker_lock = ACTIVE_WORKER.lock().await;
-        if worker_lock.as_ref().map(|w| w.id) == Some(worker_id) {
-            worker_lock.take()
-        } else {
-            None
-        }
-    };
-
-    let Some(mut worker) = maybe_worker else {
-        return;
-    };
-
-    info!(worker_id = worker_id, "Cleaning up exited camera ingestion worker");
-    let _ = worker.child.kill().await;
-    let _ = worker.child.wait().await;
-
-    {
-        let mut state_lock = CAMERA_STATE.lock().await;
-        state_lock.is_active = false;
-    }
-    IS_CAMERA_ACTIVE.store(false, Ordering::SeqCst);
-    crate::runtime_state::set_camera_active(false, String::new(), String::new(), 0);
-    broadcast_camera_state().await;
-}
-
-/// Stops the camera ingestion pipeline and releases the V4L2 device.
-pub async fn stop_camera() -> Result<String, String> {
-    stop_camera_internal().await;
-    broadcast_camera_state().await;
-    Ok("Camera stream stopped".to_string())
-}
-
-async fn stop_camera_internal() {
-    let mut worker_lock = ACTIVE_WORKER.lock().await;
-    if let Some(mut worker) = worker_lock.take() {
-        info!("Stopping FFmpeg camera ingestion worker and TCP listener");
-        worker.listener_handle.abort();
-        let _ = worker.child.kill().await;
-        let _ = worker.child.wait().await;
-    }
-
-    let mut state_lock = CAMERA_STATE.lock().await;
-    state_lock.is_active = false;
-    IS_CAMERA_ACTIVE.store(false, Ordering::SeqCst);
-    crate::runtime_state::set_camera_active(false, String::new(), String::new(), 0);
-}
-
-/// Updates runtime camera controls (lens, torch, zoom ratio).
-pub async fn set_camera_control(params: &serde_json::Value) -> Result<String, String> {
-    let mut state_lock = CAMERA_STATE.lock().await;
-
-    if let Some(lens) = params.get("lens").and_then(|v| v.as_str()) {
-        state_lock.lens = lens.to_string();
-    }
-    if let Some(torch) = params.get("torch").and_then(|v| v.as_bool()) {
-        state_lock.torch_on = torch;
-    }
-    if let Some(zoom) = params.get("zoom_ratio").and_then(|v| v.as_f64()) {
-        state_lock.zoom_ratio = zoom as f32;
-    }
-
-    drop(state_lock);
-    broadcast_camera_state().await;
-
-    Ok("Camera controls updated".to_string())
-}
-
-/// Returns the current camera state as JSON.
-pub async fn get_camera_state() -> Result<String, String> {
-    let state_lock = CAMERA_STATE.lock().await;
-    serde_json::to_string(&*state_lock).map_err(|e| format!("Serialization error: {}", e))
-}
-
-/// Reconciles state when a client disconnects from the WebSocket.
-pub async fn reconcile_client_disconnect() {
-    if IS_CAMERA_ACTIVE.load(Ordering::SeqCst) {
-        info!("Client disconnected, cleaning up active camera stream");
-        stop_camera_internal().await;
-        broadcast_camera_state().await;
     }
 }
 

@@ -8,6 +8,14 @@ use tokio::sync::{broadcast, Mutex};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::actions::audio_router::AudioRouterService;
+use crate::actions::camera::CameraService;
+use crate::actions::clipboard::ClipboardService;
+use crate::actions::discord::DiscordService;
+use crate::actions::notifications::NotificationService;
+use crate::actions::obs::ObsService;
+use crate::actions::screen_share::ScreenShareService;
+use crate::actions::wireless_adb::WirelessAdbService;
 use crate::channels::{DaemonChannels, StateWatchers};
 use crate::config::Config;
 use crate::identity::DeviceIdentity;
@@ -25,13 +33,21 @@ pub struct PendingPairing {
 }
 
 /// Shared daemon state owned explicitly as `Arc<AppState>` and passed into the
-/// WebSocket server, control IPC handler, and background workers.
+/// WebSocket server, control IPC handler, action dispatch, and background workers.
 pub struct AppState {
     pub identity: Arc<DeviceIdentity>,
     pub config: Arc<Config>,
     pub config_dir: PathBuf,
     pub runtime: RuntimeState,
     pub channels: DaemonChannels,
+    pub audio_router: Arc<AudioRouterService>,
+    pub camera: Arc<CameraService>,
+    pub clipboard: Arc<ClipboardService>,
+    pub discord: Arc<DiscordService>,
+    pub notifications: Arc<NotificationService>,
+    pub obs: Arc<ObsService>,
+    pub screen_share: Arc<ScreenShareService>,
+    pub wireless_adb: Arc<WirelessAdbService>,
     pub trusted: Mutex<TrustedDevices>,
     pub active_pairing: Mutex<Option<PairingSession>>,
     pub last_trusted_mtime: Mutex<Option<SystemTime>>,
@@ -60,6 +76,14 @@ impl AppState {
             config_dir,
             runtime,
             channels,
+            audio_router: Arc::new(AudioRouterService::new()),
+            camera: Arc::new(CameraService::new()),
+            clipboard: Arc::new(ClipboardService::new()),
+            discord: Arc::new(DiscordService::new()),
+            notifications: Arc::new(NotificationService::new()),
+            obs: Arc::new(ObsService::new()),
+            screen_share: Arc::new(ScreenShareService::new()),
+            wireless_adb: Arc::new(WirelessAdbService::new()),
             trusted: Mutex::new(trusted),
             active_pairing: Mutex::new(None),
             last_trusted_mtime: Mutex::new(last_trusted_mtime),

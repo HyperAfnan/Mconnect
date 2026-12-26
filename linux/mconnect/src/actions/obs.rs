@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -74,61 +74,156 @@ struct ObsClientHandle {
     cmd_tx: mpsc::Sender<ObsCommand>,
 }
 
-static OBS_CLIENT: OnceLock<RwLock<Option<ObsClientHandle>>> = OnceLock::new();
-
-fn client_slot() -> &'static RwLock<Option<ObsClientHandle>> {
-    OBS_CLIENT.get_or_init(|| RwLock::new(None))
+/// Owns the supervised OBS WebSocket v5 client handle (no global singleton).
+#[derive(Default)]
+pub struct ObsService {
+    client: RwLock<Option<ObsClientHandle>>,
 }
 
-/// Returns the latest cached OBS state synchronously without blocking or network I/O.
-#[allow(dead_code)]
-pub fn get_cached_obs_state() -> ObsState {
-    let slot = client_slot().read().unwrap_or_else(|e| e.into_inner());
-    slot.as_ref()
-        .map(|h| h.state_rx.borrow().clone())
-        .unwrap_or_default()
-}
-
-/// Spawns the single supervised OBS WebSocket v5 client task.
-/// Returns `None` if `[obs].enabled` is `false`.
-pub fn spawn_obs_supervisor(
-    config: ObsConfig,
-    state_watch: crate::channels::StateWatchers,
-) -> Option<JoinHandle<()>> {
-    if !config.enabled {
-        info!("OBS WebSocket supervisor disabled via config ([obs].enabled = false)");
-        let mut slot = client_slot().write().unwrap_or_else(|e| e.into_inner());
-        *slot = None;
-        return None;
+impl ObsService {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    if let Err(e) = config.validate_url() {
-        warn!(error = %e, "OBS WebSocket supervisor not started");
-        let mut slot = client_slot().write().unwrap_or_else(|e| e.into_inner());
-        *slot = None;
-        return None;
+    /// Returns the latest cached OBS state synchronously without blocking or network I/O.
+    #[allow(dead_code)]
+    pub fn get_cached_obs_state(&self) -> ObsState {
+        let slot = self.client.read().unwrap_or_else(|e| e.into_inner());
+        slot.as_ref()
+            .map(|h| h.state_rx.borrow().clone())
+            .unwrap_or_default()
     }
 
-    if config.is_non_loopback_plaintext() {
-        warn!(
-            url = %config.websocket_url,
-            "OBS WebSocket URL uses plaintext ws:// over a non-loopback host; consider wss://"
-        );
+    /// Spawns the single supervised OBS WebSocket v5 client task.
+    /// Returns `None` if `[obs].enabled` is `false`.
+    pub fn spawn_supervisor(
+        self: &Arc<Self>,
+        config: ObsConfig,
+        state_watch: crate::channels::StateWatchers,
+    ) -> Option<JoinHandle<()>> {
+        if !config.enabled {
+            info!("OBS WebSocket supervisor disabled via config ([obs].enabled = false)");
+            let mut slot = self.client.write().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+            return None;
+        }
+
+        if let Err(e) = config.validate_url() {
+            warn!(error = %e, "OBS WebSocket supervisor not started");
+            let mut slot = self.client.write().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+            return None;
+        }
+
+        if config.is_non_loopback_plaintext() {
+            warn!(
+                url = %config.websocket_url,
+                "OBS WebSocket URL uses plaintext ws:// over a non-loopback host; consider wss://"
+            );
+        }
+
+        let (state_tx, state_rx) = watch::channel(ObsState::default());
+        let (cmd_tx, cmd_rx) = mpsc::channel(OBS_CMD_QUEUE_CAPACITY);
+
+        {
+            let mut slot = self.client.write().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(ObsClientHandle { state_rx, cmd_tx });
+        }
+
+        let svc = Arc::clone(self);
+        Some(tokio::spawn(async move {
+            run_obs_supervisor_loop(config, state_watch, state_tx, cmd_rx).await;
+            let mut slot = svc.client.write().unwrap_or_else(|e| e.into_inner());
+            *slot = None;
+        }))
     }
 
-    let (state_tx, state_rx) = watch::channel(ObsState::default());
-    let (cmd_tx, cmd_rx) = mpsc::channel(OBS_CMD_QUEUE_CAPACITY);
+    async fn send_command(
+        &self,
+        req_type: &str,
+        req_data: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let cmd_tx = {
+            let slot = self.client.read().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref()
+                .map(|h| h.cmd_tx.clone())
+                .ok_or_else(|| "OBS WebSocket client is not running".to_string())?
+        };
 
-    {
-        let mut slot = client_slot().write().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(ObsClientHandle { state_rx, cmd_tx });
+        let (reply_tx, reply_rx) = oneshot::channel();
+        cmd_tx
+            .try_send(ObsCommand::Request {
+                req_type: req_type.to_string(),
+                req_data,
+                reply: reply_tx,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => "OBS command queue is full".to_string(),
+                mpsc::error::TrySendError::Closed(_) => {
+                    "OBS WebSocket client is not running".to_string()
+                }
+            })?;
+
+        tokio::time::timeout(OBS_REQUEST_TIMEOUT, reply_rx)
+            .await
+            .map_err(|_| format!("OBS request '{req_type}' timed out after 2s"))?
+            .map_err(|_| "OBS WebSocket request cancelled".to_string())?
     }
 
-    Some(tokio::spawn(async move {
-        run_obs_supervisor_loop(config, state_watch, state_tx, cmd_rx).await;
-        let mut slot = client_slot().write().unwrap_or_else(|e| e.into_inner());
-        *slot = None;
-    }))
+    pub async fn set_current_scene(&self, scene_name: &str) -> Result<String, String> {
+        let data = serde_json::json!({ "sceneName": scene_name });
+        self.send_command("SetCurrentProgramScene", Some(data)).await?;
+        info!(scene = %scene_name, "Switched OBS active scene");
+        Ok(format!("Switched scene to '{}'", scene_name))
+    }
+
+    pub async fn toggle_record(&self) -> Result<String, String> {
+        let resp = self.send_command("ToggleRecord", None).await?;
+        let active = resp
+            .get("outputActive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        info!(recording = active, "Toggled OBS recording");
+        Ok(if active {
+            "Recording started".to_string()
+        } else {
+            "Recording stopped".to_string()
+        })
+    }
+
+    pub async fn toggle_virtual_cam(&self) -> Result<String, String> {
+        let resp = self.send_command("ToggleVirtualCam", None).await?;
+        let active = resp
+            .get("outputActive")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        info!(virtual_cam = active, "Toggled OBS virtual camera");
+        Ok(if active {
+            "Virtual camera started".to_string()
+        } else {
+            "Virtual camera stopped".to_string()
+        })
+    }
+
+    pub async fn toggle_source(
+        &self,
+        scene: &str,
+        item_id: i64,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let data = serde_json::json!({
+            "sceneName": scene,
+            "sceneItemId": item_id,
+            "sceneItemEnabled": enabled,
+        });
+        self.send_command("SetSceneItemEnabled", Some(data)).await?;
+        info!(scene = %scene, item_id, enabled, "Toggled OBS scene item");
+        Ok(format!(
+            "Source {} {}",
+            item_id,
+            if enabled { "shown" } else { "hidden" }
+        ))
+    }
 }
 
 /// Computes the OBS WebSocket v5 authentication response:
@@ -842,75 +937,6 @@ async fn run_obs_session(
             }
         }
     }
-}
-
-async fn send_command(
-    req_type: &str,
-    req_data: Option<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
-    let cmd_tx = {
-        let slot = client_slot().read().unwrap_or_else(|e| e.into_inner());
-        slot.as_ref()
-            .map(|h| h.cmd_tx.clone())
-            .ok_or_else(|| "OBS WebSocket client is not running".to_string())?
-    };
-
-    let (reply_tx, reply_rx) = oneshot::channel();
-    cmd_tx
-        .try_send(ObsCommand::Request {
-            req_type: req_type.to_string(),
-            req_data,
-            reply: reply_tx,
-        })
-        .map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => "OBS command queue is full".to_string(),
-            mpsc::error::TrySendError::Closed(_) => "OBS WebSocket client is not running".to_string(),
-        })?;
-
-    tokio::time::timeout(OBS_REQUEST_TIMEOUT, reply_rx)
-        .await
-        .map_err(|_| format!("OBS request '{req_type}' timed out after 2s"))?
-        .map_err(|_| "OBS WebSocket request cancelled".to_string())?
-}
-
-pub async fn set_current_scene(scene_name: &str) -> Result<String, String> {
-    let data = serde_json::json!({ "sceneName": scene_name });
-    send_command("SetCurrentProgramScene", Some(data)).await?;
-    info!(scene = %scene_name, "Switched OBS active scene");
-    Ok(format!("Switched scene to '{}'", scene_name))
-}
-
-pub async fn toggle_record() -> Result<String, String> {
-    let resp = send_command("ToggleRecord", None).await?;
-    let active = resp["outputActive"].as_bool().unwrap_or(false);
-    info!(recording = active, "Toggled OBS recording");
-    Ok(if active {
-        "OBS recording started".to_string()
-    } else {
-        "OBS recording stopped".to_string()
-    })
-}
-
-pub async fn toggle_virtual_cam() -> Result<String, String> {
-    let resp = send_command("ToggleVirtualCam", None).await?;
-    let active = resp["outputActive"].as_bool().unwrap_or(false);
-    info!(virtual_cam = active, "Toggled OBS virtual camera");
-    Ok(if active {
-        "OBS virtual camera started".to_string()
-    } else {
-        "OBS virtual camera stopped".to_string()
-    })
-}
-
-pub async fn toggle_source(scene: &str, item_id: i64, enabled: bool) -> Result<String, String> {
-    let data = serde_json::json!({
-        "sceneName": scene,
-        "sceneItemId": item_id,
-        "sceneItemEnabled": enabled
-    });
-    send_command("SetSceneItemEnabled", Some(data)).await?;
-    info!(scene = %scene, item_id = item_id, enabled = enabled, "Toggled OBS scene item");
-    Ok(format!("Source {} in '{}' set to {}", item_id, scene, enabled))
 }
 
 fn parse_niri_obs_window_id(windows_stdout: &str) -> Option<String> {

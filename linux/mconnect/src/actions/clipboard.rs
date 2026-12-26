@@ -33,8 +33,277 @@ impl Default for ClipboardState {
     }
 }
 
-static STATE: std::sync::LazyLock<Arc<Mutex<ClipboardState>>> =
-    std::sync::LazyLock::new(|| Arc::new(Mutex::new(ClipboardState::default())));
+/// Owns clipboard echo-suppression and last-text state (no global singleton).
+#[derive(Debug, Default)]
+pub struct ClipboardService {
+    state: Mutex<ClipboardState>,
+}
+
+impl ClipboardService {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn set_event_broadcaster(&self, tx: broadcast::Sender<WireMessage>) {
+        let mut state = self.state.lock().await;
+        state.event_tx = Some(tx);
+    }
+
+    /// Sets the desktop clipboard contents using Wayland (`wl-copy`) or X11 (`xclip`).
+    /// Enforces `max_size_bytes` on the UTF-8 payload before updating state or spawning utilities.
+    /// Records hash and a 2000ms suppression window to prevent echo ping-pong.
+    pub async fn set_clipboard_with_limit(
+        &self,
+        params: &serde_json::Value,
+        max_size_bytes: usize,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let text = params
+            .get("text")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                params
+                    .get("params")
+                    .and_then(|p| p.get("text"))
+                    .and_then(|v| v.as_str())
+            })
+            .ok_or_else(|| "Missing 'text' parameter in clipboard_set".to_string())?;
+
+        if text.len() > max_size_bytes {
+            return Err(format!(
+                "Clipboard payload exceeds maximum size ({} > {} bytes)",
+                text.len(),
+                max_size_bytes
+            ));
+        }
+
+        let text_hash = compute_hash(text);
+
+        // Record echo suppression window before invoking clipboard utility
+        {
+            let mut state = self.state.lock().await;
+            state.last_set_hash = text_hash;
+            state.suppress_until = Instant::now() + Duration::from_millis(2000);
+            state.last_desktop_hash = text_hash;
+            state.last_desktop_text = text.to_string();
+        }
+        runtime.set_clipboard_snippet(text.to_string());
+
+        // Try wl-copy first (Wayland standard)
+        if is_command_available("wl-copy").await {
+            run_clipboard_setter("wl-copy", &[], text, CLIPBOARD_UTIL_TIMEOUT).await?;
+            info!(chars = text.len(), "Updated desktop clipboard via wl-copy");
+            return Ok(format!("Clipboard set ({} chars)", text.len()));
+        }
+
+        // Fallback to xclip (X11)
+        if is_command_available("xclip").await {
+            run_clipboard_setter(
+                "xclip",
+                &["-selection", "clipboard"],
+                text,
+                CLIPBOARD_UTIL_TIMEOUT,
+            )
+            .await?;
+            info!(chars = text.len(), "Updated desktop clipboard via xclip");
+            return Ok(format!("Clipboard set ({} chars)", text.len()));
+        }
+
+        Err("Neither wl-copy nor xclip is available on host system".to_string())
+    }
+
+    pub async fn get_clipboard_data(&self) -> Result<serde_json::Value, String> {
+        if is_command_available("wl-paste").await {
+            if is_current_clipboard_sensitive().await {
+                return Err("Clipboard contains sensitive data (e.g. password manager)".to_string());
+            }
+            let output = tokio::time::timeout(
+                Duration::from_millis(800),
+                Command::new("wl-paste").arg("-n").output(),
+            )
+            .await
+            .map_err(|_| "Timeout reading clipboard from wl-paste".to_string())?
+            .map_err(|e| format!("Failed to execute wl-paste: {e}"))?;
+
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout).to_string();
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                return Ok(json!({ "text": text, "timestamp": now }));
+            }
+        }
+        if is_command_available("xclip").await {
+            let output = tokio::time::timeout(
+                Duration::from_millis(800),
+                Command::new("xclip").args(["-selection", "clipboard", "-o"]).output(),
+            )
+            .await
+            .map_err(|_| "Timeout reading clipboard from xclip".to_string())?
+            .map_err(|e| format!("Failed to execute xclip: {e}"))?;
+
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout).to_string();
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                return Ok(json!({ "text": text, "timestamp": now }));
+            }
+        }
+
+        let state = self.state.lock().await;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        Ok(json!({ "text": state.last_desktop_text, "timestamp": now }))
+    }
+
+    pub async fn get_clipboard(&self) -> Result<String, String> {
+        self.get_clipboard_data().await.map(|v| v.to_string())
+    }
+
+    /// Supervises `wl-paste --watch` and receives clipboard changes over UDS.
+    pub async fn run_supervisor(
+        self: Arc<Self>,
+        event_tx: broadcast::Sender<WireMessage>,
+        runtime: crate::runtime_state::RuntimeState,
+        max_size_bytes: usize,
+    ) {
+        self.set_event_broadcaster(event_tx.clone()).await;
+
+        let sock_path = get_socket_path();
+        if sock_path.exists() {
+            #[cfg(unix)]
+            {
+                if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
+                    if meta.file_type().is_symlink() {
+                        warn!(path = %sock_path.display(), "Refusing to remove symlink at clipboard socket path");
+                        return;
+                    }
+                }
+            }
+            let _ = std::fs::remove_file(&sock_path);
+        }
+
+        let listener = match UnixListener::bind(&sock_path) {
+            Ok(l) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
+                }
+                l
+            }
+            Err(e) => {
+                warn!(error = %e, path = %sock_path.display(), "Failed to bind clipboard Unix domain socket");
+                return;
+            }
+        };
+
+        info!(socket = %sock_path.display(), "Clipboard supervisor listening on Unix domain socket");
+
+        #[allow(unused_variables)]
+        let watcher_child = if is_command_available("wl-paste").await {
+            let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mconnect"));
+            let current_exe_str = current_exe.to_string_lossy().to_string();
+            let max_bytes_str = max_size_bytes.to_string();
+            match Command::new("wl-paste")
+                .args([
+                    "--watch",
+                    &current_exe_str,
+                    "clip-hook",
+                    "--max-bytes",
+                    &max_bytes_str,
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => {
+                    info!(exe = %current_exe_str, "Supervising wl-paste clipboard watcher");
+                    Some(child)
+                }
+                Err(e) => {
+                    warn!(error = %e, "Could not spawn wl-paste --watch watcher");
+                    None
+                }
+            }
+        } else {
+            debug!("wl-paste not found on host; passive clipboard mode active");
+            None
+        };
+
+        loop {
+            match listener.accept().await {
+                Ok((mut socket, _)) => {
+                    let tx = event_tx.clone();
+                    let svc = Arc::clone(&self);
+                    let rt = runtime.clone();
+                    tokio::spawn(async move {
+                        if tx.receiver_count() == 0 {
+                            debug!("Ignoring desktop clipboard hook event with 0 connected clients");
+                            return;
+                        }
+                        let mut buffer = Vec::new();
+                        let mut take = (&mut socket).take(max_size_bytes as u64 + 1);
+                        if let Err(e) = take.read_to_end(&mut buffer).await {
+                            warn!(error = %e, "Error reading from clipboard hook socket");
+                            return;
+                        }
+                        if buffer.is_empty() || buffer.len() > max_size_bytes {
+                            return;
+                        }
+                        let Ok(text) = String::from_utf8(buffer) else {
+                            return;
+                        };
+                        if tx.receiver_count() == 0 {
+                            return;
+                        }
+                        let hash = compute_hash(&text);
+                        let now = Instant::now();
+                        {
+                            let mut state = svc.state.lock().await;
+                            if (state.last_set_hash == hash && now < state.suppress_until)
+                                || state.last_desktop_hash == hash
+                            {
+                                debug!(hash = hash, "Suppressing clipboard echo reflection");
+                                return;
+                            }
+                            state.last_desktop_hash = hash;
+                            state.last_desktop_text = text.clone();
+                        }
+                        rt.set_clipboard_snippet(text.clone());
+                        let unix_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        info!(chars = text.len(), "Broadcasting desktop clipboard change to clients");
+                        let msg = WireMessage::event(
+                            "clipboard_update",
+                            json!({
+                                "text": text,
+                                "timestamp": unix_ms,
+                            }),
+                        );
+                        let _ = tx.send(msg);
+                    });
+                }
+                Err(e) => {
+                    error!(error = %e, "Error accepting connection on clipboard socket");
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        }
+        #[allow(unreachable_code)]
+        if let Some(mut child) = watcher_child {
+            let _ = child.kill().await;
+        }
+    }
+}
 
 pub fn compute_hash(s: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
@@ -44,11 +313,6 @@ pub fn compute_hash(s: &str) -> u64 {
 
 pub fn get_socket_path() -> PathBuf {
     crate::runtime_state::resolve_secure_runtime_dir().join("mconnect-clipboard.sock")
-}
-
-pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
-    let mut state = STATE.lock().await;
-    state.event_tx = Some(tx);
 }
 
 pub const DEFAULT_MAX_CLIPBOARD_BYTES: usize = 1_048_576; // 1 MiB
@@ -93,127 +357,6 @@ async fn run_clipboard_setter(
             Err(format!("Timed out updating clipboard via {cmd}"))
         }
     }
-}
-
-/// Sets the desktop clipboard contents using the default 1 MiB size limit.
-pub async fn set_clipboard(params: &serde_json::Value) -> Result<String, String> {
-    set_clipboard_with_limit(params, DEFAULT_MAX_CLIPBOARD_BYTES).await
-}
-
-/// Sets the desktop clipboard contents using Wayland (`wl-copy`) or X11 (`xclip`).
-/// Enforces `max_size_bytes` on the UTF-8 payload before updating state or spawning utilities.
-/// Records hash and a 2000ms suppression window to prevent echo ping-pong.
-pub async fn set_clipboard_with_limit(
-    params: &serde_json::Value,
-    max_size_bytes: usize,
-) -> Result<String, String> {
-    let text = params
-        .get("text")
-        .and_then(|v| v.as_str())
-        .or_else(|| params.get("params").and_then(|p| p.get("text")).and_then(|v| v.as_str()))
-        .ok_or_else(|| "Missing 'text' parameter in clipboard_set".to_string())?;
-
-    if text.len() > max_size_bytes {
-        return Err(format!(
-            "Clipboard payload exceeds maximum size ({} > {} bytes)",
-            text.len(),
-            max_size_bytes
-        ));
-    }
-
-    let text_hash = compute_hash(text);
-
-    // Record echo suppression window before invoking clipboard utility
-    {
-        let mut state = STATE.lock().await;
-        state.last_set_hash = text_hash;
-        state.suppress_until = Instant::now() + Duration::from_millis(2000);
-        state.last_desktop_hash = text_hash;
-        state.last_desktop_text = text.to_string();
-    }
-    crate::runtime_state::set_clipboard_snippet(text.to_string());
-
-    // Try wl-copy first (Wayland standard)
-    if is_command_available("wl-copy").await {
-        run_clipboard_setter("wl-copy", &[], text, CLIPBOARD_UTIL_TIMEOUT).await?;
-        info!(chars = text.len(), "Updated desktop clipboard via wl-copy");
-        return Ok(format!("Clipboard set ({} chars)", text.len()));
-    }
-
-    // Fallback to xclip (X11)
-    if is_command_available("xclip").await {
-        run_clipboard_setter("xclip", &["-selection", "clipboard"], text, CLIPBOARD_UTIL_TIMEOUT)
-            .await?;
-        info!(chars = text.len(), "Updated desktop clipboard via xclip");
-        return Ok(format!("Clipboard set ({} chars)", text.len()));
-    }
-
-    Err("Neither wl-copy nor xclip is available on host system".to_string())
-}
-
-/// Reads the current desktop clipboard contents as a structured JSON object `{ text, timestamp }`.
-pub async fn get_clipboard_data() -> Result<serde_json::Value, String> {
-    if is_command_available("wl-paste").await {
-        let output = tokio::time::timeout(
-            Duration::from_millis(800),
-            Command::new("wl-paste").arg("-n").output(),
-        )
-        .await
-        .map_err(|_| "Timeout reading clipboard from wl-paste".to_string())?
-        .map_err(|e| format!("Failed to execute wl-paste: {e}"))?;
-
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-
-            return Ok(json!({
-                "text": text,
-                "timestamp": now,
-            }));
-        }
-    }
-
-    if is_command_available("xclip").await {
-        let output = tokio::time::timeout(
-            Duration::from_millis(800),
-            Command::new("xclip").args(["-selection", "clipboard", "-o"]).output(),
-        )
-        .await
-        .map_err(|_| "Timeout reading clipboard from xclip".to_string())?
-        .map_err(|e| format!("Failed to execute xclip: {e}"))?;
-
-        if output.status.success() {
-            let text = String::from_utf8_lossy(&output.stdout).to_string();
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-
-            return Ok(json!({
-                "text": text,
-                "timestamp": now,
-            }));
-        }
-    }
-
-    // Fallback: return last known desktop text from state
-    let state = STATE.lock().await;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    Ok(json!({
-        "text": state.last_desktop_text,
-        "timestamp": now,
-    }))
-}
-
-/// Reads the current desktop clipboard contents encoded as a JSON string.
-pub async fn get_clipboard() -> Result<String, String> {
-    get_clipboard_data().await.map(|v| v.to_string())
 }
 
 /// Helper to determine if a set of MIME types contains password manager hints.
@@ -289,161 +432,6 @@ pub async fn send_clip_hook_with_limit(
     Ok(())
 }
 
-/// Supervises `wl-paste --watch` and receives clipboard changes over UDS.
-pub async fn run_clipboard_supervisor(
-    event_tx: broadcast::Sender<WireMessage>,
-    max_size_bytes: usize,
-) {
-    set_event_broadcaster(event_tx.clone()).await;
-
-    let sock_path = get_socket_path();
-    if sock_path.exists() {
-        #[cfg(unix)]
-        {
-            if let Ok(meta) = std::fs::symlink_metadata(&sock_path) {
-                if meta.file_type().is_symlink() {
-                    warn!(path = %sock_path.display(), "Refusing to remove symlink at clipboard socket path");
-                    return;
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&sock_path);
-    }
-
-    let listener = match UnixListener::bind(&sock_path) {
-        Ok(l) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
-            }
-            l
-        }
-        Err(e) => {
-            warn!(error = %e, path = %sock_path.display(), "Failed to bind clipboard Unix domain socket");
-            return;
-        }
-    };
-
-    info!(socket = %sock_path.display(), "Clipboard supervisor listening on Unix domain socket");
-
-    // Spawn wl-paste --watch if on Wayland
-    let watcher_child = if is_command_available("wl-paste").await {
-        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mconnect"));
-        let current_exe_str = current_exe.to_string_lossy().to_string();
-
-        let max_bytes_str = max_size_bytes.to_string();
-        match Command::new("wl-paste")
-            .args([
-                "--watch",
-                &current_exe_str,
-                "clip-hook",
-                "--max-bytes",
-                &max_bytes_str,
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                info!(exe = %current_exe_str, "Supervising wl-paste clipboard watcher");
-                Some(child)
-            }
-            Err(e) => {
-                warn!(error = %e, "Could not spawn wl-paste --watch watcher");
-                None
-            }
-        }
-    } else {
-        debug!("wl-paste not found on host; passive clipboard mode active");
-        None
-    };
-
-    // Accept loop for incoming clipboard change events
-    loop {
-        match listener.accept().await {
-            Ok((mut socket, _)) => {
-                let tx = event_tx.clone();
-                tokio::spawn(async move {
-                    // Short-circuit when zero authenticated clients are subscribed so offline
-                    // desktop copies are never retained in state or broadcast.
-                    if tx.receiver_count() == 0 {
-                        debug!("Ignoring desktop clipboard hook event with 0 connected clients");
-                        return;
-                    }
-
-                    let mut buffer = Vec::new();
-                    // Read up to max_size_bytes + 1
-                    let mut take = (&mut socket).take(max_size_bytes as u64 + 1);
-                    if let Err(e) = take.read_to_end(&mut buffer).await {
-                        warn!(error = %e, "Error reading from clipboard hook socket");
-                        return;
-                    }
-
-                    if buffer.is_empty() || buffer.len() > max_size_bytes {
-                        return;
-                    }
-
-                    let text = match String::from_utf8(buffer) {
-                        Ok(t) => t,
-                        Err(_) => return, // Ignore binary / non-utf8 payloads
-                    };
-
-                    if tx.receiver_count() == 0 {
-                        return;
-                    }
-
-                    let hash = compute_hash(&text);
-                    let now = Instant::now();
-
-                    {
-                        let mut state = STATE.lock().await;
-                        // Echo suppression check
-                        if (state.last_set_hash == hash && now < state.suppress_until)
-                            || state.last_desktop_hash == hash
-                        {
-                            debug!(hash = hash, "Suppressing clipboard echo reflection");
-                            return;
-                        }
-
-                        state.last_desktop_hash = hash;
-                        state.last_desktop_text = text.clone();
-                    }
-                    crate::runtime_state::set_clipboard_snippet(text.clone());
-
-                    let unix_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-
-                    info!(chars = text.len(), "Broadcasting desktop clipboard change to clients");
-
-                    let msg = WireMessage::event(
-                        "clipboard_update",
-                        json!({
-                            "text": text,
-                            "timestamp": unix_ms,
-                            "source": "desktop",
-                        }),
-                    );
-
-                    let _ = tx.send(msg);
-                });
-            }
-            Err(e) => {
-                error!(error = %e, "Clipboard socket accept error");
-                break;
-            }
-        }
-    }
-
-    if let Some(mut child) = watcher_child {
-        let _ = child.kill().await;
-    }
-    let _ = std::fs::remove_file(&sock_path);
-}
-
 async fn is_command_available(cmd: &str) -> bool {
     Command::new("which")
         .arg(cmd)
@@ -512,7 +500,10 @@ mod tests {
         let params = json!({
             "text": "a".repeat(129),
         });
-        let err = set_clipboard_with_limit(&params, 128)
+        let svc = ClipboardService::new();
+        let rt = crate::runtime_state::RuntimeState::new();
+        let err = svc
+            .set_clipboard_with_limit(&params, 128, &rt)
             .await
             .expect_err("payload over limit must be rejected");
         assert!(err.contains("129 > 128 bytes"), "unexpected error: {err}");

@@ -1,11 +1,39 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 23:05:00 IST (Completed **Tier 4 Batch B16** `#79`, `#82`, `#80`: unified control IPC + `watch`/`broadcast` split + `AppState`/`RuntimeState`, `server/` & `DeckConnectionManager.kt` decomposition, native `pipewire-rs` event monitor with manual-override preservation, and Android `compileSdk`/`targetSdk = 36` with edge-to-edge insets; only B17 `#77` & `#78` remain open)
+2026-12-27 00:14:00 IST (Finished **#79 zero-global `AppState` migration** — all 8 action modules converted to `<Name>Service` structs owned by `AppState`, `runtime_state::PROCESS_RUNTIME` removed; **Tier 4 Batch B16** `#79`, `#82`, `#80` is now fully complete; only B17 `#77` & `#78` remain open)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80`, uncommitted on top of `702d988`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + follow-up `Fixes #79` commit)**.
 > **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+
+## 🏗️ Session 2026-12-27 (89) [00:14 IST] — Completed Zero-Global `AppState` Migration (`Fixes #79`)
+
+**Current State:**
+- Completed the remaining half of **`#79`** on top of `86c9ee8`, eliminating **all** mutable global singletons across `linux/mconnect/src/`:
+  - Migrated all 8 action modules into explicit service structs owned as `Arc<...Service>` fields on `AppState`: `AudioRouterService`, `CameraService`, `ClipboardService`, `DiscordService`, `NotificationService`, `ObsService`, `ScreenShareService`, and `WirelessAdbService`.
+  - Deleted `runtime_state::PROCESS_RUNTIME` and all global wrapper functions; threaded explicit `runtime: &RuntimeState` parameters through action methods, `server/{mod,auth,control,session}.rs`, `actions/mod.rs`, `actions/metrics.rs`, and `main.rs`.
+  - Cleaned up `wireless_adb.rs` (`list_connected_for_peer`/`check_already_connected` free helpers, restored call-site args), `discord.rs` (moved session/mic helpers into `impl DiscordService`, cloned `Arc` before `tokio::spawn` tasks, updated unit tests), `notifications.rs` (restored `PAIRING_ACTION_ACCEPT`/`REJECT`), `screen_share.rs`, `clipboard.rs`, `audio_router.rs`, and `camera.rs`.
+  - Verified only **3** intentional non-mutable-state statics remain in the entire crate: `config::CONFIG_SAVE_LOCK` (process-wide file-save mutex), `processes::PAGE_SIZE_BYTES` (immutable `sysconf` cache), and `discord::SILENCE_FRAME` (immutable zeroed PCM array).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **153 passed, 0 failed, 1 ignored** (`2.01s`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`28.05s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service`: `ActiveState=active`, `MainPID=228714`, **`RSS=14,508 KiB` (`14.2 MiB`)**, `MemoryCurrent=12,587,008` B (`12.0 MiB`, `< 20 MB` target); **0 `pactl` processes running**; native `pipewire-rs` detected `AirBass Earbuds` and set default sink natively; `realme RMX3868` auto-reconnected & authenticated over WSS in `20ms`.
+  - Live IPC smoke checks: `mconnect devices --json`, `mconnect pair --json`, `mconnect pair --cancel --json`, `{"action":"get_state"}` (`status: ok`, `connected: true`, `headphone_active: true`), and `mconnect-state.json` all verified.
+- **Decisions & Rationales:**
+  - Kept `list_connected_for_peer` and `check_already_connected` in `wireless_adb.rs` as pure free functions (no `self` needed) above `impl WirelessAdbService`.
+  - Kept `watcher_child` in `clipboard.rs` alive for the supervisor loop lifetime with `#[allow(unused_variables)]` to preserve zero-warning builds.
+- **Commit/push status:** Committed locally on `main` right after `86c9ee8` (`Fixes #79`), **not pushed** to `origin/main`.
+
+**Next Steps:**
+1. Push `main` (`86c9ee8` + `#79` commit) to `origin/main` when ready to auto-close `#79`, `#80`, and `#82`.
+2. Sign and visually smoke-test the API 36 R8 release APK on `realme RMX3868` (edge-to-edge bars, overlays, bottom sheets, `MY_PACKAGE_REPLACED` FGS startup, live mic/camera/recording).
+3. Live-test 3.5mm jack / Bluetooth headset hotplug and manual sink override preservation with `pipewire-rs`.
+4. Plan and implement final Tier 4 Batch **B17** (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
+
+**Known Issues & Blockers:**
+- API 36 release APK (`2.4M`) from `86c9ee8` is built/linted/unit-tested and awaiting signing + visual check on `realme RMX3868`.
+- B17 (`#77`, `#78`) remains open.
 
 ## 🏗️ Session 2026-12-26 (88) [23:05 IST] — Completed Tier 4 Batch B16 (`#79`, `#82`, `#80`)
 

@@ -878,7 +878,6 @@ async fn main() -> ExitCode {
 
     let (trusted_init, _) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
     let runtime = runtime_state::RuntimeState::new();
-    runtime_state::bind_process_runtime(runtime.clone());
     runtime.init(
         identity_arc.daemon_id.to_string(),
         friendly_name.clone(),
@@ -902,55 +901,55 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, clipboard_task, pw_monitor) = match server {
+    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, clipboard_task, pw_monitor, screen_share_svc) = match server {
         Some(s) => {
+            let app = s.state();
             let event_tx = s.event_sender();
             let state_watch = s.state_watchers();
             let pw_mon = actions::pipewire_monitor::PipeWireMonitor::start();
-            actions::discord::set_pipewire_monitor(Arc::clone(&pw_mon));
-            actions::wireless_adb::init(event_tx.clone(), state_watch.clone()).await;
-            actions::screen_share::init(state_watch.clone(), config_arc.screen_share.clone()).await;
+            app.discord.set_pipewire_monitor(Arc::clone(&pw_mon));
+            app.wireless_adb.init(event_tx.clone(), state_watch.clone()).await;
+            app.screen_share.init(state_watch.clone(), config_arc.screen_share.clone()).await;
             let n_task = if config_arc.notifications.enabled {
                 Some(
-                    actions::notifications::init(
-                        &config_arc.notifications.ignored_packages,
-                        &config_arc.notifications.context_rules,
-                        config_arc.notifications.timeout_ms,
-                        event_tx.clone(),
-                        Some(config_path.clone()),
-                    )
-                    .await,
+                    app.notifications
+                        .init(
+                            &config_arc.notifications.ignored_packages,
+                            &config_arc.notifications.context_rules,
+                            config_arc.notifications.timeout_ms,
+                            event_tx.clone(),
+                            Some(config_path.clone()),
+                        )
+                        .await,
                 )
             } else {
                 None
             };
-            let obs_t = actions::obs::spawn_obs_supervisor(config_arc.obs.clone(), state_watch.clone());
-            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(
-                event_tx.clone(),
-                state_watch.clone(),
-            ));
-            actions::audio_router::set_config_persistence(
-                config_path.clone(),
-                config_arc.audio_router.enabled,
-            )
-            .await;
-            let ar_task = tokio::spawn(actions::audio_router::run_audio_router_worker(
+            let obs_t = app.obs.spawn_supervisor(config_arc.obs.clone(), state_watch.clone());
+            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(Arc::clone(&app)));
+            app.audio_router
+                .set_config_persistence(config_path.clone(), config_arc.audio_router.enabled)
+                .await;
+            let ar_task = tokio::spawn(Arc::clone(&app.audio_router).run_worker(
                 state_watch,
                 Arc::clone(&pw_mon),
+                app.runtime.clone(),
             ));
             let clip_task = if config_arc.clipboard.enabled {
-                Some(tokio::spawn(actions::clipboard::run_clipboard_supervisor(
+                Some(tokio::spawn(Arc::clone(&app.clipboard).run_supervisor(
                     event_tx,
+                    app.runtime.clone(),
                     config_arc.clipboard.max_size_bytes,
                 )))
             } else {
                 None
             };
+            let ss_svc = Arc::clone(&app.screen_share);
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), clip_task, Some(pw_mon))
+            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), clip_task, Some(pw_mon), Some(ss_svc))
         }
-        None => (None, None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -991,7 +990,9 @@ async fn main() -> ExitCode {
     }
 
     // Stop active scrcpy session cleanly so no orphan window lingers
-    actions::screen_share::shutdown().await;
+    if let Some(ss) = screen_share_svc {
+        ss.shutdown().await;
+    }
 
     // Abort background tasks on shutdown
     udp_responder_task.abort();

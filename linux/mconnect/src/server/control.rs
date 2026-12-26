@@ -252,7 +252,7 @@ async fn dispatch_control_action(
             serde_json::json!({ "status": "ok", "fingerprint": state_ref.cert_fingerprint })
         }
         "adb_connect" => match state_ref.runtime.get_connected_client_ip() {
-            Some(ip) => match crate::actions::wireless_adb::request_remote_enable(ip).await {
+            Some(ip) => match state_ref.wireless_adb.request_remote_enable(ip, &state_ref.runtime).await {
                 Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                 Err(err) => serde_json::json!({ "status": "error", "message": err }),
             },
@@ -262,15 +262,15 @@ async fn dispatch_control_action(
             }),
         },
         "adb_disconnect" => match state_ref.runtime.get_connected_client_ip() {
-            Some(ip) => match crate::actions::wireless_adb::request_remote_disable(ip).await {
+            Some(ip) => match state_ref.wireless_adb.request_remote_disable(ip, &state_ref.runtime).await {
                 Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                 Err(err) => serde_json::json!({ "status": "error", "message": err }),
             },
             None => {
-                let st = crate::actions::wireless_adb::get_state(None).await;
+                let st = state_ref.wireless_adb.get_state(None, &state_ref.runtime).await;
                 if let Some(ep) = st.endpoint.as_deref() {
                     if let Ok(addr) = ep.parse::<SocketAddr>() {
-                        let _ = crate::actions::wireless_adb::disconnect_for_peer(addr.ip()).await;
+                        let _ = state_ref.wireless_adb.disconnect_for_peer(addr.ip(), &state_ref.runtime).await;
                     }
                 }
                 serde_json::json!({ "status": "ok", "message": "Wireless ADB disconnected" })
@@ -278,7 +278,7 @@ async fn dispatch_control_action(
         },
         "adb_status" => {
             let peer_ip = state_ref.runtime.get_connected_client_ip();
-            let st = crate::actions::wireless_adb::get_state(peer_ip).await;
+            let st = state_ref.wireless_adb.get_state(peer_ip, &state_ref.runtime).await;
             serde_json::json!({ "status": "ok", "wireless_adb": st })
         }
         "adb_pair" => {
@@ -287,7 +287,7 @@ async fn dispatch_control_action(
                 .and_then(|c| c.as_str())
                 .unwrap_or("");
             match state_ref.runtime.get_connected_client_ip() {
-                Some(ip) => match crate::actions::wireless_adb::pair_for_peer(ip, code).await {
+                Some(ip) => match state_ref.wireless_adb.pair_for_peer(ip, code, &state_ref.runtime).await {
                     Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                     Err(err) => serde_json::json!({ "status": "error", "message": err }),
                 },
@@ -301,7 +301,11 @@ async fn dispatch_control_action(
             let params = parsed.get("params").unwrap_or(&serde_json::Value::Null);
             match state_ref.runtime.get_connected_client_ip() {
                 Some(ip) => {
-                    match crate::actions::screen_share::start_for_peer(ip, params, true).await {
+                    match state_ref
+                        .screen_share
+                        .start_for_peer(ip, params, true, &state_ref.wireless_adb, &state_ref.runtime)
+                        .await
+                    {
                         Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                         Err(err) => serde_json::json!({ "status": "error", "message": err }),
                     }
@@ -314,20 +318,28 @@ async fn dispatch_control_action(
         }
         "screen_stop" => {
             let peer_ip = state_ref.runtime.get_connected_client_ip();
-            match crate::actions::screen_share::stop_and_disable_adb(peer_ip).await {
+            match state_ref
+                .screen_share
+                .stop_and_disable_adb(peer_ip, &state_ref.wireless_adb, &state_ref.runtime)
+                .await
+            {
                 Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                 Err(err) => serde_json::json!({ "status": "error", "message": err }),
             }
         }
         "screen_off" => {
             let peer_ip = state_ref.runtime.get_connected_client_ip();
-            match crate::actions::screen_share::stop_and_power_off(peer_ip).await {
+            match state_ref
+                .screen_share
+                .stop_and_power_off(peer_ip, &state_ref.wireless_adb, &state_ref.runtime)
+                .await
+            {
                 Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
                 Err(err) => serde_json::json!({ "status": "error", "message": err }),
             }
         }
         "screen_status" => {
-            let st = crate::actions::screen_share::get_state().await;
+            let st = state_ref.screen_share.get_state().await;
             serde_json::json!({ "status": "ok", "screen_share": st })
         }
         "mic_toggle" => {
@@ -388,7 +400,7 @@ async fn dispatch_control_action(
                 }
             }
         }
-        "record_toggle" => match crate::actions::discord::toggle_vc_record().await {
+        "record_toggle" => match state_ref.discord.toggle_vc_record(&state_ref.runtime).await {
             Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
             Err(err) => serde_json::json!({ "status": "error", "message": err }),
         },

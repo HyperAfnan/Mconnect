@@ -58,10 +58,10 @@ pub(super) async fn handle_connection(
     if authenticated_device_id.is_some() {
         let was_last_client = state.runtime.set_client_disconnected(&session_id);
         if was_last_client {
-            crate::actions::discord::reconcile_client_disconnect().await;
-            crate::actions::camera::reconcile_client_disconnect().await;
-            crate::actions::notifications::reconcile_client_disconnect().await;
-            crate::actions::wireless_adb::reconcile_client_disconnect().await;
+            state.discord.reconcile_client_disconnect(&state.runtime).await;
+            state.camera.reconcile_client_disconnect(&state.runtime).await;
+            state.notifications.reconcile_client_disconnect().await;
+            state.wireless_adb.reconcile_client_disconnect(&state.runtime).await;
         }
     }
 
@@ -280,7 +280,7 @@ pub(super) async fn run_ws_session(
                     Message::Binary(bytes) => {
                         if authenticated_device_id.is_some() {
                             if bytes.len() <= 4096 {
-                                crate::actions::discord::write_phone_mic_chunk(&bytes).await;
+                                state.discord.write_phone_mic_chunk(&bytes).await;
                             } else {
                                 warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized binary audio chunk rejected (> 4KB)");
                             }
@@ -306,7 +306,7 @@ pub(super) async fn run_ws_session(
 
 async fn handle_command(
     ws: &mut tokio_tungstenite::WebSocketStream<MaybeTlsStream>,
-    state: &AppState,
+    state: &Arc<AppState>,
     peer_addr: SocketAddr,
     wire: WireMessage,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -331,11 +331,14 @@ async fn handle_command(
                 None,
             )
         } else {
-            match crate::actions::clipboard::set_clipboard_with_limit(
-                params,
-                state.config.clipboard.max_size_bytes,
-            )
-            .await
+            match state
+                .clipboard
+                .set_clipboard_with_limit(
+                    params,
+                    state.config.clipboard.max_size_bytes,
+                    &state.runtime,
+                )
+                .await
             {
                 Ok(msg) => (true, msg, None),
                 Err(err) => (false, err, None),
@@ -349,13 +352,15 @@ async fn handle_command(
                 None,
             )
         } else {
-            match crate::actions::clipboard::get_clipboard_data().await {
+            match state.clipboard.get_clipboard_data().await {
                 Ok(val) => (true, "Clipboard retrieved".to_string(), Some(val)),
                 Err(err) => (false, err, None),
             }
         }
     } else {
-        match crate::actions::execute_action_for_peer(action, params, Some(peer_addr.ip())).await {
+        match crate::actions::execute_action_for_peer(state, action, params, Some(peer_addr.ip()))
+            .await
+        {
             Ok(msg) => (true, msg, None),
             Err(err) => (false, err, None),
         }

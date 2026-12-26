@@ -370,19 +370,6 @@ impl RuntimeState {
     }
 }
 
-// Temporary process-wide bridge during action-module migration. Action modules
-// receive their `RuntimeState` from `AppState` at init time; `AppState` itself
-// never touches this slot.
-static PROCESS_RUNTIME: std::sync::OnceLock<RuntimeState> = std::sync::OnceLock::new();
-
-pub fn bind_process_runtime(runtime: RuntimeState) {
-    let _ = PROCESS_RUNTIME.set(runtime);
-}
-
-fn current_runtime() -> RuntimeState {
-    PROCESS_RUNTIME.get_or_init(RuntimeState::new).clone()
-}
-
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -479,95 +466,6 @@ fn write_state_file_atomic(state: &DaemonRuntimeState) {
     }
 }
 
-pub fn init_runtime_state(
-    daemon_id: String,
-    friendly_name: String,
-    hostname: String,
-    port: u16,
-    video_port: u16,
-    paired_count: usize,
-) {
-    current_runtime().init(daemon_id, friendly_name, hostname, port, video_port, paired_count);
-}
-
-pub fn set_client_connected(
-    session_id: String,
-    device_id: String,
-    device_name: String,
-    ip: String,
-) {
-    current_runtime().set_client_connected(session_id, device_id, device_name, ip);
-}
-
-/// Removes `session_id` from active connected clients.
-/// Returns `true` if this was the last connected session (callers should tear down shared subsystems).
-pub fn set_client_disconnected(session_id: &str) -> bool {
-    current_runtime().set_client_disconnected(session_id)
-}
-
-pub fn set_camera_active(active: bool, device: String, resolution: String, fps: u32) {
-    current_runtime().set_camera_active(active, device, resolution, fps);
-}
-
-pub fn set_mic_active(active: bool) {
-    current_runtime().set_mic_active(active);
-}
-
-pub fn set_headphone_active(active: bool) {
-    current_runtime().set_headphone_active(active);
-}
-
-pub fn set_recording_active(active: bool) {
-    current_runtime().set_recording_active(active);
-}
-
-pub fn is_mic_active() -> bool {
-    current_runtime().is_mic_active()
-}
-
-pub fn is_camera_active() -> bool {
-    current_runtime().is_camera_active()
-}
-
-pub fn set_pending_pairing(pending: Option<PendingPairingInfo>) {
-    current_runtime().set_pending_pairing(pending);
-}
-
-pub fn get_pending_pairing() -> Option<PendingPairingInfo> {
-    current_runtime().get_pending_pairing()
-}
-
-pub fn set_wireless_adb_state(info: WirelessAdbRuntimeInfo) {
-    current_runtime().set_wireless_adb_state(info);
-}
-
-pub fn get_connected_client_ip() -> Option<std::net::IpAddr> {
-    current_runtime().get_connected_client_ip()
-}
-
-pub fn get_connected_client_name() -> Option<String> {
-    current_runtime().get_connected_client_name()
-}
-
-pub fn set_screen_share_state(info: ScreenShareRuntimeInfo) {
-    current_runtime().set_screen_share_state(info);
-}
-
-pub fn set_clipboard_snippet(snippet: String) {
-    current_runtime().set_clipboard_snippet(snippet);
-}
-
-pub fn update_paired_count(count: usize) {
-    current_runtime().update_paired_count(count);
-}
-
-pub fn get_runtime_state_snapshot() -> DaemonRuntimeState {
-    current_runtime().snapshot()
-}
-
-pub fn cleanup_runtime_state() {
-    current_runtime().cleanup();
-}
 
 #[cfg(test)]
 mod tests {

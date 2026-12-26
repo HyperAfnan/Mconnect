@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -451,40 +451,53 @@ impl Default for ScreenShareController {
     }
 }
 
-static CONTROLLER: LazyLock<Arc<Mutex<ScreenShareController>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(ScreenShareController::default())));
-
-pub async fn init(state_watch: crate::channels::StateWatchers, config: ScreenShareConfig) {
-    let mut ctrl = CONTROLLER.lock().await;
-    ctrl.state_watch = Some(state_watch);
-    ctrl.config = config;
-    info!(
-        enabled = ctrl.config.enabled,
-        max_size = ctrl.config.max_size,
-        max_fps = ctrl.config.max_fps,
-        bitrate_mbps = ctrl.config.video_bit_rate_mbps,
-        "Screen share controller initialized (scrcpy launcher)"
-    );
+/// Owns scrcpy screen-sharing state, config, and lifecycle channels (no global singleton).
+#[derive(Default)]
+pub struct ScreenShareService {
+    controller: Mutex<ScreenShareController>,
 }
 
-async fn publish_state(next: ScreenShareState) {
-    let state_watch = {
-        let mut ctrl = CONTROLLER.lock().await;
-        ctrl.state = next.clone();
-        ctrl.state_watch.clone()
-    };
+impl ScreenShareService {
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-    runtime_state::set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
-        active: next.active,
-        serial: next.serial.clone(),
-        endpoint: next.endpoint.clone(),
-        pid: next.pid,
-        state: next.state.clone(),
-        message: next.message.clone(),
-    });
+    pub async fn init(&self, state_watch: crate::channels::StateWatchers, config: ScreenShareConfig) {
+        let mut ctrl = self.controller.lock().await;
+        ctrl.state_watch = Some(state_watch);
+        ctrl.config = config;
+        info!(
+            enabled = ctrl.config.enabled,
+            max_size = ctrl.config.max_size,
+            max_fps = ctrl.config.max_fps,
+            bitrate_mbps = ctrl.config.video_bit_rate_mbps,
+            "Screen share controller initialized (scrcpy launcher)"
+        );
+    }
 
-    if let Some(watch) = state_watch {
-        watch.publish_screen_share(next);
+    async fn publish_state(&self, next: ScreenShareState, runtime: &crate::runtime_state::RuntimeState) {
+        let state_watch = {
+            let mut ctrl = self.controller.lock().await;
+            ctrl.state = next.clone();
+            ctrl.state_watch.clone()
+        };
+
+        runtime.set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
+            active: next.active,
+            serial: next.serial.clone(),
+            endpoint: next.endpoint.clone(),
+            pid: next.pid,
+            state: next.state.clone(),
+            message: next.message.clone(),
+        });
+
+        if let Some(watch) = state_watch {
+            watch.publish_screen_share(next);
+        }
+    }
+
+    pub async fn get_state(&self) -> ScreenShareState {
+        self.controller.lock().await.state.clone()
     }
 }
 
@@ -497,11 +510,6 @@ fn send_sigterm(pid: u32) {
     unsafe {
         let _ = kill(pid as i32, SIGTERM);
     }
-}
-
-pub async fn get_state() -> ScreenShareState {
-    let ctrl = CONTROLLER.lock().await;
-    ctrl.state.clone()
 }
 
 fn try_begin_start(
@@ -530,8 +538,12 @@ fn try_begin_start(
     Ok((opts, ctrl.state_watch.clone(), next))
 }
 
-fn broadcast_state_snapshot(state_watch: Option<crate::channels::StateWatchers>, next: &ScreenShareState) {
-    runtime_state::set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
+fn broadcast_state_snapshot(
+    state_watch: Option<crate::channels::StateWatchers>,
+    next: &ScreenShareState,
+    runtime: &crate::runtime_state::RuntimeState,
+) {
+    runtime.set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
         active: next.active,
         serial: next.serial.clone(),
         endpoint: next.endpoint.clone(),
@@ -545,343 +557,397 @@ fn broadcast_state_snapshot(state_watch: Option<crate::channels::StateWatchers>,
     }
 }
 
-pub async fn start_for_peer(
-    peer_ip: IpAddr,
-    params: &serde_json::Value,
-    allow_remote_enable: bool,
-) -> Result<String, String> {
-    let (opts, connecting_tx, connecting_state) = {
-        let mut ctrl = CONTROLLER.lock().await;
-        try_begin_start(&mut ctrl, params)?
-    };
-    broadcast_state_snapshot(connecting_tx, &connecting_state);
+impl ScreenShareService {
+    pub async fn start_for_peer(
+        self: &Arc<Self>,
+        peer_ip: IpAddr,
+        params: &serde_json::Value,
+        allow_remote_enable: bool,
+        adb: &Arc<wireless_adb::WirelessAdbService>,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let (opts, connecting_tx, connecting_state) = {
+            let mut ctrl = self.controller.lock().await;
+            try_begin_start(&mut ctrl, params)?
+        };
+        broadcast_state_snapshot(connecting_tx, &connecting_state, runtime);
 
-    let matched = match wireless_adb::ensure_connected_serial(peer_ip, allow_remote_enable).await {
-        Ok(m) => m,
-        Err(err) => {
-            publish_state(ScreenShareState {
-                active: false,
-                serial: None,
-                endpoint: None,
-                pid: None,
-                state: "error".to_string(),
-                message: Some(err.clone()),
-            })
-            .await;
-            return Err(err);
-        }
-    };
-
-    let display_env = match resolve_display_env().await {
-        Ok(env) => env,
-        Err(err) => {
-            publish_state(ScreenShareState {
-                active: false,
-                serial: Some(matched.serial),
-                endpoint: Some(matched.endpoint),
-                pid: None,
-                state: "error".to_string(),
-                message: Some(err.clone()),
-            })
-            .await;
-            return Err(err);
-        }
-    };
-
-    let client_name = runtime_state::get_connected_client_name();
-    let title = sanitize_window_title(client_name.as_deref());
-    let args = build_scrcpy_args(&matched.serial, &title, &opts);
-
-    let mut cmd = Command::new("scrcpy");
-    cmd.args(&args)
-        .envs(display_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let msg = "scrcpy binary not found on host PATH".to_string();
-            publish_state(ScreenShareState {
-                active: false,
-                serial: Some(matched.serial),
-                endpoint: Some(matched.endpoint),
-                pid: None,
-                state: "error".to_string(),
-                message: Some(msg.clone()),
-            })
-            .await;
-            return Err(msg);
-        }
-        Err(e) => {
-            let msg = format!("Failed to start scrcpy: {e}");
-            publish_state(ScreenShareState {
-                active: false,
-                serial: Some(matched.serial),
-                endpoint: Some(matched.endpoint),
-                pid: None,
-                state: "error".to_string(),
-                message: Some(msg.clone()),
-            })
-            .await;
-            return Err(msg);
-        }
-    };
-
-    let pid = child.id();
-    let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
-    let stderr_task = child.stderr.take().map(|stderr| {
-        let tail_clone = Arc::clone(&stderr_tail);
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let mut tail = tail_clone.lock().await;
-                if tail.len() >= MAX_STDERR_LINES {
-                    tail.remove(0);
-                }
-                tail.push(trimmed.to_string());
+        let matched = match adb
+            .ensure_connected_serial(peer_ip, allow_remote_enable, runtime)
+            .await
+        {
+            Ok(m) => m,
+            Err(err) => {
+                self.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: None,
+                        endpoint: None,
+                        pid: None,
+                        state: "error".to_string(),
+                        message: Some(err.clone()),
+                    },
+                    runtime,
+                )
+                .await;
+                return Err(err);
             }
-        })
-    });
+        };
 
-    let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let (done_tx, done_rx) = oneshot::channel::<()>();
+        let display_env = match resolve_display_env().await {
+            Ok(env) => env,
+            Err(err) => {
+                self.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: Some(matched.serial),
+                        endpoint: Some(matched.endpoint),
+                        pid: None,
+                        state: "error".to_string(),
+                        message: Some(err.clone()),
+                    },
+                    runtime,
+                )
+                .await;
+                return Err(err);
+            }
+        };
 
-    {
-        let mut ctrl = CONTROLLER.lock().await;
-        ctrl.stop_tx = Some(stop_tx);
-        ctrl.done_rx = Some(done_rx);
-    }
+        let client_name = runtime.get_connected_client_name();
+        let title = sanitize_window_title(client_name.as_deref());
+        let args = build_scrcpy_args(&matched.serial, &title, &opts);
 
-    let start_msg = format!("Sharing screen from {}", matched.endpoint);
-    info!(
-        serial = %matched.serial,
-        endpoint = %matched.endpoint,
-        pid = ?pid,
-        max_size = opts.max_size,
-        max_fps = opts.max_fps,
-        bitrate_mbps = opts.video_bit_rate_mbps,
-        "Started scrcpy screen share session"
-    );
+        let mut cmd = Command::new("scrcpy");
+        cmd.args(&args)
+            .envs(display_env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
-    publish_state(ScreenShareState {
-        active: true,
-        serial: Some(matched.serial.clone()),
-        endpoint: Some(matched.endpoint.clone()),
-        pid,
-        state: "active".to_string(),
-        message: Some(start_msg.clone()),
-    })
-    .await;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let msg = "scrcpy binary not found on host PATH".to_string();
+                self.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: Some(matched.serial),
+                        endpoint: Some(matched.endpoint),
+                        pid: None,
+                        state: "error".to_string(),
+                        message: Some(msg.clone()),
+                    },
+                    runtime,
+                )
+                .await;
+                return Err(msg);
+            }
+            Err(e) => {
+                let msg = format!("Failed to start scrcpy: {e}");
+                self.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: Some(matched.serial),
+                        endpoint: Some(matched.endpoint),
+                        pid: None,
+                        state: "error".to_string(),
+                        message: Some(msg.clone()),
+                    },
+                    runtime,
+                )
+                .await;
+                return Err(msg);
+            }
+        };
 
-    let watch_serial = matched.serial;
-    let watch_endpoint = matched.endpoint;
-    tokio::spawn(async move {
-        let mut stopped_by_user = false;
-        let exit_status = tokio::select! {
-            status = child.wait() => status.ok(),
-            _ = stop_rx => {
-                stopped_by_user = true;
-                #[cfg(unix)]
-                if let Some(p) = pid {
-                    send_sigterm(p);
-                }
-                match tokio::time::timeout(STOP_GRACE_PERIOD, child.wait()).await {
-                    Ok(res) => res.ok(),
-                    Err(_) => {
-                        warn!(pid = ?pid, "scrcpy did not exit after SIGTERM; sending SIGKILL");
-                        let _ = child.kill().await;
-                        child.wait().await.ok()
+        let pid = child.id();
+        let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
+        let stderr_task = child.stderr.take().map(|stderr| {
+            let tail_clone = Arc::clone(&stderr_tail);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
                     }
+                    let mut tail = tail_clone.lock().await;
+                    if tail.len() >= MAX_STDERR_LINES {
+                        tail.remove(0);
+                    }
+                    tail.push(trimmed.to_string());
                 }
-            }
-        };
+            })
+        });
 
-        // Wait for the stderr reader task to finish draining final lines on unexpected exit.
-        if let Some(handle) = stderr_task {
-            if !stopped_by_user {
-                let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
-            } else {
-                handle.abort();
-            }
-        }
-
-        let (err_snippet, full_stderr) = if !stopped_by_user && !exit_status.map(|s| s.success()).unwrap_or(false) {
-            let tail = stderr_tail.lock().await;
-            let status_str = exit_status.map(|s| s.to_string());
-            let selected = select_scrcpy_error(&tail, status_str.as_deref());
-            let joined = tail.join(" | ");
-            (Some(selected), joined)
-        } else {
-            (None, String::new())
-        };
+        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let (done_tx, done_rx) = oneshot::channel::<()>();
 
         {
-            let mut ctrl = CONTROLLER.lock().await;
-            ctrl.stop_tx = None;
-            ctrl.done_rx = None;
+            let mut ctrl = self.controller.lock().await;
+            ctrl.stop_tx = Some(stop_tx);
+            ctrl.done_rx = Some(done_rx);
         }
 
-        if let Some(err_msg) = err_snippet {
-            warn!(
-                serial = %watch_serial,
-                error = %err_msg,
-                stderr = %full_stderr,
-                "scrcpy session ended with error"
-            );
-            publish_state(ScreenShareState {
-                active: false,
-                serial: None,
-                endpoint: Some(watch_endpoint),
-                pid: None,
-                state: "error".to_string(),
-                message: Some(err_msg),
-            })
-            .await;
-        } else {
-            info!(serial = %watch_serial, stopped_by_user, "scrcpy session stopped");
-            publish_state(ScreenShareState {
-                active: false,
-                serial: None,
-                endpoint: None,
-                pid: None,
-                state: "idle".to_string(),
-                message: Some(if stopped_by_user {
-                    "Screen sharing stopped".to_string()
+        let start_msg = format!("Sharing screen from {}", matched.endpoint);
+        info!(
+            serial = %matched.serial,
+            endpoint = %matched.endpoint,
+            pid = ?pid,
+            max_size = opts.max_size,
+            max_fps = opts.max_fps,
+            bitrate_mbps = opts.video_bit_rate_mbps,
+            "Started scrcpy screen share session"
+        );
+
+        self.publish_state(
+            ScreenShareState {
+                active: true,
+                serial: Some(matched.serial.clone()),
+                endpoint: Some(matched.endpoint.clone()),
+                pid,
+                state: "active".to_string(),
+                message: Some(start_msg.clone()),
+            },
+            runtime,
+        )
+        .await;
+
+        let watch_serial = matched.serial;
+        let watch_endpoint = matched.endpoint;
+        let svc = Arc::clone(self);
+        let rt = runtime.clone();
+        tokio::spawn(async move {
+            let mut stopped_by_user = false;
+            let exit_status = tokio::select! {
+                status = child.wait() => status.ok(),
+                _ = stop_rx => {
+                    stopped_by_user = true;
+                    #[cfg(unix)]
+                    if let Some(p) = pid {
+                        send_sigterm(p);
+                    }
+                    match tokio::time::timeout(STOP_GRACE_PERIOD, child.wait()).await {
+                        Ok(res) => res.ok(),
+                        Err(_) => {
+                            warn!(pid = ?pid, "scrcpy did not exit after SIGTERM; sending SIGKILL");
+                            let _ = child.kill().await;
+                            child.wait().await.ok()
+                        }
+                    }
+                }
+            };
+
+            if let Some(handle) = stderr_task {
+                if !stopped_by_user {
+                    let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
                 } else {
-                    "Screen sharing window closed".to_string()
-                }),
-            })
-            .await;
+                    handle.abort();
+                }
+            }
+
+            let (err_snippet, full_stderr) =
+                if !stopped_by_user && !exit_status.map(|s| s.success()).unwrap_or(false) {
+                    let tail = stderr_tail.lock().await;
+                    let status_str = exit_status.map(|s| s.to_string());
+                    let selected = select_scrcpy_error(&tail, status_str.as_deref());
+                    let joined = tail.join(" | ");
+                    (Some(selected), joined)
+                } else {
+                    (None, String::new())
+                };
+
+            {
+                let mut ctrl = svc.controller.lock().await;
+                ctrl.stop_tx = None;
+                ctrl.done_rx = None;
+            }
+
+            if let Some(err_msg) = err_snippet {
+                warn!(
+                    serial = %watch_serial,
+                    error = %err_msg,
+                    stderr = %full_stderr,
+                    "scrcpy session ended with error"
+                );
+                svc.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: None,
+                        endpoint: Some(watch_endpoint),
+                        pid: None,
+                        state: "error".to_string(),
+                        message: Some(err_msg),
+                    },
+                    &rt,
+                )
+                .await;
+            } else {
+                info!(serial = %watch_serial, stopped_by_user, "scrcpy session stopped");
+                svc.publish_state(
+                    ScreenShareState {
+                        active: false,
+                        serial: None,
+                        endpoint: None,
+                        pid: None,
+                        state: "idle".to_string(),
+                        message: Some(if stopped_by_user {
+                            "Screen sharing stopped".to_string()
+                        } else {
+                            "Screen sharing window closed".to_string()
+                        }),
+                    },
+                    &rt,
+                )
+                .await;
+            }
+
+            let _ = done_tx.send(());
+        });
+
+        Ok(start_msg)
+    }
+
+    pub async fn stop(&self) -> Result<String, String> {
+        let (stop_tx, done_rx) = {
+            let mut ctrl = self.controller.lock().await;
+            let stop_tx = ctrl.stop_tx.take();
+            let done_rx = ctrl.done_rx.take();
+            if stop_tx.is_none() {
+                return Ok("Screen sharing is not active".to_string());
+            }
+            ctrl.state.state = "stopping".to_string();
+            (stop_tx, done_rx)
+        };
+
+        if let Some(tx) = stop_tx {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = done_rx {
+            let _ = tokio::time::timeout(STOP_GRACE_PERIOD + Duration::from_secs(2), rx).await;
         }
 
-        let _ = done_tx.send(());
-    });
+        Ok("Screen sharing stopped".to_string())
+    }
 
-    Ok(start_msg)
-}
+    pub async fn stop_and_disable_adb(
+        &self,
+        peer_ip: Option<IpAddr>,
+        adb: &wireless_adb::WirelessAdbService,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let (was_active, active_endpoint, active_serial) = {
+            let ctrl = self.controller.lock().await;
+            (
+                ctrl.state.active || ctrl.stop_tx.is_some(),
+                ctrl.state.endpoint.clone(),
+                ctrl.state.serial.clone(),
+            )
+        };
 
-pub async fn stop() -> Result<String, String> {
-    let (stop_tx, done_rx) = {
-        let mut ctrl = CONTROLLER.lock().await;
-        let stop_tx = ctrl.stop_tx.take();
-        let done_rx = ctrl.done_rx.take();
-        if stop_tx.is_none() {
-            return Ok("Screen sharing is not active".to_string());
+        if was_active {
+            let _ = self.stop().await;
         }
-        ctrl.state.state = "stopping".to_string();
-        (stop_tx, done_rx)
-    };
 
-    if let Some(tx) = stop_tx {
-        let _ = tx.send(());
-    }
-    if let Some(rx) = done_rx {
-        let _ = tokio::time::timeout(STOP_GRACE_PERIOD + Duration::from_secs(2), rx).await;
+        let adb_msg = disable_wireless_adb(
+            adb,
+            runtime,
+            peer_ip,
+            active_endpoint.as_deref(),
+            active_serial.as_deref(),
+        )
+        .await;
+        match (was_active, adb_msg) {
+            (true, Some(_)) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
+            (true, None) => Ok("Screen sharing stopped".to_string()),
+            (false, Some(_)) => Ok("Screen sharing was not active; wireless debugging disabled".to_string()),
+            (false, None) => Ok("Screen sharing is not active".to_string()),
+        }
     }
 
-    Ok("Screen sharing stopped".to_string())
+    pub async fn stop_and_power_off(
+        &self,
+        peer_ip: Option<IpAddr>,
+        adb: &wireless_adb::WirelessAdbService,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let (was_active, active_serial, active_endpoint) = {
+            let ctrl = self.controller.lock().await;
+            (
+                ctrl.state.active || ctrl.stop_tx.is_some(),
+                ctrl.state.serial.clone(),
+                ctrl.state.endpoint.clone(),
+            )
+        };
+
+        if was_active {
+            let _ = self.stop().await;
+        }
+
+        let (serial, label) = match adb.resolve_connected_device(peer_ip).await {
+            Ok(matched) => (matched.serial, matched.endpoint),
+            Err(err) => match active_serial.clone() {
+                Some(s) => {
+                    let lbl = active_endpoint.clone().unwrap_or_else(|| s.clone());
+                    (s, lbl)
+                }
+                None => {
+                    let _ = disable_wireless_adb(
+                        adb,
+                        runtime,
+                        peer_ip,
+                        active_endpoint.as_deref(),
+                        active_serial.as_deref(),
+                    )
+                    .await;
+                    return Err(if was_active {
+                        format!("Screen sharing stopped and wireless debugging disabled, but failed to turn off screen: {err}")
+                    } else {
+                        err
+                    });
+                }
+            },
+        };
+
+        let sleep_res = wireless_adb::send_sleep_key(&serial).await;
+        let _ = disable_wireless_adb(adb, runtime, peer_ip, active_endpoint.as_deref(), Some(&serial)).await;
+        sleep_res?;
+
+        if was_active {
+            Ok(format!("Screen sharing stopped, keyevent 223 sent to {label}, and wireless debugging disabled"))
+        } else {
+            Ok(format!("Screen sharing was not active; keyevent 223 sent to {label} and wireless debugging disabled"))
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let _ = self.stop().await;
+    }
 }
 
 async fn disable_wireless_adb(
+    adb: &wireless_adb::WirelessAdbService,
+    runtime: &crate::runtime_state::RuntimeState,
     peer_ip: Option<IpAddr>,
     fallback_endpoint: Option<&str>,
     fallback_serial: Option<&str>,
 ) -> Option<String> {
     if let Some(ip) = peer_ip {
-        return wireless_adb::request_remote_disable(ip).await.ok();
+        return adb.request_remote_disable(ip, runtime).await.ok();
     }
     if let Some(ep) = fallback_endpoint {
         if let Ok(addr) = ep.parse::<std::net::SocketAddr>() {
-            return wireless_adb::request_remote_disable(addr.ip()).await.ok();
+            return adb.request_remote_disable(addr.ip(), runtime).await.ok();
         }
     }
     if let Some(serial) = fallback_serial {
         if let Ok(addr) = serial.parse::<std::net::SocketAddr>() {
-            return wireless_adb::request_remote_disable(addr.ip()).await.ok();
+            return adb.request_remote_disable(addr.ip(), runtime).await.ok();
         }
-        return wireless_adb::request_remote_disable_by_serial(serial).await.ok();
+        return adb.request_remote_disable_by_serial(serial, runtime).await.ok();
     }
     None
-}
-
-/// Stops any active `scrcpy` session and disables wireless ADB for `peer_ip`.
-pub async fn stop_and_disable_adb(peer_ip: Option<IpAddr>) -> Result<String, String> {
-    let (was_active, active_endpoint, active_serial) = {
-        let ctrl = CONTROLLER.lock().await;
-        (
-            ctrl.state.active || ctrl.stop_tx.is_some(),
-            ctrl.state.endpoint.clone(),
-            ctrl.state.serial.clone(),
-        )
-    };
-
-    if was_active {
-        let _ = stop().await;
-    }
-
-    let adb_msg = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), active_serial.as_deref()).await;
-    match (was_active, adb_msg) {
-        (true, Some(_)) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
-        (true, None) => Ok("Screen sharing stopped".to_string()),
-        (false, Some(_)) => Ok("Screen sharing was not active; wireless debugging disabled".to_string()),
-        (false, None) => Ok("Screen sharing is not active".to_string()),
-    }
-}
-
-/// Stops any active `scrcpy` session, sends `adb -s <serial> shell input keyevent 223`
-/// (`KEYCODE_SLEEP`), and disables wireless ADB.
-pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, String> {
-    let (was_active, active_serial, active_endpoint) = {
-        let ctrl = CONTROLLER.lock().await;
-        (
-            ctrl.state.active || ctrl.stop_tx.is_some(),
-            ctrl.state.serial.clone(),
-            ctrl.state.endpoint.clone(),
-        )
-    };
-
-    if was_active {
-        let _ = stop().await;
-    }
-
-    let (serial, label) = match wireless_adb::resolve_connected_device(peer_ip).await {
-        Ok(matched) => (matched.serial, matched.endpoint),
-        Err(err) => match active_serial.clone() {
-            Some(s) => {
-                let lbl = active_endpoint.clone().unwrap_or_else(|| s.clone());
-                (s, lbl)
-            }
-            None => {
-                let _ = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), active_serial.as_deref()).await;
-                return Err(if was_active {
-                    format!("Screen sharing stopped and wireless debugging disabled, but failed to turn off screen: {err}")
-                } else {
-                    err
-                });
-            }
-        },
-    };
-
-    let sleep_res = wireless_adb::send_sleep_key(&serial).await;
-    let _ = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), Some(&serial)).await;
-    sleep_res?;
-
-    if was_active {
-        Ok(format!("Screen sharing stopped, keyevent 223 sent to {label}, and wireless debugging disabled"))
-    } else {
-        Ok(format!("Screen sharing was not active; keyevent 223 sent to {label} and wireless debugging disabled"))
-    }
-}
-
-pub async fn shutdown() {
-    let _ = stop().await;
 }
 
 #[cfg(test)]
@@ -1009,7 +1075,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_execute_action_rejects_screen_share_start_without_peer_ip() {
-        let res = crate::actions::execute_action("screen_share_start", &serde_json::Value::Null).await;
+        let app = Arc::new(crate::app_state::AppState::new(
+            Arc::new(crate::identity::DeviceIdentity::new()),
+            Arc::new(crate::config::Config::default()),
+            std::env::temp_dir(),
+            crate::runtime_state::RuntimeState::new(),
+            crate::channels::DaemonChannels::new(),
+            crate::pairing::TrustedDevices::default(),
+            None,
+            None,
+            None,
+        ));
+        let res = crate::actions::execute_action(&app, "screen_share_start", &serde_json::Value::Null).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().contains("authenticated peer IP"));
     }

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -101,54 +101,330 @@ impl AudioRouterState {
     }
 }
 
-static ROUTER_STATE: LazyLock<Arc<AudioRouterState>> = LazyLock::new(|| {
-    Arc::new(AudioRouterState::new(DEFAULT_ROUTING_CHECK_INTERVAL_SECS))
-});
-
-static PW_MONITOR: LazyLock<Arc<Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
-
-pub async fn set_pipewire_monitor(monitor: Arc<super::pipewire_monitor::PipeWireMonitor>) {
-    let mut lock = PW_MONITOR.lock().await;
-    *lock = Some(monitor);
+/// Owns all audio-routing state, PipeWire monitor handle, watcher, and config path (no globals).
+pub struct AudioRouterService {
+    state: AudioRouterState,
+    pw_monitor: Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>,
+    state_watch: Mutex<Option<crate::channels::StateWatchers>>,
+    config_path: Mutex<Option<std::path::PathBuf>>,
 }
 
-static STATE_WATCH: LazyLock<Arc<Mutex<Option<crate::channels::StateWatchers>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
-
-static CONFIG_PATH: LazyLock<Arc<Mutex<Option<std::path::PathBuf>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(None)));
-
-pub async fn set_state_watcher(watch: crate::channels::StateWatchers) {
-    let mut lock = STATE_WATCH.lock().await;
-    *lock = Some(watch);
+impl Default for AudioRouterService {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-pub async fn set_config_persistence(path: std::path::PathBuf, initial_enabled: bool) {
-    ROUTER_STATE.set_enabled(initial_enabled);
-    let mut lock = CONFIG_PATH.lock().await;
-    *lock = Some(path);
-}
+impl AudioRouterService {
+    pub fn new() -> Self {
+        Self {
+            state: AudioRouterState::new(DEFAULT_ROUTING_CHECK_INTERVAL_SECS),
+            pw_monitor: Mutex::new(None),
+            state_watch: Mutex::new(None),
+            config_path: Mutex::new(None),
+        }
+    }
 
-async fn persist_enabled_state(enabled: bool) {
-    let Some(path) = CONFIG_PATH.lock().await.clone() else {
-        return;
-    };
-    let res = tokio::task::spawn_blocking(move || -> Result<(), crate::config::ConfigError> {
-        let mut cfg = if path.exists() {
-            let contents = std::fs::read_to_string(&path)?;
-            toml::from_str::<crate::config::Config>(&contents)?
-        } else {
-            crate::config::Config::default()
+    pub async fn set_pipewire_monitor(
+        &self,
+        monitor: Arc<super::pipewire_monitor::PipeWireMonitor>,
+    ) {
+        let mut lock = self.pw_monitor.lock().await;
+        *lock = Some(monitor);
+    }
+
+    pub async fn set_state_watcher(&self, watch: crate::channels::StateWatchers) {
+        let mut lock = self.state_watch.lock().await;
+        *lock = Some(watch);
+    }
+
+    pub async fn set_config_persistence(&self, path: std::path::PathBuf, initial_enabled: bool) {
+        self.state.set_enabled(initial_enabled);
+        let mut lock = self.config_path.lock().await;
+        *lock = Some(path);
+    }
+
+    async fn persist_enabled_state(&self, enabled: bool) {
+        let Some(path) = self.config_path.lock().await.clone() else {
+            return;
         };
-        cfg.audio_router.enabled = enabled;
-        cfg.save_to(&path)
-    })
-    .await;
-    match res {
-        Ok(Ok(())) => info!(enabled, "Persisted audio_router.enabled to config.toml"),
-        Ok(Err(e)) => warn!(error = %e, "Failed to persist audio_router.enabled to config.toml"),
-        Err(e) => warn!(error = %e, "Config persistence task panicked"),
+        let res = tokio::task::spawn_blocking(move || -> Result<(), crate::config::ConfigError> {
+            let mut cfg = if path.exists() {
+                let contents = std::fs::read_to_string(&path)?;
+                toml::from_str::<crate::config::Config>(&contents)?
+            } else {
+                crate::config::Config::default()
+            };
+            cfg.audio_router.enabled = enabled;
+            cfg.save_to(&path)
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => info!(enabled, "Persisted audio_router.enabled to config.toml"),
+            Ok(Err(e)) => warn!(error = %e, "Failed to persist audio_router.enabled to config.toml"),
+            Err(e) => warn!(error = %e, "Config persistence task panicked"),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub async fn get_cached_status(&self) -> AudioRoutingStatus {
+        let lock = self.state.last_status.lock().await;
+        if let Some(ref status) = *lock {
+            status.clone()
+        } else {
+            AudioRoutingStatus {
+                enabled: self.state.is_enabled(),
+                is_connected: false,
+                device_name: None,
+                sink_name: None,
+                device_type: Some("none".to_string()),
+                is_active_output: false,
+                check_interval_secs: self.state.get_check_interval_secs(),
+            }
+        }
+    }
+
+    async fn broadcast_routing_state(&self, status: &AudioRoutingStatus) {
+        let lock = self.state_watch.lock().await;
+        if let Some(watch) = lock.as_ref() {
+            watch.publish_audio_routing(status.clone());
+        }
+    }
+
+    async fn evaluate_snapshot(
+        &self,
+        devices: Vec<DetectedTargetDevice>,
+        default_sink: Option<String>,
+        last_seen_target_key: &mut Option<(String, Option<String>)>,
+        force_route: bool,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> AudioRoutingStatus {
+        let enabled = self.state.is_enabled();
+        let interval = self.state.get_check_interval_secs();
+
+        let target = select_preferred_target(&devices);
+
+        let status = if let Some(target) = target {
+            {
+                let mut s_sink = self.state.stored_sink.lock().await;
+                *s_sink = Some(target.name.clone());
+                let mut s_dev = self.state.stored_device.lock().await;
+                *s_dev = Some(target.description.clone());
+                let mut s_type = self.state.stored_device_type.lock().await;
+                *s_type = Some(target.device_type.as_str().to_string());
+            }
+
+            let target_key = (target.name.clone(), target.port.clone());
+            let is_already_default = default_sink.as_deref() == Some(target.name.as_str());
+            let should_switch = should_auto_route_target(
+                enabled,
+                force_route,
+                &target_key,
+                last_seen_target_key,
+            );
+            *last_seen_target_key = Some(target_key);
+
+            let mut is_active_output = target.is_active;
+
+            if should_switch {
+                let mut sink_ok = is_already_default;
+                if !is_already_default {
+                    info!(
+                        device = %target.description,
+                        sink = %target.name,
+                        device_type = target.device_type.as_str(),
+                        "Audio target connected; auto-routing output"
+                    );
+                    let pw_res = {
+                        let guard = self.pw_monitor.lock().await;
+                        guard.as_ref().map(|m| m.set_default_sink(&target.name))
+                    };
+                    let switch_res = match pw_res {
+                        Some(Ok(())) => Ok(()),
+                        Some(Err(_)) | None => switch_to_sink(&target.name).await,
+                    };
+                    match switch_res {
+                        Ok(()) => {
+                            sink_ok = true;
+                            info!(
+                                device = %target.description,
+                                sink = %target.name,
+                                "Successfully auto-routed audio output to target sink"
+                            );
+                        }
+                        Err(err) => {
+                            warn!(
+                                device = %target.description,
+                                sink = %target.name,
+                                error = %err,
+                                "Failed to auto-route audio output to target sink"
+                            );
+                        }
+                    }
+                }
+
+                let mut port_switch_ok = false;
+                if let Some(ref port) = target.port {
+                    if !target.is_active {
+                        info!(
+                            sink = %target.name,
+                            port = %port,
+                            "Ensuring active port for wired headphones"
+                        );
+                        match switch_to_port(&target.name, port).await {
+                            Ok(()) => port_switch_ok = true,
+                            Err(err) => {
+                                warn!(
+                                    sink = %target.name,
+                                    port = %port,
+                                    error = %err,
+                                    "Failed to switch wired headphone port"
+                                );
+                            }
+                        }
+                    }
+                }
+
+                is_active_output = compute_active_output(
+                    target.is_active,
+                    sink_ok,
+                    target.port.is_some(),
+                    port_switch_ok,
+                );
+            }
+
+            AudioRoutingStatus {
+                enabled,
+                is_connected: true,
+                device_name: Some(target.description.clone()),
+                sink_name: Some(target.name.clone()),
+                device_type: Some(target.device_type.as_str().to_string()),
+                is_active_output,
+                check_interval_secs: interval,
+            }
+        } else {
+            *last_seen_target_key = None;
+            let stored_device = self.state.stored_device.lock().await.clone();
+            let stored_type = self.state.stored_device_type.lock().await.clone();
+            AudioRoutingStatus {
+                enabled,
+                is_connected: false,
+                device_name: stored_device,
+                sink_name: None,
+                device_type: stored_type.or(Some("none".to_string())),
+                is_active_output: false,
+                check_interval_secs: interval,
+            }
+        };
+
+        {
+            let mut last = self.state.last_status.lock().await;
+            *last = Some(status.clone());
+        }
+
+        runtime.set_headphone_active(status.is_active_output);
+        self.broadcast_routing_state(&status).await;
+        status
+    }
+
+    pub async fn check_and_route(
+        &self,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> AudioRoutingStatus {
+        let pw_snap = {
+            let guard = self.pw_monitor.lock().await;
+            guard.as_ref().map(|m| m.snapshot()).filter(|s| s.connected)
+        };
+        let (devices, default_sink) = match pw_snap {
+            Some(snap) => (snap.target_devices(), snap.default_sink),
+            None => get_target_audio_devices().await,
+        };
+        let mut last_seen = None;
+        self.evaluate_snapshot(devices, default_sink, &mut last_seen, true, runtime)
+            .await
+    }
+
+    pub async fn run_worker(
+        self: Arc<Self>,
+        state_watch: crate::channels::StateWatchers,
+        pw_monitor: Arc<super::pipewire_monitor::PipeWireMonitor>,
+        runtime: crate::runtime_state::RuntimeState,
+    ) {
+        self.set_state_watcher(state_watch).await;
+        self.set_pipewire_monitor(Arc::clone(&pw_monitor)).await;
+        self.state.set_check_interval_secs(0);
+        info!("Started event-driven PipeWire audio routing worker (zero subprocess polling)");
+
+        let mut rx = pw_monitor.subscribe();
+        let mut last_seen_target_key: Option<(String, Option<String>)> = None;
+
+        loop {
+            if rx.changed().await.is_err() {
+                break;
+            }
+            let snap = rx.borrow_and_update().clone();
+            if !snap.connected {
+                continue;
+            }
+            self.evaluate_snapshot(
+                snap.target_devices(),
+                snap.default_sink,
+                &mut last_seen_target_key,
+                false,
+                &runtime,
+            )
+            .await;
+        }
+    }
+
+    pub async fn toggle_auto_route(
+        &self,
+        params: &serde_json::Value,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let new_enabled = if let Some(val) = params.get("enabled").and_then(|v| v.as_bool()) {
+            self.state.set_enabled(val);
+            val
+        } else if let Some(val) = params
+            .get("params")
+            .and_then(|p| p.get("enabled"))
+            .and_then(|v| v.as_bool())
+        {
+            self.state.set_enabled(val);
+            val
+        } else {
+            self.state.toggle_enabled()
+        };
+
+        info!(enabled = new_enabled, "Toggled auto audio routing");
+        self.persist_enabled_state(new_enabled).await;
+        let status = self.check_and_route(runtime).await;
+        serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
+    }
+
+    pub async fn route_to_target_device_now(
+        &self,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let (devices, _) = get_target_audio_devices().await;
+        let target = select_preferred_target(&devices)
+            .ok_or_else(|| "No Bluetooth or wired audio device connected".to_string())?;
+
+        switch_to_sink(&target.name).await?;
+        if let Some(ref port) = target.port {
+            let _ = switch_to_port(&target.name, port).await;
+        }
+
+        let status = self.check_and_route(runtime).await;
+        serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
+    }
+
+    pub async fn get_auto_route_state(
+        &self,
+        runtime: &crate::runtime_state::RuntimeState,
+    ) -> Result<String, String> {
+        let status = self.check_and_route(runtime).await;
+        serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
     }
 }
 
@@ -166,39 +442,6 @@ fn compute_active_output(
     }
     true
 }
-
-#[allow(dead_code)]
-pub fn get_router_state() -> Arc<AudioRouterState> {
-    Arc::clone(&ROUTER_STATE)
-}
-
-/// Retrieves the cached status without executing pactl commands.
-#[allow(dead_code)]
-pub async fn get_cached_status() -> AudioRoutingStatus {
-    let lock = ROUTER_STATE.last_status.lock().await;
-    if let Some(ref status) = *lock {
-        status.clone()
-    } else {
-        AudioRoutingStatus {
-            enabled: ROUTER_STATE.is_enabled(),
-            is_connected: false,
-            device_name: None,
-            sink_name: None,
-            device_type: Some("none".to_string()),
-            is_active_output: false,
-            check_interval_secs: ROUTER_STATE.get_check_interval_secs(),
-        }
-    }
-}
-
-/// Dispatches an event payload containing the audio routing state to all connected clients.
-async fn broadcast_routing_state(status: &AudioRoutingStatus) {
-    let lock = STATE_WATCH.lock().await;
-    if let Some(watch) = lock.as_ref() {
-        watch.publish_audio_routing(status.clone());
-    }
-}
-
 /// Parses pactl output to find target output devices (Bluetooth, USB, and 3.5mm wired headphones).
 pub fn parse_target_devices_from_pactl_output(
     output: &str,
@@ -395,232 +638,6 @@ fn should_auto_route_target(
 /// Evaluates the current PipeWire graph (or `pactl` fallback when disconnected)
 /// and updates routing state. When `force_route` is `false`, manual default-sink
 /// overrides are preserved as long as the same target device stays connected.
-async fn evaluate_snapshot(
-    devices: Vec<DetectedTargetDevice>,
-    default_sink: Option<String>,
-    last_seen_target_key: &mut Option<(String, Option<String>)>,
-    force_route: bool,
-) -> AudioRoutingStatus {
-    let enabled = ROUTER_STATE.is_enabled();
-    let interval = ROUTER_STATE.get_check_interval_secs();
-
-    let target = select_preferred_target(&devices);
-
-    let status = if let Some(target) = target {
-        {
-            let mut s_sink = ROUTER_STATE.stored_sink.lock().await;
-            *s_sink = Some(target.name.clone());
-            let mut s_dev = ROUTER_STATE.stored_device.lock().await;
-            *s_dev = Some(target.description.clone());
-            let mut s_type = ROUTER_STATE.stored_device_type.lock().await;
-            *s_type = Some(target.device_type.as_str().to_string());
-        }
-
-        let target_key = (target.name.clone(), target.port.clone());
-        let is_already_default = default_sink.as_deref() == Some(target.name.as_str());
-        let should_switch = should_auto_route_target(enabled, force_route, &target_key, last_seen_target_key);
-        *last_seen_target_key = Some(target_key);
-
-        let mut is_active_output = target.is_active;
-
-        if should_switch {
-            let mut sink_ok = is_already_default;
-            if !is_already_default {
-                info!(
-                    device = %target.description,
-                    sink = %target.name,
-                    device_type = target.device_type.as_str(),
-                    "Audio target connected; auto-routing output"
-                );
-                let pw_res = {
-                    let guard = PW_MONITOR.lock().await;
-                    guard.as_ref().map(|m| m.set_default_sink(&target.name))
-                };
-                let switch_res = match pw_res {
-                    Some(Ok(())) => Ok(()),
-                    Some(Err(_)) | None => switch_to_sink(&target.name).await,
-                };
-                match switch_res {
-                    Ok(()) => {
-                        sink_ok = true;
-                        info!(
-                            device = %target.description,
-                            sink = %target.name,
-                            "Successfully auto-routed audio output to target sink"
-                        );
-                    }
-                    Err(err) => {
-                        warn!(
-                            device = %target.description,
-                            sink = %target.name,
-                            error = %err,
-                            "Failed to auto-route audio output to target sink"
-                        );
-                    }
-                }
-            }
-
-            let mut port_switch_ok = false;
-            if let Some(ref port) = target.port {
-                if !target.is_active {
-                    info!(
-                        sink = %target.name,
-                        port = %port,
-                        "Ensuring active port for wired headphones"
-                    );
-                    match switch_to_port(&target.name, port).await {
-                        Ok(()) => port_switch_ok = true,
-                        Err(err) => {
-                            warn!(
-                                sink = %target.name,
-                                port = %port,
-                                error = %err,
-                                "Failed to switch wired headphone port"
-                            );
-                        }
-                    }
-                }
-            }
-
-            is_active_output = compute_active_output(
-                target.is_active,
-                sink_ok,
-                target.port.is_some(),
-                port_switch_ok,
-            );
-        }
-
-        AudioRoutingStatus {
-            enabled,
-            is_connected: true,
-            device_name: Some(target.description.clone()),
-            sink_name: Some(target.name.clone()),
-            device_type: Some(target.device_type.as_str().to_string()),
-            is_active_output,
-            check_interval_secs: interval,
-        }
-    } else {
-        *last_seen_target_key = None;
-        let stored_device = ROUTER_STATE.stored_device.lock().await.clone();
-        let stored_type = ROUTER_STATE.stored_device_type.lock().await.clone();
-        AudioRoutingStatus {
-            enabled,
-            is_connected: false,
-            device_name: stored_device,
-            sink_name: None,
-            device_type: stored_type.or(Some("none".to_string())),
-            is_active_output: false,
-            check_interval_secs: interval,
-        }
-    };
-
-    {
-        let mut last = ROUTER_STATE.last_status.lock().await;
-        *last = Some(status.clone());
-    }
-
-    crate::runtime_state::set_headphone_active(status.is_active_output);
-    broadcast_routing_state(&status).await;
-    status
-}
-
-/// Checks device connectivity (Bluetooth, USB, or 3.5mm Wired) and automatically routes output if enabled.
-pub async fn check_and_route() -> AudioRoutingStatus {
-    let pw_snap = {
-        let guard = PW_MONITOR.lock().await;
-        guard.as_ref().map(|m| m.snapshot()).filter(|s| s.connected)
-    };
-    let (devices, default_sink) = match pw_snap {
-        Some(snap) => (snap.target_devices(), snap.default_sink),
-        None => get_target_audio_devices().await,
-    };
-    let mut last_seen = None;
-    evaluate_snapshot(devices, default_sink, &mut last_seen, true).await
-}
-
-/// Runs the event-driven PipeWire audio routing monitor worker.
-/// Zero idle polling: reacts immediately to device hotplug, jack sense, and default-sink changes.
-pub async fn run_audio_router_worker(
-    state_watch: crate::channels::StateWatchers,
-    pw_monitor: Arc<super::pipewire_monitor::PipeWireMonitor>,
-) {
-    set_state_watcher(state_watch).await;
-    set_pipewire_monitor(Arc::clone(&pw_monitor)).await;
-    ROUTER_STATE.set_check_interval_secs(0);
-    info!("Started event-driven PipeWire audio routing worker (zero subprocess polling)");
-
-    let mut rx = pw_monitor.subscribe();
-    let mut last_seen_target_key: Option<(String, Option<String>)> = None;
-
-    // Publish initial snapshot once PipeWire connects, then react strictly on graph changes.
-    loop {
-        if rx.changed().await.is_err() {
-            break;
-        }
-        let snap = rx.borrow_and_update().clone();
-        if !snap.connected {
-            continue;
-        }
-        evaluate_snapshot(
-            snap.target_devices(),
-            snap.default_sink,
-            &mut last_seen_target_key,
-            false,
-        )
-        .await;
-    }
-}
-
-/// Action: Toggle auto audio routing on/off.
-pub async fn toggle_auto_route(params: &serde_json::Value) -> Result<String, String> {
-    let new_enabled = if let Some(val) = params.get("enabled").and_then(|v| v.as_bool()) {
-        ROUTER_STATE.set_enabled(val);
-        val
-    } else if let Some(val) = params
-        .get("params")
-        .and_then(|p| p.get("enabled"))
-        .and_then(|v| v.as_bool())
-    {
-        ROUTER_STATE.set_enabled(val);
-        val
-    } else {
-        ROUTER_STATE.toggle_enabled()
-    };
-
-    info!(enabled = new_enabled, "Toggled auto audio routing");
-    persist_enabled_state(new_enabled).await;
-    let status = check_and_route().await;
-    serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
-}
-
-/// Action: Force switch audio output to preferred connected device (Bluetooth, USB, or Wired) now.
-pub async fn route_to_target_device_now() -> Result<String, String> {
-    let (devices, _) = get_target_audio_devices().await;
-    let target = select_preferred_target(&devices)
-        .ok_or_else(|| "No Bluetooth or wired audio device connected".to_string())?;
-
-    switch_to_sink(&target.name).await?;
-    if let Some(ref port) = target.port {
-        let _ = switch_to_port(&target.name, port).await;
-    }
-
-    let status = check_and_route().await;
-    serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
-}
-
-/// Backwards compatibility alias for route_to_target_device_now.
-#[allow(dead_code)]
-pub async fn route_to_bluetooth_now() -> Result<String, String> {
-    route_to_target_device_now().await
-}
-
-/// Action: Get current audio routing state.
-pub async fn get_auto_route_state() -> Result<String, String> {
-    let status = check_and_route().await;
-    serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
-}
-
-/// Parses the full text output of `pactl list sinks` to identify connected Bluetooth audio sinks.
 pub fn parse_sinks_from_pactl_output(output: &str) -> Vec<BluetoothAudioSink> {
     let mut sinks = Vec::new();
     let mut current_name: Option<String> = None;

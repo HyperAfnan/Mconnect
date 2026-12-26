@@ -120,17 +120,10 @@ impl DeckServer {
                 "TLS encryption active; certificate fingerprint loaded"
             );
             let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
-            crate::actions::camera::set_camera_tls_acceptor(Some(acceptor.clone()));
             (Some(acceptor), Some(ident.cert_fingerprint_sha256))
         } else {
-            crate::actions::camera::set_camera_tls_acceptor(None);
             (None, None)
         };
-        crate::actions::camera::set_camera_server_config(
-            config.server.bind_address.clone(),
-            config.server.port,
-            config.server.tls_enabled,
-        );
 
         let bind_addr = format!("{}:{}", config.server.bind_address, config.server.port);
         let listener = TcpListener::bind(&bind_addr).await?;
@@ -148,9 +141,15 @@ impl DeckServer {
             DaemonChannels::new(),
             trusted,
             mtime,
-            tls_acceptor,
+            tls_acceptor.clone(),
             cert_fingerprint,
         ));
+        state.camera.set_tls_acceptor(tls_acceptor);
+        state.camera.set_server_config(
+            state.config.server.bind_address.clone(),
+            state.config.server.port,
+            state.config.server.tls_enabled,
+        );
 
         info!(address = %bind_addr, "WebSocket server listening");
 
