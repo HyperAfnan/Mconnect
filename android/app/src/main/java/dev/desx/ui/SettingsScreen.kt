@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.provider.Settings
 import androidx.camera.core.CameraSelector
 import androidx.compose.foundation.layout.*
@@ -59,6 +60,10 @@ fun SettingsScreen(
     onUpdateScreenStayAwake: (Boolean) -> Unit,
     onPairWirelessAdb: (String) -> Unit,
     onOpenDeveloperOptions: () -> Unit,
+    tempDevModeEnabled: Boolean,
+    hasWriteSecureSettings: Boolean,
+    isPermissionMonitoringDisabled: Boolean?,
+    onToggleTempDevMode: (Boolean) -> Unit,
     isClipboardSyncEnabled: Boolean,
     onSetClipboardSyncEnabled: (Boolean) -> Unit,
     skipSensitiveClipboard: Boolean,
@@ -377,6 +382,21 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        )
+                        SettingsToggleRow(
+                            label = "Temporary developer mode",
+                            subtitle = when {
+                                !hasWriteSecureSettings -> "Requires one-time USB setup below"
+                                isPermissionMonitoringDisabled == false ->
+                                    "On while connected (30s grace). Turn off permission monitoring in Developer options."
+                                isPermissionMonitoringDisabled == true ->
+                                    "On while connected, off 30s after disconnect · permission monitoring off"
+                                Build.MANUFACTURER.lowercase() in setOf("realme", "oppo", "oneplus") ->
+                                    "On while connected (30s grace). Disable permission monitoring once manually."
+                                else -> "On while connected, off 30s after disconnect"
+                            },
+                            checked = tempDevModeEnabled && hasWriteSecureSettings,
+                            onCheckedChange = onToggleTempDevMode
                         )
                         SettingsActionRow(
                             label = "Developer options",

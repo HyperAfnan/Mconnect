@@ -1,11 +1,62 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 03:31:00 IST (Updated README, v2 Android screenshots in `docs/assets/`, `docs/android-app.md`, `docs/architecture.md`, `docs/features/*`, `docs/operations.md`, `docs/testing.md`, and `docs/troubleshooting.md` for Android v2 UI)
+2026-12-27 04:01:00 IST (Implemented Issue #97 Temporary Developer Mode with 30s disconnect debounce, USB debugging auto-restore, One UI `adb_wifi_enabled` settle polling, and Settings toggle; diagnosed `RMX3868` and `SM-X200`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
-> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`.)
+> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#97` implemented locally pending device sign/install & commit.)
+
+## 🛡️ Session 2026-12-27 (97) [04:01 IST] — Implemented Issue #97: Temporary Developer Mode (`area:android`)
+
+**Current State:**
+- Implemented **Temporary developer mode** (Issue `#97`) purely on Android (zero Linux daemon / `protocol/v2.md` changes):
+  - `android/app/src/main/java/dev/desx/adb/WirelessAdbManager.kt`: extracted `readGlobalFlag`/`writeGlobalFlag` helpers; added `SETTING_DEVELOPMENT_ENABLED`, `SETTING_ADB_ENABLED`, `isDeveloperOptionsEnabled()`, `setDeveloperOptionsEnabled()`, `isUsbDebuggingEnabled()`, and `setUsbDebuggingEnabled()`.
+  - `android/app/src/main/java/dev/desx/adb/TempDevModeController.kt`: new testable controller (`DevSettingsGateway`, `TempDevModeStore`, `TempDevModeScheduler`, `AndroidDevSettingsGateway`, `SharedPrefsTempDevModeStore`).
+    - Enables `development_settings_enabled=1` on `CONNECTED`, restores `adb_enabled=1` only if USB Debugging was active prior to disable (`restoreUsbDebugging`).
+    - Disables `adb_wifi_enabled`, `adb_enabled`, and `development_settings_enabled` immediately on explicit user disconnect, cold-start reconcile when disconnected, or toggling the setting ON while disconnected.
+    - Uses a **30-second debounce** (`DEFAULT_DISCONNECT_DEBOUNCE_MS = 30_000L`) on unexpected disconnects (`RECONNECTING` / `DISCONNECTED` / `AUTH_FAILED`) and cancels immediately on reconnect or toggle OFF.
+    - Reports wireless ADB disabled (`adb_wireless_report`) when disabling while still connected so daemon `mconnect-state.json` stays accurate.
+  - `android/app/src/main/java/dev/desx/session/DeckSession.kt`: owns `tempDevModeController`, reconciles on init, observes `connectionManager.status`, hooks `onUserDisconnect()` before `connectionManager.disconnect()`, ensures `development_settings_enabled=1` before enabling Wireless Debugging, and replaces fixed `delay(350)` with `awaitWirelessDebuggingEnabled()` (200ms poll, 2s timeout) for One UI 6.1 lag.
+  - `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` & `MainActivity.kt`: added `Temporary developer mode` toggle under **Wireless debugging** with permission-missing feedback and Realme/OPPO/OnePlus one-time manual note for **Disable permission monitoring**.
+  - `android/app/src/test/java/dev/desx/adb/TempDevModeControllerTest.kt`: added **8** deterministic unit tests (connect/user-disconnect, One UI `adb_enabled` clear+restore, preserves `adb_enabled=0`, 30s debounce + cancel on reconnect, cold-start reconcile, toggle ON while disconnected, toggle OFF leaves device untouched, missing permission no-op).
+- **Live hardware feasibility findings:**
+  - **`realme RMX3868` (Android 16 / SDK 36, Realme UI `V16.0.0`):** `WRITE_SECURE_SETTINGS: granted=true`, `development_settings_enabled=0` immediately killed Wireless ADB. `persist.sys.permission.enable` (`false`, SELinux `u:object_r:system_prop:s0`) cannot be written even by `adb shell` (`setprop` exit `1`), so "Disable permission monitoring" remains a one-time manual toggle (root-only).
+  - **`samsung SM-X200` (Android 14 / SDK 34, One UI `6.1`):** Standalone `dev.desx.devmodetest` (`targetSdk=36`, `WRITE_SECURE_SETTINGS`) verified full app-side `dev 1 → 0 → 1` and `adb 0 → 1` round-trip with automatic USB ADB reconnect and `WRITE_SECURE_SETTINGS` surviving `dev=0`. Confirmed One UI clears `adb_enabled=0` on `dev=0` and does NOT auto-restore it on `dev=1` (fixed by `restoreUsbDebugging`), and lags >1s flipping `adb_wifi_enabled=1` (fixed by `awaitWirelessDebuggingEnabled()`). Test APK uninstalled and tablet restored to `dev=1 adb=1 adb_wifi=0`.
+- **Live dual-device smoke test (`dev.desx.smoketest`, `targetSdk=36`, `WRITE_SECURE_SETTINGS`):**
+  - **Passed on BOTH `RMX3868` (Android 16 / Realme UI `V16.0.0`) and `SM-X200` (Android 14 / One UI `6.1`):**
+    - Full `TempDevModeController` cycle (`dev=1, adb=1 → dev=0, adb=0, adb_wifi=0 → dev=1, adb=1`) succeeded from an unprivileged app UID and auto-reconnected USB ADB on both devices (`transport_id:6`, `transport_id:4`).
+    - `WRITE_SECURE_SETTINGS` stayed `granted=true` across `dev=0` on both devices.
+    - On **`RMX3868`**: `persist.sys.permission.enable` stayed **`false`** through the entire off/on cycle **and** is **readable** by an unprivileged app via `SystemProperties.get(...)` (only writing is SELinux-blocked).
+  - **Gotcha caught (async `adb_wifi_enabled` race):** `Settings.Global.putInt("adb_wifi_enabled", 1)` reads back `1` in `1–2 ms` while `AdbDebuggingManager` processes it asynchronously (~0.5–2 s later). Rapid `1 → 0` bursts left `adb_wifi=1` momentarily on both `RMX3868` (host check after `8_FINAL: adb_wifi=0`) and `SM-X200` (`6_AFTER_RESTORE: adb_wifi=1`). Follow-up recommended: keep a minimum `delay(500)` floor inside `DeckSession.awaitWirelessDebuggingEnabled()` rather than returning at `1–2 ms`.
+  - **Post-smoke-test fixes applied:**
+    - `DeckSession.kt`: added `minSettleMs = 500L` floor inside `awaitWirelessDebuggingEnabled()` so callers wait for async `AdbDebuggingManager` instead of returning at `1–2 ms`.
+    - `WirelessAdbManager.kt`: added live read-only `isPermissionMonitoringDisabled: StateFlow<Boolean?>` (via `SystemProperties.get("persist.sys.permission.enable")`, refreshed in `refreshState()`) + `parsePermissionMonitoringDisabled()`.
+    - `SettingsScreen.kt` & `MainActivity.kt`: subtitle now reflects live `permission monitoring off` / `Turn off permission monitoring in Developer options.` state on Realme/OPPO/OnePlus.
+    - `TempDevModeControllerTest.kt`: added `parsesPermissionMonitoringProperty` test.
+  - Test APKs uninstalled from both devices; both restored cleanly to `dev=1 adb=1 adb_wifi=0` (`RMX3868` `perm_prop=false`).
+  - Re-staged zipaligned `app-release-aligned.apk` (`2.5M`) in scratch dir for user release signing (`~/.config/mconnect-signing/mconnect-release.p12`).
+- **Verified (live signed release APK end-to-end on BOTH `realme RMX3868` & `samsung SM-X200`, `targetSdk=36`, signature `144541bf`, `lastUpdateTime=2026-12-27 04:13:26`):**
+  - `WRITE_SECURE_SETTINGS: granted=true` on both; **zero** crashes / `KeyStoreException` / `CorruptionException` / `SecurityException` in `logcat` on both.
+  - Visually screenshot-verified `Settings → Wireless debugging` on both:
+    - `RMX3868`: `Temporary developer mode` → **`On while connected, off 30s after disconnect · permission monitoring off`** (live `SystemProperties` read!).
+    - `SM-X200`: `Temporary developer mode` → **`On while connected, off 30s after disconnect`**.
+  - **Brief daemon restart test** (`systemctl --user restart mconnect.service`): both devices stayed `dev=1 adb=1` with unchanged USB transport IDs (`6` / `4`) and auto-reconnected (`connected_count=2`).
+  - **Full 30 s grace → auto-OFF → auto-reconnect → auto-ON test** (`systemctl --user stop mconnect.service` → wait → `start`):
+    - At **`+15 s`**: both still `dev=1 adb=1` (`transport_id:6` / `4`).
+    - At **`+36 s`**: **both** dropped cleanly off `adb devices` (MTP-only in `lsusb`).
+    - On `start mconnect.service`: **both auto-reconnected & restored `dev=1 adb=1` in ≤ 5 s** (`transport_id:8` / `9`, `connected_count=2`); `RMX3868` kept `persist.sys.permission.enable=false` and `adb_wifi=0` on both.
+- **Verified (build + tests):** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon` — **BUILD SUCCESSFUL in 1m 26s** (**63 tests, 0 failures**, R8, `lintVitalRelease`, `app-release-unsigned.apk` `2.5M`).
+
+**Recent Changes:**
+- Modified: `WirelessAdbManager.kt`, `DeckSession.kt`, `SettingsScreen.kt`, `MainActivity.kt`.
+- Added: `TempDevModeController.kt`, `TempDevModeControllerTest.kt`.
+
+**Next Steps:**
+1. Commit and push cleanly when ready (closes `#97`).
+
+**Known Issues & Blockers:**
+- Realme/Oplus **Disable permission monitoring** (`persist.sys.permission.enable`) cannot be written without root (live status is now read-only displayed and survives `dev=0 → 1`).
 
 ## 📝 Session 2026-12-27 (96) [03:31 IST] — Synced README, Screenshots & Docs to Android v2 UI
 

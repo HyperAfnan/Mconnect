@@ -172,6 +172,9 @@ class MainActivity : ComponentActivity() {
                         val adbWirelessState by connectionManager.adbWirelessState.collectAsStateWithLifecycle()
                         val screenShareState by connectionManager.screenShareState.collectAsStateWithLifecycle()
                         val screenShareParams by session.screenSharePrefs.params.collectAsStateWithLifecycle()
+                        val tempDevModeEnabled by session.tempDevModeController.isEnabled.collectAsStateWithLifecycle()
+                        val hasWriteSecureSettings by session.wirelessAdbManager.hasPermission.collectAsStateWithLifecycle()
+                        val isPermissionMonitoringDisabled by session.wirelessAdbManager.isPermissionMonitoringDisabled.collectAsStateWithLifecycle()
                         val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
 
                         val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) AppScreen.CONTROL else AppScreen.HOME
@@ -646,6 +649,19 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             onOpenDeveloperOptions = { session.wirelessAdbManager.openDeveloperOptions() },
+                                            tempDevModeEnabled = tempDevModeEnabled,
+                                            hasWriteSecureSettings = hasWriteSecureSettings,
+                                            isPermissionMonitoringDisabled = isPermissionMonitoringDisabled,
+                                            onToggleTempDevMode = { enabled ->
+                                                val result = session.setTempDevModeEnabled(enabled)
+                                                if (result.isFailure) {
+                                                    Toast.makeText(
+                                                        this@MainActivity,
+                                                        "Grant WRITE_SECURE_SETTINGS once via USB setup below",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                            },
                                             isClipboardSyncEnabled = isClipboardSyncEnabled,
                                             onSetClipboardSyncEnabled = { enabled ->
                                                 session.clipboardSyncManager.setSyncEnabled(enabled)

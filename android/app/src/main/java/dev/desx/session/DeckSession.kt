@@ -2,7 +2,11 @@ package dev.desx.session
 
 import android.content.Context
 import android.util.Log
+import dev.desx.adb.AndroidDevSettingsGateway
+import dev.desx.adb.SharedPrefsTempDevModeStore
+import dev.desx.adb.TempDevModeController
 import dev.desx.adb.WirelessAdbManager
+import dev.desx.connection.ConnectionStatus
 import dev.desx.clipboard.ClipboardSyncManager
 import dev.desx.connection.AutoConnectCoordinator
 import dev.desx.connection.DeckConnectionManager
@@ -40,6 +44,20 @@ class DeckSession(context: Context) {
     val discoveryService = DeckDiscoveryService(appContext, scope)
     val clipboardSyncManager = ClipboardSyncManager(appContext, connectionManager, scope)
     val wirelessAdbManager = WirelessAdbManager(appContext)
+    val tempDevModeController = TempDevModeController(
+        gateway = AndroidDevSettingsGateway(wirelessAdbManager),
+        store = SharedPrefsTempDevModeStore(appContext),
+        scope = scope,
+        disconnectDebounceMs = TempDevModeController.DEFAULT_DISCONNECT_DEBOUNCE_MS,
+        onWirelessAdbDisabled = {
+            if (connectionManager.status.value == ConnectionStatus.CONNECTED) {
+                connectionManager.sendAdbWirelessReport(
+                    enabled = false,
+                    permissionGranted = wirelessAdbManager.hasWriteSecureSettings()
+                )
+            }
+        }
+    )
     val screenSharePrefs = ScreenSharePrefs(appContext)
 
     private val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(
@@ -81,6 +99,36 @@ class DeckSession(context: Context) {
         connectionManager.onCameraSetEnabledListener = { enabled ->
             DeckService.setCamera(appContext, enabled)
         }
+        tempDevModeController.reconcileInitial(connectionManager.status.value)
+        scope.launch {
+            connectionManager.status.collect { status ->
+                tempDevModeController.onConnectionStatusChanged(
+                    status = status,
+                    isUserDisconnected = connectionManager.isUserDisconnected
+                )
+            }
+        }
+    }
+
+    fun setTempDevModeEnabled(enabled: Boolean): Result<Unit> {
+        return tempDevModeController.setEnabled(
+            enabled = enabled,
+            isCurrentlyConnected = connectionManager.status.value == ConnectionStatus.CONNECTED
+        )
+    }
+
+    private suspend fun awaitWirelessDebuggingEnabled(
+        minSettleMs: Long = 500L,
+        timeoutMs: Long = 2000L
+    ) {
+        // Settings.Global writes flip synchronously in 1-4 ms, while AdbDebuggingManager
+        // reacts asynchronously (~0.5-2 s later on Realme UI V16 and Samsung One UI 6.1).
+        delay(minSettleMs)
+        val deadline = System.currentTimeMillis() + (timeoutMs - minSettleMs).coerceAtLeast(0L)
+        while (System.currentTimeMillis() < deadline) {
+            if (wirelessAdbManager.isWirelessDebuggingEnabled()) return
+            delay(200)
+        }
     }
 
     private fun handleRemoteWirelessAdbToggle(enabled: Boolean) {
@@ -117,6 +165,9 @@ class DeckSession(context: Context) {
     fun enableAndConnectWirelessAdb(onOutcome: (Boolean, String) -> Unit) {
         scope.launch {
             if (wirelessAdbManager.hasWriteSecureSettings()) {
+                if (!wirelessAdbManager.isDeveloperOptionsEnabled()) {
+                    wirelessAdbManager.setDeveloperOptionsEnabled(true)
+                }
                 val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
                 if (res.isFailure) {
                     val msg = res.exceptionOrNull()?.message ?: "Failed to enable Wireless Debugging"
@@ -128,7 +179,7 @@ class DeckSession(context: Context) {
                     onOutcome(false, msg)
                     return@launch
                 }
-                delay(350)
+                awaitWirelessDebuggingEnabled()
             }
             connectionManager.sendAdbWirelessConnect(onOutcome)
         }
@@ -153,9 +204,12 @@ class DeckSession(context: Context) {
     ) {
         scope.launch {
             if (wirelessAdbManager.hasWriteSecureSettings() && !wirelessAdbManager.isWirelessDebuggingEnabled()) {
+                if (!wirelessAdbManager.isDeveloperOptionsEnabled()) {
+                    wirelessAdbManager.setDeveloperOptionsEnabled(true)
+                }
                 val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
                 if (res.isSuccess) {
-                    delay(350)
+                    awaitWirelessDebuggingEnabled()
                 }
             }
             connectionManager.startScreenShare(params, onOutcome)
@@ -178,6 +232,7 @@ class DeckSession(context: Context) {
     }
 
     fun disconnect() {
+        tempDevModeController.onUserDisconnect()
         connectionManager.disconnect()
         runCatching { DeckService.stop(appContext) }
     }
