@@ -19,18 +19,20 @@ routing state every 3 seconds while a subscriber exists) and surfaces a status c
 |---|---|
 | Bluetooth | `device.bus = "bluetooth"`, `device.api = "bluez5"`, `api.bluez5.connection = "connected"`, or a `bluez_output.*` name |
 | USB | `device.bus = "usb"` or an `alsa_output.usb-*` name |
-| Wired | A port line containing `headphone` with `available` and not `not available` |
+| Wired | A line inside the `Ports:` section containing `headphone` with `available` and not `not available` |
 
 Priority: **Bluetooth > USB > wired**. The first match wins.
 
 ## Routing & Broadcast Cadence
 
-Every 5 seconds (`DEFAULT_ROUTING_CHECK_INTERVAL_SECS` in `audio_router.rs`):
+Every 5 seconds (`DEFAULT_ROUTING_CHECK_INTERVAL_SECS` in `audio_router.rs`), **only when an authenticated client is subscribed** (`event_tx.receiver_count() > 0`):
 
 1. Read all target devices and the current default sink.
 2. If a target exists and auto-routing is enabled and it is not the default, `pactl set-default-sink`.
-3. If the target has a port (wired headphones), `pactl set-sink-port` when it is not already active.
+3. If the target has a port (wired headphones), `pactl set-sink-port` when it is not already active — marking `is_active_output = true` only when both sink and port switches succeed.
 4. Broadcast `audio_routing_state`.
+
+Toggling **Auto Audio Routing** persists `[audio_router].enabled` atomically to `config.toml` (loaded on daemon startup). Explicit commands (`audio_auto_route_toggle`, `audio_route_device_now`, `audio_auto_route_get_state`) still run on demand regardless of subscriber count.
 
 In addition, `metrics.rs` reads `audio_router::get_cached_status()` and broadcasts `audio_routing_state` on its
 3-second tick whenever `event_tx.receiver_count() > 0`. Because the router check runs continuously, it will switch the

@@ -23,7 +23,12 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > multi-client runtime state & last-client teardown (`#5`), clearing `last_clipboard_snippet` when disconnected (`#14`),
 > UDP discovery respecting `server.bind_address` (`#7`), `mconnect-<host>` CN + 10-year TLS cert validity (`#16`),
 > structured `clipboard_get` `result.payload.data` (`#2`), IPv6-safe `DiscoveredDeck.extractHost()` (`#6`),
-> `AtomicReference` TLS pinning state (`#12`), and RFC 6455 Ping/Pong keepalive standardization (`#81`).
+> `AtomicReference` TLS pinning state (`#12`), RFC 6455 Ping/Pong keepalive standardization (`#81`), private `0700`
+> `$XDG_STATE_HOME/mconnect/recordings` dir + UUID-suffixed session IDs (`#23`), non-rebroadcasting chunk tracking + safe
+> `OggOpusStitcher` fallback retention (`#28`), SHA-256 verified `discord_chunk_ack` (`#85`), async `tokio::process::Command`
+> and bounded `pacat` stdin writes in `discord.rs` (`#22`), dynamic ALSA card/mic recovery without hardcoded PCI IDs
+> (`#26`), owned `pacat` PID tracking + mono virtual mic alignment (`#27`), and `audio_router.rs` verified port switches,
+> subscriber-gated polling, scoped `Ports:` parsing, and persisted `[audio_router].enabled` (`#29`).
 
 ---
 
@@ -50,10 +55,7 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | Camera ingest listener exits on first bad connection & broadcasts `session_token` | Failed probe requires restarting camera stream | Restart camera from app | [#19](https://github.com/HyperAfnan/Mconnect/issues/19) |
 | `PhoneMicStreamer.stopStreaming()` / `PhoneCameraStreamer.stopStreaming()` races | Rare double-release on rapid toggle; lens switch drops custom res | Re-toggle mic/camera if it fails to restart | [#20](https://github.com/HyperAfnan/Mconnect/issues/20), [#30](https://github.com/HyperAfnan/Mconnect/issues/30) |
 | `OpusEncoderWrapper` drops/shifts frames on `INFO_OUTPUT_FORMAT_CHANGED` | Brief glitch at stream start | None | [#21](https://github.com/HyperAfnan/Mconnect/issues/21) |
-| Recordings use `/tmp/mconnect_recordings` without explicit `0700` & 1 s IDs | World-readable parent dir risk; back-to-back calls within 1 s collide | Avoid starting two recordings in the same second | [#23](https://github.com/HyperAfnan/Mconnect/issues/23), [#85](https://github.com/HyperAfnan/Mconnect/issues/85) |
-| Recording stop re-broadcasts sent chunks; stitcher deletes on raw concat fallback | Extra sync traffic or degraded output on stitch failure | Verify final file with `ffprobe` | [#28](https://github.com/HyperAfnan/Mconnect/issues/28) |
-| Hardcoded PCI card ID & fragile `pkill` regex in `discord.rs` | Portability issues on non-matching hardware | Check `packaging/50-mconnect-mic.conf` | [#26](https://github.com/HyperAfnan/Mconnect/issues/26), [#27](https://github.com/HyperAfnan/Mconnect/issues/27) |
-| `audio_router` marks failed switches active & polls when disconnected | Status can drift from actual PipeWire sink | Toggle auto-routing off if undesired | [#29](https://github.com/HyperAfnan/Mconnect/issues/29), [#82](https://github.com/HyperAfnan/Mconnect/issues/82) |
+| `audio_router` still uses `pactl` polling when a client is connected | Periodic subprocess spawns while connected (PipeWire native migration planned) | Disable auto-routing if unused | [#82](https://github.com/HyperAfnan/Mconnect/issues/82) |
 
 ## Wireless ADB & Screen Sharing
 

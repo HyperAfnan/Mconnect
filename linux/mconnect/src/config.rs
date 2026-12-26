@@ -32,6 +32,26 @@ pub struct Config {
     pub clipboard: ClipboardConfig,
     #[serde(default)]
     pub screen_share: ScreenShareConfig,
+    #[serde(default)]
+    pub audio_router: AudioRouterConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioRouterConfig {
+    #[serde(default = "default_audio_router_enabled")]
+    pub enabled: bool,
+}
+
+fn default_audio_router_enabled() -> bool {
+    true
+}
+
+impl Default for AudioRouterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_audio_router_enabled(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -314,6 +334,40 @@ impl Config {
             Ok((default_config, config_path))
         }
     }
+
+    /// Atomically writes this configuration to `path` via a sibling temporary file + rename.
+    pub fn save_to(&self, path: &Path) -> Result<(), ConfigError> {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let toml_string = toml::to_string_pretty(self)?;
+        let temp_name = format!(
+            ".{}.tmp-{}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("config.toml"),
+            uuid::Uuid::new_v4().simple()
+        );
+        let temp_path = path.with_file_name(temp_name);
+        let write_res = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .and_then(|mut f| {
+                f.write_all(toml_string.as_bytes())?;
+                f.sync_all()
+            });
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&temp_path);
+            return Err(ConfigError::Io(e));
+        }
+        if let Err(e) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(ConfigError::Io(e));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -439,5 +493,25 @@ view_only = true
         let serialized = toml::to_string(&custom).expect("Serialize custom config");
         let roundtrip: Config = toml::from_str(&serialized).expect("Re-deserialize custom config");
         assert_eq!(roundtrip.screen_share, custom.screen_share);
+    }
+
+    #[test]
+    fn test_audio_router_config_roundtrip_and_save_to() {
+        let minimal: Config = toml::from_str("").expect("Empty config uses audio_router defaults");
+        assert!(minimal.audio_router.enabled);
+
+        let root = std::env::temp_dir().join(format!("mconnect-cfg-{}", uuid::Uuid::new_v4()));
+        let cfg_path = root.join("config.toml");
+
+        let mut cfg = Config::default();
+        cfg.server.port = 9999;
+        cfg.audio_router.enabled = false;
+        cfg.save_to(&cfg_path).expect("save_to should succeed");
+
+        let (loaded, _) = Config::load_or_create(Some(&cfg_path)).expect("reload should succeed");
+        assert_eq!(loaded.server.port, 9999);
+        assert!(!loaded.audio_router.enabled);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

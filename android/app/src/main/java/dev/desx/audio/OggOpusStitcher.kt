@@ -16,7 +16,7 @@ import java.io.OutputStream
  * Pure Kotlin Ogg Opus stream stitcher and MediaStore exporter.
  *
  * Stitches segmented Opus chunks into a single, seamless, non-chained RFC 7845 Ogg Opus file
- * and saves it directly to the public phone Recordings directory (/sdcard/Recordings/desx/).
+ * and saves it directly to the public phone Recordings directory (Recordings/MConnect/).
  */
 object OggOpusStitcher {
     private const val TAG = "OggOpusStitcher"
@@ -37,10 +37,35 @@ object OggOpusStitcher {
     }
 
     /**
-     * Stitches an ordered list of Opus chunks into a single unified file in /sdcard/Recordings/desx/.
-     * Cleans up the temporary chunk files upon success.
+     * Stitches [files] into [stagedFile]. Returns `true` when unification failed and
+     * raw byte concatenation fallback was used (after truncating any partial output).
+     */
+    internal fun writeStitchedChunks(
+        files: List<File>,
+        stagedFile: File,
+        unifier: (List<File>, OutputStream) -> Boolean = ::tryUnifyStreams
+    ): Boolean {
+        val unifiedOk = FileOutputStream(stagedFile, false).use { out ->
+            val ok = unifier(files, out)
+            out.flush()
+            ok
+        }
+        if (unifiedOk) return false
+
+        FileOutputStream(stagedFile, false).use { out ->
+            for (file in files) {
+                file.inputStream().use { it.copyTo(out) }
+            }
+            out.flush()
+        }
+        return true
+    }
+
+    /**
+     * Stitches an ordered list of Opus chunks into a single unified file in Recordings/MConnect/.
+     * Cleans up the temporary chunk files only when stream unification succeeds without fallback.
      *
-     * @return Pair of (success: Boolean, savedPath: String)
+     * @return Pair of (success: Boolean, savedPathOrWarning: String)
      */
     fun stitchToRecordings(
         context: Context,
@@ -54,10 +79,17 @@ object OggOpusStitcher {
         val sortedFiles = chunkFiles.sortedBy { it.name }
         val fileName = "Discord_Call_${sessionId}.opus"
         var finalDisplayPath = "Recordings/MConnect/$fileName"
+        var directFilePath: String? = null
         var outputUri: Uri? = null
         var outputStream: OutputStream? = null
+        var stagedFile: File? = null
 
         try {
+            // Stage output locally first so a mid-stream unification failure never corrupts
+            // the MediaStore output with partially written pages before raw concat fallback.
+            stagedFile = File.createTempFile("mconnect-stitch-", ".opus", context.cacheDir)
+            val usedFallback = writeStitchedChunks(sortedFiles, stagedFile)
+
             // Prefer MediaStore on Android 10+ (API 29+) for scoped storage compliance
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val contentValues = ContentValues().apply {
@@ -76,7 +108,7 @@ object OggOpusStitcher {
 
             // Fallback to direct public filesystem or app storage if MediaStore wasn't available
             if (outputStream == null) {
-                val recordingsDir = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val recordingsDir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Environment.DIRECTORY_RECORDINGS
                 } else {
                     "Recordings"
@@ -85,44 +117,43 @@ object OggOpusStitcher {
                 if (!publicRecordings.exists()) publicRecordings.mkdirs()
                 val targetFile = File(publicRecordings, fileName)
                 outputStream = FileOutputStream(targetFile)
+                directFilePath = targetFile.absolutePath
                 finalDisplayPath = targetFile.absolutePath
                 Log.i(TAG, "Using direct file stream: $finalDisplayPath")
             }
 
             outputStream.use { outStream ->
-                // Try clean Ogg Opus stream unification first
-                val unifiedOk = tryUnifyStreams(sortedFiles, outStream)
-                if (!unifiedOk) {
-                    Log.w(TAG, "Stream unification encountered issues, falling back to byte concatenation")
-                    // Stream append fallback if needed
-                    for (file in sortedFiles) {
-                        file.inputStream().use { it.copyTo(outStream) }
-                    }
-                }
+                stagedFile.inputStream().use { it.copyTo(outStream) }
                 outStream.flush()
             }
 
-            // Release pending state in MediaStore so file becomes immediately readable
+            // Release pending state in MediaStore so file becomes immediately readable and indexed
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && outputUri != null) {
                 val finishValues = ContentValues().apply {
                     put(MediaStore.Audio.Media.IS_PENDING, 0)
                 }
                 context.contentResolver.update(outputUri, finishValues, null, null)
+            } else if (directFilePath != null) {
+                // Only scan real absolute paths for the direct-file fallback
+                try {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(directFilePath),
+                        arrayOf("audio/ogg", "audio/opus"),
+                        null
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaScanner notification error", e)
+                }
             }
 
-            // Broadcast media scanner so standard Voice Recorder / Files apps index the file immediately
-            try {
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf("/sdcard/Recordings/MConnect/$fileName", finalDisplayPath),
-                    arrayOf("audio/ogg", "audio/opus"),
-                    null
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "MediaScanner notification error", e)
+            if (usedFallback) {
+                val warningPath = "$finalDisplayPath (fallback concat — source chunks retained)"
+                Log.w(TAG, "Saved $fileName using raw concat fallback; keeping ${sortedFiles.size} source chunks")
+                return Pair(true, warningPath)
             }
 
-            // Delete temporary chunk files from cache
+            // Delete temporary chunk files from cache only after clean stream unification
             for (file in sortedFiles) {
                 try { file.delete() } catch (_: Exception) {}
             }
@@ -134,6 +165,8 @@ object OggOpusStitcher {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to stitch recording chunks", e)
             return Pair(false, e.localizedMessage ?: "Unknown error stitching recording")
+        } finally {
+            try { stagedFile?.delete() } catch (_: Exception) {}
         }
     }
 

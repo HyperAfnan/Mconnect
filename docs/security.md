@@ -35,7 +35,7 @@ operational recommendations for MConnect.
 | **Brute Force Auth / Pairing** | Guesses pairing tokens or bearer tokens | Pairing tokens are two concatenated 128-bit UUIDs expiring in `60 s`, single-use, and compared via `constant_time_eq()`. Failed auth incurs progressive backoff starting at 5 failures and a 60-second IP lockout at 10 failures. |
 | **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before issuing a permanent token. |
 | **Malicious Android App** | Reads tokens or invokes widget actions | Tokens are encrypted via Android Keystore-backed `EncryptedSharedPreferences` (`allowBackup="false"`, `fullBackupContent="false"`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
-| **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}$` and chunk ownership. |
+| **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}_[0-9a-f]{32}$`, server-side session ownership, and SHA-256 digest. |
 | **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination rejects PID ≤ 2, its own PID, and critical desktop components. |
 
 ---
@@ -122,9 +122,11 @@ interpolation:
 
 ### Recording Chunk Validation (`discord_chunk_ack`)
 
-`actions/discord.rs` strictly validates `session_id` against `^vc_[0-9]{1,20}$` plus single `Component::Normal` check,
-verifies ownership against `OWNED_RECORDING_CHUNKS`, verifies regular-file / non-symlink metadata and canonical
-containment inside `/tmp/mconnect_recordings`, and parses non-negative `chunk_index` values before deletion.
+`actions/discord.rs` strictly validates `session_id` against `^vc_[0-9]{1,20}_[0-9a-f]{32}$` plus single `Component::Normal`
+check, looks up the server-owned directory from `RECORDING_SESSIONS` (never interpolating raw wire strings into paths),
+verifies constant-time SHA-256 digest match against `sent_chunks`, verifies regular-file / non-symlink metadata and
+canonical containment inside `$XDG_STATE_HOME/mconnect/recordings` (`0700`), and parses non-negative `chunk_index` values
+before deletion.
 
 ### Android Component Isolation
 

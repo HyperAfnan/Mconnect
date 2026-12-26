@@ -55,20 +55,20 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 - `ffmpeg -f segment -segment_time 10 -segment_start_number <n> -reset_timestamps 1`.
 - Toggling the phone mic during a recording finalizes ffmpeg and restarts it on the next segment number, preserving
   contiguity.
-- The dispatcher polls once per second and sends segment N once segment N+1 exists (N is complete).
-- Stopping sends everything still on disk as the final batch; the highest index is marked `is_last`.
-- The phone acknowledges each segment; the daemon validates session ID/chunk ownership and deletes it immediately. If the phone is disconnected, the remaining
-  segments stay in `/tmp/mconnect_recordings/<session>/` and the notification says so (moving recordings out of `/tmp` is tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23) / [#85](https://github.com/HyperAfnan/Mconnect/issues/85)).
+- The dispatcher polls once per second and sends segment N once segment N+1 exists (N is complete), recording its SHA-256 digest in `sent_chunks`.
+- Stopping waits for the dispatcher to exit and sends only **unsent** chunks sorted numerically by index; the highest index is marked `is_last` (or emits a lightweight empty completion marker if every file was already sent).
+- The phone verifies `sha256` and acknowledges each segment with its computed digest; the daemon validates session state, digest match, and non-symlink containment before deleting it immediately. If the phone is disconnected, the remaining segments stay in `$XDG_STATE_HOME/mconnect/recordings/<session>/` (`0700`) and the notification prints that path.
 
 ### Stitching
 
 `OggOpusStitcher`:
-1. Keeps `OpusHead`/`OpusTags` from the first chunk, drops them from the rest.
-2. Rewrites the Ogg serial to the first chunk's serial.
-3. Continues page sequence numbers and offsets granule positions by the preceding duration.
-4. Clears intermediate EOS flags; stamps EOS only on the last page.
-5. Recomputes the Ogg CRC-32 for every rewritten page.
-6. Writes through MediaStore to `Recordings/MConnect/Discord_Call_<session>.opus` (cached chunks live in `context.cacheDir/recording_chunks/<session>/`).
+1. Stages unified output to a temporary cache file first so mid-stream unification failures never corrupt MediaStore output with partial pages before raw-concat fallback.
+2. Keeps `OpusHead`/`OpusTags` from the first chunk, drops them from the rest.
+3. Rewrites the Ogg serial to the first chunk's serial.
+4. Continues page sequence numbers and offsets granule positions by the preceding duration.
+5. Clears intermediate EOS flags; stamps EOS only on the last page.
+6. Recomputes the Ogg CRC-32 for every rewritten page.
+7. Writes through MediaStore to `Recordings/MConnect/Discord_Call_<session>.opus` (cached chunks live in `context.cacheDir/recording_chunks/<session>/`). If raw concatenation fallback was used, source chunks are retained and a warning is surfaced instead of deleting them.
 
 ## Stopping automatically
 
@@ -87,7 +87,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 | Missing segments | Broadcast lag or phone Doze | journal `Broadcasting`; phone logcat `Saved recording chunk` |
 | No final file | Stitch failure | logcat `OggOpusStitcher` |
 | Recording continues after leaving | Reconciliation broken | journal `VC absent past grace period` |
-| Segments accumulate in `/tmp` | Phone never acked | `ls /tmp/mconnect_recordings` |
+| Segments accumulate on desktop | Phone never acked or SHA-256 mismatch | `ls ~/.local/state/mconnect/recordings` |
 
 ## Verification
 

@@ -144,7 +144,9 @@ data class DiscordRecordingChunkData(
     @SerialName("is_last")
     val isLast: Boolean = false,
     @SerialName("data_b64")
-    val dataB64: String = ""
+    val dataB64: String = "",
+    @SerialName("sha256")
+    val sha256: String? = null
 )
 
 const val DEFAULT_ROUTING_CHECK_INTERVAL_SECS: Long = 5L

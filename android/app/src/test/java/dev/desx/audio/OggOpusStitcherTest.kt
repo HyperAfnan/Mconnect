@@ -123,4 +123,53 @@ class OggOpusStitcherTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun writeStitchedChunksReportsFallbackWithoutDuplicatingPartialOutput() {
+        val dir = Files.createTempDirectory("mconnect-ogg-fallback-test").toFile()
+        try {
+            val c0 = dir.resolve("chunk_0000.opus")
+            val c1 = dir.resolve("chunk_0001.opus")
+            val staged = dir.resolve("staged.opus")
+
+            val c0Bytes = buildOggPage(0x02, 0L, 1001, 0, "OpusHead000".toByteArray(Charsets.US_ASCII))
+            val c1Bytes = buildOggPage(0x04, 960L, 1001, 1, ByteArray(10) { 2 })
+            c0.writeBytes(c0Bytes)
+            c1.writeBytes(c1Bytes)
+
+            val usedFallback = OggOpusStitcher.writeStitchedChunks(listOf(c0, c1), staged) { _, out ->
+                // Simulate a mid-stream unification failure after writing partial bytes
+                out.write("PARTIAL".toByteArray(Charsets.US_ASCII))
+                false
+            }
+
+            assertTrue("Expected fallback flag", usedFallback)
+            assertEquals((c0Bytes + c1Bytes).toList(), staged.readBytes().toList())
+            assertTrue("Source chunks must remain untouched", c0.exists() && c1.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun writeStitchedChunksReturnsFalseOnCleanUnification() {
+        val dir = Files.createTempDirectory("mconnect-ogg-clean-test").toFile()
+        try {
+            val c0 = dir.resolve("chunk_0000.opus")
+            val staged = dir.resolve("staged.opus")
+            val c0Bytes = ByteArrayOutputStream().apply {
+                write(buildOggPage(0x02, 0L, 1001, 0, "OpusHead000".toByteArray(Charsets.US_ASCII)))
+                write(buildOggPage(0x00, 0L, 1001, 1, "OpusTags000".toByteArray(Charsets.US_ASCII)))
+                write(buildOggPage(0x04, 4800L, 1001, 2, ByteArray(10) { 1 }))
+            }.toByteArray()
+            c0.writeBytes(c0Bytes)
+
+            val usedFallback = OggOpusStitcher.writeStitchedChunks(listOf(c0), staged)
+            assertFalse(usedFallback)
+            assertTrue(staged.exists())
+            assertEquals(3, OggOpusStitcher.parseOggPages(staged.readBytes()).size)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

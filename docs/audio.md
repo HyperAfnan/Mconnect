@@ -80,8 +80,8 @@ flowchart LR
 
 `start_phone_mic` (`linux/mconnect/src/actions/discord.rs`):
 
-1. Remove stale `pacat` processes (`pkill -9 -f 'pacat.*desx_mic'`).
-2. `ensure_virtual_mic()` prefers the static PipeWire configuration (`~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf`) when `desx_mic` and `desx_mic_sink` already exist. Only when absent does it dynamically load `module-null-sink` (`sink_name=desx_mic_sink`, mono 48 kHz) and `module-remap-source` (`master=desx_mic_sink.monitor`, `source_name=desx_mic`, stereo `channels=2`). The remap makes the node appear as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
+1. Clean up any stale MConnect-owned `pacat` process recorded in `$XDG_RUNTIME_DIR/mconnect-pacat.pid` (verified via `/proc/<pid>/cmdline` matching `pacat` and `--device=desx_mic_sink`; never `pkill -f`).
+2. `ensure_virtual_mic()` prefers the static PipeWire configuration (`~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf`) when `desx_mic` and `desx_mic_sink` already exist. Only when absent does it dynamically load `module-null-sink` (`sink_name=desx_mic_sink`, mono 48 kHz) and `module-remap-source` (`master=desx_mic_sink.monitor`, `source_name=desx_mic`, mono `channels=1` matching the sink and phone capture pipeline). The remap makes the node appear as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
 3. Set `desx_mic` as the default source, unmute, normalise volumes to 100%, and redirect Discord's active capture stream to `desx_mic`.
 4. Spawn `pacat --playback --device=desx_mic_sink --format=s16le --rate=48000 --channels=1 --latency-msec=100 --process-time-msec=40`.
 5. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
@@ -130,15 +130,17 @@ Detection (`detect_discord_state`) treats Discord as "in a VC" when `pactl list 
 
 Recording:
 
-- `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `/tmp/mconnect_recordings/<session>/chunk_%04d.opus` (moving recordings out of `/tmp` is tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23) / [#85](https://github.com/HyperAfnan/Mconnect/issues/85)).
+- `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `$XDG_STATE_HOME/mconnect/recordings/<session>/chunk_%04d.opus` (`0700` private dir; UUID-suffixed session IDs).
 - Inputs: `@DEFAULT_SINK@.monitor` plus `desx_mic` **only when the phone mic is active** (mixed with `normalize=0`).
   The laptop's own microphone is never captured.
 - Toggling the mic mid-recording finalizes the current ffmpeg process and restarts it with the next segment number, so
   the segment sequence stays contiguous.
-- A dispatcher (1 s poll) base64-encodes completed segments and broadcasts `discord_recording_chunk`. The phone saves
-  them to `context.cacheDir/recording_chunks/<sessionId>/` and acks; the daemon validates session ID/chunk ownership and
-  deletes the desktop copy on ack.
-- Stopping finalizes ffmpeg, sends the remaining segments with `is_last`, and the phone stitches them.
+- A dispatcher (1 s poll) base64-encodes completed segments with a SHA-256 digest and broadcasts `discord_recording_chunk`.
+  The phone verifies `sha256`, saves them to `context.cacheDir/recording_chunks/<sessionId>/`, and acks with its computed
+  digest; the daemon validates server-side session state, digest match, and non-symlink containment before deleting the
+  desktop copy.
+- Stopping waits for the dispatcher to exit, sends only unsent segments numerically with `is_last`, and the phone stitches
+  them (retaining source chunks if raw concatenation fallback was needed).
 
 Stitching (`OggOpusStitcher`): keeps the first `OpusHead`/`OpusTags`, strips headers from later chunks, unifies the
 stream serial and page sequence numbers, offsets granule positions, clears intermediate EOS flags, recomputes CRCs,
@@ -172,7 +174,7 @@ pactl get-default-source
 journalctl --user -u mconnect -f | grep -E "Phone microphone|Decoded Opus|queued_chunks"
 
 # Find orphaned capture processes after a crash
-pgrep -af 'pacat|ffmpeg.*mconnect_recordings'
+pgrep -af 'pacat|ffmpeg.*mconnect/recordings'
 ```
 
 ## Historical fixes

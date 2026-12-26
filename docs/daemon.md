@@ -128,7 +128,7 @@ To support zero-polling desktop shell integration (such as the Dux Modular Shell
 | `$XDG_RUNTIME_DIR/mconnect-state.json` | JSON | `0600` | Live runtime state for shell widgets and CLI tools. |
 | `$XDG_RUNTIME_DIR/mconnect-control.sock` | Socket | `0600` | Local JSON-lines IPC socket for CLI commands (`pair`, `adb`, `screen`, `toggle`). |
 | `$XDG_RUNTIME_DIR/mconnect-clipboard.sock` | Socket | `0600` | Unix domain socket for `wl-paste --watch mconnect clip-hook`. |
-| `/tmp/mconnect_recordings/<session>/` | Opus files | default* | Audio recording segments awaiting client sync (*tracked in [#23](https://github.com/HyperAfnan/Mconnect/issues/23)). |
+| `$XDG_STATE_HOME/mconnect/recordings/<session>/` | Opus files | `0700` | Private audio recording segments awaiting SHA-256 verified client sync (UUID-suffixed session IDs; falls back to private runtime dir). |
 
 ---
 

@@ -109,9 +109,55 @@ static ROUTER_STATE: LazyLock<Arc<AudioRouterState>> = LazyLock::new(|| {
 static EVENT_TX: LazyLock<Arc<Mutex<Option<broadcast::Sender<WireMessage>>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
+static CONFIG_PATH: LazyLock<Arc<Mutex<Option<std::path::PathBuf>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
 pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
     let mut lock = EVENT_TX.lock().await;
     *lock = Some(tx);
+}
+
+pub async fn set_config_persistence(path: std::path::PathBuf, initial_enabled: bool) {
+    ROUTER_STATE.set_enabled(initial_enabled);
+    let mut lock = CONFIG_PATH.lock().await;
+    *lock = Some(path);
+}
+
+async fn persist_enabled_state(enabled: bool) {
+    let Some(path) = CONFIG_PATH.lock().await.clone() else {
+        return;
+    };
+    let res = tokio::task::spawn_blocking(move || -> Result<(), crate::config::ConfigError> {
+        let mut cfg = if path.exists() {
+            let contents = std::fs::read_to_string(&path)?;
+            toml::from_str::<crate::config::Config>(&contents)?
+        } else {
+            crate::config::Config::default()
+        };
+        cfg.audio_router.enabled = enabled;
+        cfg.save_to(&path)
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => info!(enabled, "Persisted audio_router.enabled to config.toml"),
+        Ok(Err(e)) => warn!(error = %e, "Failed to persist audio_router.enabled to config.toml"),
+        Err(e) => warn!(error = %e, "Config persistence task panicked"),
+    }
+}
+
+fn compute_active_output(
+    target_is_active: bool,
+    sink_ok: bool,
+    has_port: bool,
+    port_switch_ok: bool,
+) -> bool {
+    if !sink_ok {
+        return false;
+    }
+    if has_port && !target_is_active {
+        return port_switch_ok;
+    }
+    true
 }
 
 #[allow(dead_code)]
@@ -166,6 +212,7 @@ pub fn parse_target_devices_from_pactl_output(
     let mut current_description: Option<String> = None;
     let mut is_bluetooth = false;
     let mut is_usb = false;
+    let mut in_ports_section = false;
     let mut active_port: Option<String> = None;
     let mut headphone_port: Option<String> = None;
 
@@ -174,6 +221,7 @@ pub fn parse_target_devices_from_pactl_output(
                          desc: &mut Option<String>,
                          is_bt: &mut bool,
                          is_u: &mut bool,
+                         in_ports: &mut bool,
                          act_port: &mut Option<String>,
                          hp_port: &mut Option<String>| {
         if let Some(n) = name.take() {
@@ -216,6 +264,7 @@ pub fn parse_target_devices_from_pactl_output(
         *desc = None;
         *is_bt = false;
         *is_u = false;
+        *in_ports = false;
         *act_port = None;
         *hp_port = None;
     };
@@ -229,12 +278,15 @@ pub fn parse_target_devices_from_pactl_output(
                 &mut current_description,
                 &mut is_bluetooth,
                 &mut is_usb,
+                &mut in_ports_section,
                 &mut active_port,
                 &mut headphone_port,
             );
         } else if trimmed.starts_with("Name: ") {
+            in_ports_section = false;
             current_name = Some(trimmed.trim_start_matches("Name: ").trim().to_string());
         } else if trimmed.starts_with("Description: ") {
+            in_ports_section = false;
             current_description =
                 Some(trimmed.trim_start_matches("Description: ").trim().to_string());
         } else if trimmed.contains("device.bus = \"bluetooth\"")
@@ -244,19 +296,31 @@ pub fn parse_target_devices_from_pactl_output(
             is_bluetooth = true;
         } else if trimmed.contains("device.bus = \"usb\"") {
             is_usb = true;
+        } else if trimmed == "Ports:" {
+            in_ports_section = true;
         } else if trimmed.starts_with("Active Port: ") {
+            in_ports_section = false;
             active_port = Some(
                 trimmed
                     .trim_start_matches("Active Port: ")
                     .trim()
                     .to_string(),
             );
-        } else if trimmed.contains("headphone") || trimmed.contains("Headphone") {
-            // Check for jack sense: available vs not available
-            if trimmed.contains("available") && !trimmed.contains("not available") {
-                let port_name = trimmed.split(':').next().unwrap_or("").trim();
-                if !port_name.is_empty() {
-                    headphone_port = Some(port_name.to_string());
+        } else if trimmed == "Properties:" || trimmed == "Formats:" {
+            in_ports_section = false;
+        } else if in_ports_section {
+            // Port entries are indented strictly deeper than the `Ports:` header (usually 2 tabs).
+            if !line.starts_with("\t\t") && !line.starts_with("  ") {
+                in_ports_section = false;
+                continue;
+            }
+            if trimmed.contains("headphone") || trimmed.contains("Headphone") {
+                // Check for jack sense: available vs not available
+                if trimmed.contains("available") && !trimmed.contains("not available") {
+                    let port_name = trimmed.split(':').next().unwrap_or("").trim();
+                    if !port_name.is_empty() {
+                        headphone_port = Some(port_name.to_string());
+                    }
                 }
             }
         }
@@ -268,6 +332,7 @@ pub fn parse_target_devices_from_pactl_output(
         &mut current_description,
         &mut is_bluetooth,
         &mut is_usb,
+        &mut in_ports_section,
         &mut active_port,
         &mut headphone_port,
     );
@@ -336,6 +401,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
         let mut is_active_output = target.is_active;
 
         if enabled {
+            let mut sink_ok = is_already_default;
             // Check if default sink needs to be switched
             if !is_already_default {
                 info!(
@@ -346,7 +412,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
                 );
                 match switch_to_sink(&target.name).await {
                     Ok(()) => {
-                        is_active_output = true;
+                        sink_ok = true;
                         info!(
                             device = %target.description,
                             sink = %target.name,
@@ -365,6 +431,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
             }
 
             // If target has a specific port (like analog-output-headphones), ensure port is active
+            let mut port_switch_ok = false;
             if let Some(ref port) = target.port {
                 if !target.is_active {
                     info!(
@@ -372,10 +439,28 @@ pub async fn check_and_route() -> AudioRoutingStatus {
                         port = %port,
                         "Ensuring active port for wired headphones"
                     );
-                    let _ = switch_to_port(&target.name, port).await;
-                    is_active_output = true;
+                    match switch_to_port(&target.name, port).await {
+                        Ok(()) => {
+                            port_switch_ok = true;
+                        }
+                        Err(err) => {
+                            warn!(
+                                sink = %target.name,
+                                port = %port,
+                                error = %err,
+                                "Failed to switch wired headphone port"
+                            );
+                        }
+                    }
                 }
             }
+
+            is_active_output = compute_active_output(
+                target.is_active,
+                sink_ok,
+                target.port.is_some(),
+                port_switch_ok,
+            );
         }
 
         AudioRoutingStatus {
@@ -416,7 +501,7 @@ pub async fn run_audio_router_worker(
     event_tx: broadcast::Sender<WireMessage>,
     interval_secs: u64,
 ) {
-    set_event_broadcaster(event_tx).await;
+    set_event_broadcaster(event_tx.clone()).await;
     ROUTER_STATE.set_check_interval_secs(interval_secs);
     info!(
         interval_secs = interval_secs,
@@ -426,7 +511,9 @@ pub async fn run_audio_router_worker(
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
     loop {
         interval.tick().await;
-        check_and_route().await;
+        if event_tx.receiver_count() > 0 {
+            check_and_route().await;
+        }
     }
 }
 
@@ -447,6 +534,7 @@ pub async fn toggle_auto_route(params: &serde_json::Value) -> Result<String, Str
     };
 
     info!(enabled = new_enabled, "Toggled auto audio routing");
+    persist_enabled_state(new_enabled).await;
     let status = check_and_route().await;
     serde_json::to_string(&status).map_err(|e| format!("Serialization error: {e}"))
 }
@@ -739,6 +827,39 @@ Sink #150
             Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
         );
         assert!(devices.is_empty());
+    }
+
+    #[test]
+    fn test_parse_target_devices_ignores_headphone_outside_ports_section() {
+        let mock = r#"
+Sink #112
+	State: RUNNING
+	Name: alsa_output.pci-0000_00_1f.3.analog-stereo
+	Description: Built-in Audio
+	Driver: PipeWire
+	Ports:
+		analog-output-speaker: Speakers (type: Speaker, priority: 10000, available)
+		analog-output-headphones: Headphones (type: Headphones, priority: 9900, not available)
+	Active Port: analog-output-speaker
+	Properties:
+		device.description = "Headphones available"
+		node.description = "headphone jack available"
+"#;
+        let devices = parse_target_devices_from_pactl_output(
+            mock,
+            Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        );
+        assert!(devices.is_empty(), "Properties mentioning headphones must not match Ports:");
+    }
+
+    #[test]
+    fn test_compute_active_output_requires_port_switch_success() {
+        assert!(!compute_active_output(false, false, false, false));
+        assert!(compute_active_output(false, true, false, false));
+        assert!(compute_active_output(true, true, true, false));
+        assert!(!compute_active_output(false, true, true, false));
+        assert!(compute_active_output(false, true, true, true));
+        assert!(!compute_active_output(false, false, true, true));
     }
 
     #[test]

@@ -33,6 +33,7 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.put
 import okhttp3.*
 import okio.ByteString.Companion.toByteString
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -226,10 +227,22 @@ class DeckConnectionManager(
         private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
         private const val VC_LEAVE_GRACE_MS = 10_000L
         private const val MIC_STATE_STALE_MS = 5_000L
-        private val RECORDING_SESSION_ID_REGEX = Regex("^vc_[0-9]{1,20}$")
+        // Accepts new UUID-suffixed session IDs (vc_<secs>_<uuid32>) and legacy vc_<secs> during transition.
+        private val RECORDING_SESSION_ID_REGEX = Regex("^vc_[0-9]{1,20}(?:_[0-9a-f]{32})?$")
 
         internal fun isValidRecordingSessionId(sessionId: String): Boolean {
             return RECORDING_SESSION_ID_REGEX.matches(sessionId)
+        }
+
+        internal fun sha256Hex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val sb = StringBuilder(digest.size * 2)
+            for (b in digest) {
+                val v = b.toInt() and 0xFF
+                sb.append("0123456789abcdef"[v ushr 4])
+                sb.append("0123456789abcdef"[v and 0x0F])
+            }
+            return sb.toString()
         }
     }
 
@@ -602,35 +615,59 @@ class DeckConnectionManager(
                 Log.w(TAG, "Rejected recording chunk escaping cache base directory")
                 return
             }
-            sessionDir.mkdirs()
 
-            val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
+            // Lightweight completion marker emitted when all chunks were already sent before stop.
+            if (chunk.isLast && chunk.dataB64.isEmpty()) {
+                stitchSessionChunks(sessionDir, chunk.sessionId, chunk.chunkIndex + 1)
+                return
+            }
+
             val decoded = android.util.Base64.decode(chunk.dataB64, android.util.Base64.DEFAULT)
+            val actualSha = sha256Hex(decoded)
+            val expectedSha = chunk.sha256?.lowercase()
+            if (expectedSha != null && expectedSha != actualSha) {
+                Log.e(
+                    TAG,
+                    "SHA-256 mismatch for chunk ${chunk.chunkIndex} of ${chunk.sessionId}; withholding ack"
+                )
+                return
+            }
+
+            sessionDir.mkdirs()
+            val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
             chunkFile.writeBytes(decoded)
 
-            _syncedChunksCount.value = chunk.chunkIndex + 1
+            val newCount = chunk.chunkIndex + 1
+            if (newCount > _syncedChunksCount.value) {
+                _syncedChunksCount.value = newCount
+            }
             Log.i(TAG, "Saved recording chunk ${chunk.chunkIndex} to ${chunkFile.absolutePath}")
 
-            // Send acknowledgment to desktop daemon to trigger desktop cleanup
+            // Send SHA-256 verified acknowledgment to desktop daemon to trigger desktop cleanup
             val ackParams = buildJsonObject {
                 put("session_id", chunk.sessionId)
                 put("chunk_index", chunk.chunkIndex)
+                put("sha256", actualSha)
             }
             sendCommand("discord_chunk_ack", ackParams)
 
             if (chunk.isLast) {
-                val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
-                val (success, path) = OggOpusStitcher.stitchToRecordings(context, chunk.sessionId, chunkFiles)
-                if (success) {
-                    _lastSavedRecording.value = "Call saved to $path (${chunk.chunkIndex + 1} chunks)"
-                    Log.i(TAG, "Call recording stitched and saved to $path")
-                } else {
-                    _lastSavedRecording.value = "Failed to stitch recording: $path"
-                    Log.e(TAG, "Stitching error: $path")
-                }
+                stitchSessionChunks(sessionDir, chunk.sessionId, newCount)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save recording chunk", e)
+        }
+    }
+
+    private fun stitchSessionChunks(sessionDir: java.io.File, sessionId: String, expectedCount: Int) {
+        val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
+        val (success, path) = OggOpusStitcher.stitchToRecordings(context, sessionId, chunkFiles)
+        if (success) {
+            _lastSavedRecording.value = "Call saved to $path ($expectedCount chunks)"
+            Log.i(TAG, "Call recording stitched and saved to $path")
+        } else {
+            _lastSavedRecording.value = "Failed to stitch recording: $path"
+            Log.e(TAG, "Stitching error: $path")
         }
     }
 

@@ -870,6 +870,11 @@ async fn main() -> ExitCode {
                 ).await;
             }
             let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx.clone()));
+            actions::audio_router::set_config_persistence(
+                config_path.clone(),
+                config_arc.audio_router.enabled,
+            )
+            .await;
             let ar_task = tokio::spawn(actions::audio_router::run_audio_router_worker(
                 event_tx.clone(),
                 actions::audio_router::DEFAULT_ROUTING_CHECK_INTERVAL_SECS,

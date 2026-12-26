@@ -205,5 +205,5 @@ rm -rf ~/.config/dms/plugins/mconnect
 dms ipc call plugins reload mconnect
 
 # Optional: remove all configuration and pairing keys
-rm -rf ~/.config/deck /tmp/desx_recordings
+rm -rf ~/.config/deck ~/.local/state/mconnect/recordings
 ```
