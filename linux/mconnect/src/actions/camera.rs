@@ -9,12 +9,11 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use crate::protocol::WireMessage;
 
 pub const DEFAULT_CAMERA_PORT: u16 = 8766;
 pub const DEFAULT_CAMERA_DEVICE: &str = "/dev/video10";
@@ -113,7 +112,7 @@ static ACTIVE_WORKER: LazyLock<Arc<Mutex<Option<CameraWorker>>>> =
 
 static WORKER_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-static EVENT_TX: LazyLock<Arc<Mutex<Option<broadcast::Sender<WireMessage>>>>> =
+static STATE_WATCH: LazyLock<Arc<Mutex<Option<crate::channels::StateWatchers>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 pub static IS_CAMERA_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -124,9 +123,9 @@ struct CameraWorker {
     listener_handle: JoinHandle<()>,
 }
 
-pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
-    let mut lock = EVENT_TX.lock().await;
-    *lock = Some(tx);
+pub async fn set_state_watcher(watch: crate::channels::StateWatchers) {
+    let mut lock = STATE_WATCH.lock().await;
+    *lock = Some(watch);
 }
 
 pub async fn broadcast_camera_state() {
@@ -135,21 +134,13 @@ pub async fn broadcast_camera_state() {
         lock.clone()
     };
 
-    let maybe_tx = {
-        let lock = EVENT_TX.lock().await;
+    let maybe_watch = {
+        let lock = STATE_WATCH.lock().await;
         lock.clone()
     };
 
-    if let Some(tx) = maybe_tx {
-        let msg = WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(serde_json::json!({
-                "event_type": "camera_state",
-                "data": state
-            })),
-        };
-        let _ = tx.send(msg);
+    if let Some(watch) = maybe_watch {
+        watch.publish_camera(state);
     }
 }
 

@@ -6,14 +6,11 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
 import dev.desx.audio.MicSourceMode
-import dev.desx.audio.OggOpusStitcher
 import dev.desx.audio.PhoneMicStreamer
 import dev.desx.camera.CameraStreamClient
 import dev.desx.camera.PhoneCameraStreamer
-import dev.desx.notifications.DeckNotificationListenerService
-import dev.desx.notifications.NotificationFilterManager
-import androidx.lifecycle.LifecycleOwner
 import dev.desx.model.*
 import dev.desx.pairing.PairedDeck
 import dev.desx.pairing.PairingManager
@@ -21,19 +18,16 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.*
 import okio.ByteString.Companion.toByteString
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -82,9 +76,7 @@ class DeckConnectionManager(
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
-
     private var activeWebSocket: WebSocket? = null
-    private val chunkSaveMutex = Mutex()
 
     private val _status = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val status: StateFlow<ConnectionStatus> = _status.asStateFlow()
@@ -118,6 +110,128 @@ class DeckConnectionManager(
 
     private val _micError = MutableStateFlow<String?>(null)
     val micError: StateFlow<String?> = _micError.asStateFlow()
+
+    private val recordingChunkSync = RecordingChunkSync(
+        context = context,
+        scope = scope,
+        sendCommand = { action, params -> sendCommand(action, params) },
+        onSyncedCountAdvanced = { newCount ->
+            if (newCount > _syncedChunksCount.value) {
+                _syncedChunksCount.value = newCount
+            }
+        },
+        onStitchResult = { message -> _lastSavedRecording.value = message }
+    )
+
+    private val messageRouter = ConnectionMessageRouter(
+        context = context,
+        json = json,
+        recordingChunkSync = recordingChunkSync,
+        callbacks = object : ConnectionMessageRouter.Callbacks {
+            override fun onPairResponse(webSocket: WebSocket, resp: PairResponsePayload?) {
+                if (resp != null && resp.status == "approved") {
+                    Log.i(TAG, "Pairing approved, received permanent token")
+                    isPairingSession = false
+                    pendingPairingToken = null
+                    val updatedState = tlsDeckState.updateAndGet { snap ->
+                        val active = snap.deck
+                        if (active != null) {
+                            val updatedDeck = active.copy(
+                                authToken = resp.permanentToken,
+                                certFingerprintSha256 = active.certFingerprintSha256 ?: snap.pendingFingerprint
+                            )
+                            TlsDeckState(deck = updatedDeck, pendingFingerprint = updatedDeck.certFingerprintSha256)
+                        } else {
+                            snap
+                        }
+                    }
+                    updatedState.deck?.let { pairingManager.updatePairedDeck(it) }
+                } else {
+                    Log.e(TAG, "Pairing rejected by daemon: ${resp?.status}")
+                    _lastErrorMessage.value = "Pairing rejected by daemon: ${resp?.status ?: "denied"}"
+                    _status.value = ConnectionStatus.AUTH_FAILED
+                    isPairingSession = false
+                    pendingPairingToken = null
+                    webSocket.close(1000, "Pairing rejected")
+                }
+            }
+
+            override fun onWelcome(welcome: WelcomePayload) {
+                _status.value = ConnectionStatus.CONNECTED
+                _connectedHost.value = welcome.hostname
+                _capabilities.value = welcome.capabilities
+                reconnectJob?.cancel()
+                reconnectJob = null
+                reconnectAttempt = 0
+                Log.i(TAG, "Authenticated with ${welcome.hostname}, capabilities: ${welcome.capabilities}")
+            }
+
+            override fun onAuthError(webSocket: WebSocket, err: AuthErrorPayload?) {
+                Log.e(TAG, "Authentication failed: ${err?.code} - ${err?.message}")
+                _lastErrorMessage.value = err?.message ?: "Authentication failed: ${err?.code}"
+                _status.value = ConnectionStatus.AUTH_FAILED
+                isPairingSession = false
+                pendingPairingToken = null
+                failPendingCallbacks("Authentication failed: ${err?.message}")
+                webSocket.close(1000, "Auth failed")
+            }
+
+            override fun onCommandResult(id: String, result: CommandResultPayload) {
+                val pending = pendingCommandCallbacks.remove(id)
+                pending?.timeoutJob?.cancel()
+                pending?.callback?.invoke(result)
+            }
+
+            override fun onMetrics(metrics: SystemMetricsData) {
+                _liveMetrics.value = metrics
+            }
+
+            override fun onObsState(obs: ObsStateData) {
+                _obsState.value = obs
+            }
+
+            override fun onDiscordState(discord: DiscordVcStateData) {
+                if (_discordState.value?.isRecording != true && discord.isRecording) {
+                    _syncedChunksCount.value = 0
+                    _lastSavedRecording.value = null
+                }
+                reconcileDiscordState(discord)
+                _discordState.value = discord
+            }
+
+            override fun onAudioRoutingState(routing: AudioRoutingStateData) {
+                _audioRoutingState.value = routing
+            }
+
+            override fun onCameraState(cam: CameraStateData) {
+                _cameraState.value = cam
+            }
+
+            override fun onClipboardUpdate(clip: ClipboardUpdateEventData) {
+                onClipboardUpdateListener?.invoke(clip)
+            }
+
+            override fun onAdbWirelessState(state: AdbWirelessStateData) {
+                _adbWirelessState.value = state
+            }
+
+            override fun onAdbWirelessSetEnabled(enabled: Boolean) {
+                onAdbWirelessSetEnabledListener?.invoke(enabled)
+            }
+
+            override fun onScreenShareState(state: ScreenShareStateData) {
+                _screenShareState.value = state
+            }
+
+            override fun onMicSetEnabled(enabled: Boolean) {
+                onMicSetEnabledListener?.invoke(enabled)
+            }
+
+            override fun onCameraSetEnabled(enabled: Boolean) {
+                onCameraSetEnabledListener?.invoke(enabled)
+            }
+        }
+    )
 
     val phoneMicStreamer = PhoneMicStreamer(
         context,
@@ -195,9 +309,7 @@ class DeckConnectionManager(
         onH264Chunk = { bytes, offset, length ->
             cameraStreamClient.sendH264Chunk(bytes, offset, length)
         },
-        onError = { msg ->
-            _cameraError.value = msg
-        }
+        onError = { msg -> _cameraError.value = msg }
     )
 
     val isCameraStreaming: StateFlow<Boolean> = phoneCameraStreamer.isStreamingFlow
@@ -236,22 +348,13 @@ class DeckConnectionManager(
         private val BACKOFF_DELAYS_MS = listOf(1000L, 2000L, 4000L, 8000L, 15000L, 30000L)
         private const val VC_LEAVE_GRACE_MS = 10_000L
         private const val MIC_STATE_STALE_MS = 5_000L
-        // Accepts new UUID-suffixed session IDs (vc_<secs>_<uuid32>) and legacy vc_<secs> during transition.
-        private val RECORDING_SESSION_ID_REGEX = Regex("^vc_[0-9]{1,20}(?:_[0-9a-f]{32})?$")
 
         internal fun isValidRecordingSessionId(sessionId: String): Boolean {
-            return RECORDING_SESSION_ID_REGEX.matches(sessionId)
+            return RecordingChunkSync.isValidRecordingSessionId(sessionId)
         }
 
         internal fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            val sb = StringBuilder(digest.size * 2)
-            for (b in digest) {
-                val v = b.toInt() and 0xFF
-                sb.append("0123456789abcdef"[v ushr 4])
-                sb.append("0123456789abcdef"[v and 0x0F])
-            }
-            return sb.toString()
+            return RecordingChunkSync.sha256Hex(bytes)
         }
     }
 
@@ -299,9 +402,7 @@ class DeckConnectionManager(
         Log.i(TAG, "Connecting to $wsUrl (attempt: $reconnectAttempt, pairing: $isPairingSession)")
 
         val request = try {
-            Request.Builder()
-                .url(wsUrl)
-                .build()
+            Request.Builder().url(wsUrl).build()
         } catch (e: IllegalArgumentException) {
             val msg = "Malformed WebSocket URL '$wsUrl': ${e.message}"
             Log.w(TAG, msg, e)
@@ -312,9 +413,7 @@ class DeckConnectionManager(
 
         val oldSocket = activeWebSocket
         activeWebSocket = null
-        try {
-            oldSocket?.cancel()
-        } catch (_: Exception) {}
+        runCatching { oldSocket?.cancel() }
 
         reconnectJob?.cancel()
         reconnectJob = null
@@ -347,7 +446,6 @@ class DeckConnectionManager(
                     )
                     webSocket.send(json.encodeToString(pairRequest))
                 } else {
-                    // Send standard Hello Handshake
                     val hello = WireMessage(
                         type = "hello",
                         id = UUID.randomUUID().toString(),
@@ -366,7 +464,7 @@ class DeckConnectionManager(
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (webSocket !== activeWebSocket) return
-                handleIncomingMessage(webSocket, text)
+                messageRouter.route(webSocket, text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -404,179 +502,12 @@ class DeckConnectionManager(
         })
     }
 
-    private fun handleIncomingMessage(webSocket: WebSocket, text: String) {
-        try {
-            val wire = json.decodeFromString<WireMessage>(text)
-            when (wire.type) {
-                "pair_response" -> {
-                    val resp = wire.payload?.let { json.decodeFromJsonElement<PairResponsePayload>(it) }
-                    if (resp != null && resp.status == "approved") {
-                        Log.i(TAG, "Pairing approved, received permanent token")
-                        isPairingSession = false
-                        pendingPairingToken = null
-                        val updatedState = tlsDeckState.updateAndGet { snap ->
-                            val active = snap.deck
-                            if (active != null) {
-                                val updatedDeck = active.copy(
-                                    authToken = resp.permanentToken,
-                                    certFingerprintSha256 = active.certFingerprintSha256 ?: snap.pendingFingerprint
-                                )
-                                TlsDeckState(deck = updatedDeck, pendingFingerprint = updatedDeck.certFingerprintSha256)
-                            } else {
-                                snap
-                            }
-                        }
-                        updatedState.deck?.let { pairingManager.updatePairedDeck(it) }
-                    } else {
-                        Log.e(TAG, "Pairing rejected by daemon: ${resp?.status}")
-                        _lastErrorMessage.value = "Pairing rejected by daemon: ${resp?.status ?: "denied"}"
-                        _status.value = ConnectionStatus.AUTH_FAILED
-                        isPairingSession = false
-                        pendingPairingToken = null
-                        webSocket.close(1000, "Pairing rejected")
-                    }
-                }
-                "welcome" -> {
-                    val welcome = wire.payload?.let { json.decodeFromJsonElement<WelcomePayload>(it) }
-                    if (welcome != null) {
-                        _status.value = ConnectionStatus.CONNECTED
-                        _connectedHost.value = welcome.hostname
-                        _capabilities.value = welcome.capabilities
-                        reconnectJob?.cancel()
-                        reconnectJob = null
-                        reconnectAttempt = 0
-                        Log.i(TAG, "Authenticated with ${welcome.hostname}, capabilities: ${welcome.capabilities}")
-                    }
-                }
-                "auth_error" -> {
-                    val err = wire.payload?.let { json.decodeFromJsonElement<AuthErrorPayload>(it) }
-                    Log.e(TAG, "Authentication failed: ${err?.code} - ${err?.message}")
-                    _lastErrorMessage.value = err?.message ?: "Authentication failed: ${err?.code}"
-                    _status.value = ConnectionStatus.AUTH_FAILED
-                    isPairingSession = false
-                    pendingPairingToken = null
-                    failPendingCallbacks("Authentication failed: ${err?.message}")
-                    webSocket.close(1000, "Auth failed")
-                }
-                "pong" -> {
-                    Log.d(TAG, "Received Pong")
-                }
-                "result" -> {
-                    val result = wire.payload?.let { json.decodeFromJsonElement<CommandResultPayload>(it) }
-                    if (result != null && wire.id != null) {
-                        val pending = pendingCommandCallbacks.remove(wire.id)
-                        pending?.timeoutJob?.cancel()
-                        pending?.callback?.invoke(result)
-                    }
-                }
-                "event" -> {
-                    val event = wire.payload?.let { json.decodeFromJsonElement<EventPayload>(it) }
-                    if (event?.eventType == "system_metrics" && event.data != null) {
-                        val metrics = json.decodeFromJsonElement<SystemMetricsData>(event.data)
-                        _liveMetrics.value = metrics
-                    } else if (event?.eventType == "obs_state" && event.data != null) {
-                        val obs = json.decodeFromJsonElement<ObsStateData>(event.data)
-                        _obsState.value = obs
-                    } else if (event?.eventType == "discord_vc_state" && event.data != null) {
-                        val discord = json.decodeFromJsonElement<DiscordVcStateData>(event.data)
-                        if (_discordState.value?.isRecording != true && discord.isRecording) {
-                            _syncedChunksCount.value = 0
-                            _lastSavedRecording.value = null
-                        }
-                        reconcileDiscordState(discord)
-                        _discordState.value = discord
-                    } else if (event?.eventType == "audio_routing_state" && event.data != null) {
-                        val routing = json.decodeFromJsonElement<AudioRoutingStateData>(event.data)
-                        _audioRoutingState.value = routing
-                    } else if (event?.eventType == "camera_state" && event.data != null) {
-                        val cam = json.decodeFromJsonElement<CameraStateData>(event.data)
-                        _cameraState.value = cam
-                    } else if (event?.eventType == "discord_recording_chunk" && event.data != null) {
-                        val chunk = json.decodeFromJsonElement<DiscordRecordingChunkData>(event.data)
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                chunkSaveMutex.withLock {
-                                    saveRecordingChunk(chunk)
-                                }
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed to process recording chunk asynchronously", e)
-                            }
-                        }
-                    } else if (event?.eventType == "notification_dismiss" && event.data != null) {
-                        try {
-                            val dismissData = json.decodeFromJsonElement<NotificationDismissEventData>(event.data)
-                            DeckNotificationListenerService.cancelNotification(dismissData.key)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse notification_dismiss event", e)
-                        }
-                    } else if (event?.eventType == "notification_block_package" && event.data != null) {
-                        try {
-                            val blockData = json.decodeFromJsonElement<NotificationBlockPackageEventData>(event.data)
-                            NotificationFilterManager.getInstance(context).blockPackage(blockData.packageName)
-                            Log.i(TAG, "Muted/blocked package via desktop action: ${blockData.packageName}")
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse notification_block_package event", e)
-                        }
-                    } else if (event?.eventType == "clipboard_update" && event.data != null) {
-                        try {
-                            val clipData = json.decodeFromJsonElement<ClipboardUpdateEventData>(event.data)
-                            onClipboardUpdateListener?.invoke(clipData)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse clipboard_update event", e)
-                        }
-                    } else if (event?.eventType == "adb_wireless_state" && event.data != null) {
-                        try {
-                            val adbState = json.decodeFromJsonElement<AdbWirelessStateData>(event.data)
-                            _adbWirelessState.value = adbState
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse adb_wireless_state event", e)
-                        }
-                    } else if (event?.eventType == "adb_wireless_set_enabled" && event.data != null) {
-                        try {
-                            val req = json.decodeFromJsonElement<AdbWirelessSetEnabledEventData>(event.data)
-                            onAdbWirelessSetEnabledListener?.invoke(req.enabled)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse adb_wireless_set_enabled event", e)
-                        }
-                    } else if (event?.eventType == "screen_share_state" && event.data != null) {
-                        try {
-                            val screenState = json.decodeFromJsonElement<ScreenShareStateData>(event.data)
-                            _screenShareState.value = screenState
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse screen_share_state event", e)
-                        }
-                    } else if (event?.eventType == "mic_set_enabled" && event.data != null) {
-                        try {
-                            val req = json.decodeFromJsonElement<RemoteToggleEventData>(event.data)
-                            onMicSetEnabledListener?.invoke(req.enabled)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse mic_set_enabled event", e)
-                        }
-                    } else if (event?.eventType == "camera_set_enabled" && event.data != null) {
-                        try {
-                            val req = json.decodeFromJsonElement<RemoteToggleEventData>(event.data)
-                            onCameraSetEnabledListener?.invoke(req.enabled)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse camera_set_enabled event", e)
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing wire message", e)
-        }
-    }
-
     /**
-     * Defensive mirror of the daemon's Discord reconciliation. The daemon owns the
-     * authoritative stop (it has a 10s grace period); this guarantees the phone's
-     * own AudioRecord is released even if that never arrives.
+     * Defensive mirror of the daemon's Discord reconciliation.
      */
     private fun reconcileDiscordState(state: DiscordVcStateData) {
         val now = SystemClock.elapsedRealtime()
 
-        // Authoritative: the daemon reports capture off. Honour it once the local
-        // start has had time to reach the daemon (events arrive about every 3s).
         if (!state.isMicActive && phoneMicStreamer.isLive()) {
             val startedAt = micStartedAtMs
             if (startedAt >= 0 && now - startedAt > MIC_STATE_STALE_MS) {
@@ -612,83 +543,13 @@ class DeckConnectionManager(
         if (state.isRecording) sendCommand("discord_record_stop")
     }
 
-    private suspend fun saveRecordingChunk(chunk: DiscordRecordingChunkData) {
-        try {
-            if (!isValidRecordingSessionId(chunk.sessionId) || chunk.chunkIndex < 0) {
-                Log.w(TAG, "Rejected recording chunk with invalid session_id or chunk_index")
-                return
-            }
-            val cacheBase = java.io.File(context.cacheDir, "recording_chunks")
-            val sessionDir = java.io.File(cacheBase, chunk.sessionId)
-            if (sessionDir.canonicalFile.parentFile != cacheBase.canonicalFile) {
-                Log.w(TAG, "Rejected recording chunk escaping cache base directory")
-                return
-            }
-
-            // Lightweight completion marker emitted when all chunks were already sent before stop.
-            if (chunk.isLast && chunk.dataB64.isEmpty()) {
-                stitchSessionChunks(sessionDir, chunk.sessionId, chunk.chunkIndex + 1)
-                return
-            }
-
-            val decoded = android.util.Base64.decode(chunk.dataB64, android.util.Base64.DEFAULT)
-            val actualSha = sha256Hex(decoded)
-            val expectedSha = chunk.sha256?.lowercase()
-            if (expectedSha != null && expectedSha != actualSha) {
-                Log.e(
-                    TAG,
-                    "SHA-256 mismatch for chunk ${chunk.chunkIndex} of ${chunk.sessionId}; withholding ack"
-                )
-                return
-            }
-
-            sessionDir.mkdirs()
-            val chunkFile = java.io.File(sessionDir, "chunk_${String.format("%04d", chunk.chunkIndex)}.opus")
-            chunkFile.writeBytes(decoded)
-
-            val newCount = chunk.chunkIndex + 1
-            if (newCount > _syncedChunksCount.value) {
-                _syncedChunksCount.value = newCount
-            }
-            Log.i(TAG, "Saved recording chunk ${chunk.chunkIndex} to ${chunkFile.absolutePath}")
-
-            // Send SHA-256 verified acknowledgment to desktop daemon to trigger desktop cleanup
-            val ackParams = buildJsonObject {
-                put("session_id", chunk.sessionId)
-                put("chunk_index", chunk.chunkIndex)
-                put("sha256", actualSha)
-            }
-            sendCommand("discord_chunk_ack", ackParams)
-
-            if (chunk.isLast) {
-                stitchSessionChunks(sessionDir, chunk.sessionId, newCount)
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to save recording chunk", e)
-        }
-    }
-
-    private fun stitchSessionChunks(sessionDir: java.io.File, sessionId: String, expectedCount: Int) {
-        val chunkFiles = sessionDir.listFiles { _, name -> name.endsWith(".opus") }?.toList() ?: emptyList()
-        val (success, path) = OggOpusStitcher.stitchToRecordings(context, sessionId, chunkFiles)
-        if (success) {
-            _lastSavedRecording.value = "Call saved to $path ($expectedCount chunks)"
-            Log.i(TAG, "Call recording stitched and saved to $path")
-        } else {
-            _lastSavedRecording.value = "Failed to stitch recording: $path"
-            Log.e(TAG, "Stitching error: $path")
-        }
-    }
-
     private fun failPendingCallbacks(reason: String) {
         val callbacks = pendingCommandCallbacks.toMap()
         pendingCommandCallbacks.clear()
         callbacks.forEach { (_, pending) ->
             pending.timeoutJob.cancel()
             try {
-                pending.callback.invoke(
-                    CommandResultPayload(false, pending.action, reason)
-                )
+                pending.callback.invoke(CommandResultPayload(false, pending.action, reason))
             } catch (e: Exception) {
                 Log.e(TAG, "Error notifying pending callback", e)
             }
@@ -743,7 +604,6 @@ class DeckConnectionManager(
 
         val delayMs = BACKOFF_DELAYS_MS.getOrElse(reconnectAttempt) { BACKOFF_DELAYS_MS.last() }
         reconnectAttempt++
-
         Log.i(TAG, "Scheduling reconnect attempt $reconnectAttempt in ${delayMs}ms")
 
         reconnectJob = scope.launch {
@@ -780,62 +640,41 @@ class DeckConnectionManager(
         val cmd = WireMessage(
             type = "command",
             id = cmdId,
-            payload = json.encodeToJsonElement(
-                CommandPayload(action = action, params = params)
-            )
+            payload = json.encodeToJsonElement(CommandPayload(action = action, params = params))
         )
-
         ws.send(json.encodeToString(cmd))
     }
 
-    fun killProcess(pid: Long, force: Boolean = false, onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val params = buildJsonObject {
-            put("pid", pid)
-            put("force", force)
-        }
-        sendCommand("process_kill", params, onResult)
-    }
+    fun killProcess(pid: Long, force: Boolean = false, onResult: ((CommandResultPayload) -> Unit)? = null) =
+        sendCommand("process_kill", buildJsonObject { put("pid", pid); put("force", force) }, onResult)
 
-    fun setObsScene(scene: String, onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val params = buildJsonObject { put("scene", scene) }
-        sendCommand("obs_set_scene", params, onResult)
-    }
+    fun setObsScene(scene: String, onResult: ((CommandResultPayload) -> Unit)? = null) =
+        sendCommand("obs_set_scene", buildJsonObject { put("scene", scene) }, onResult)
 
-    fun toggleObsRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun toggleObsRecord(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("obs_toggle_record", null, onResult)
-    }
 
-    fun toggleObsVirtualCam(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun toggleObsVirtualCam(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("obs_toggle_virtual_cam", null, onResult)
-    }
 
-    fun toggleObsWindow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun toggleObsWindow(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("obs_toggle_window", null, onResult)
-    }
 
-    fun toggleObsSource(scene: String, itemId: Long, enabled: Boolean, onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val params = buildJsonObject {
-            put("scene", scene)
-            put("item_id", itemId)
-            put("enabled", enabled)
-        }
-        sendCommand("obs_toggle_source", params, onResult)
-    }
+    fun toggleObsSource(scene: String, itemId: Long, enabled: Boolean, onResult: ((CommandResultPayload) -> Unit)? = null) =
+        sendCommand(
+            "obs_toggle_source",
+            buildJsonObject { put("scene", scene); put("item_id", itemId); put("enabled", enabled) },
+            onResult
+        )
 
     fun sendNotificationPost(payload: NotificationPostPayload) {
         if (_status.value != ConnectionStatus.CONNECTED) return
-        sendCommand(
-            action = "notification_post",
-            params = json.encodeToJsonElement(payload).jsonObject
-        )
+        sendCommand("notification_post", json.encodeToJsonElement(payload).jsonObject)
     }
 
     fun sendNotificationRemove(payload: NotificationRemovePayload) {
         if (_status.value != ConnectionStatus.CONNECTED) return
-        sendCommand(
-            action = "notification_remove",
-            params = json.encodeToJsonElement(payload).jsonObject
-        )
+        sendCommand("notification_remove", json.encodeToJsonElement(payload).jsonObject)
     }
 
     var onClipboardUpdateListener: ((ClipboardUpdateEventData) -> Unit)? = null
@@ -848,9 +687,7 @@ class DeckConnectionManager(
             onOutcome?.invoke(false, "Not connected to desktop")
             return
         }
-        sendCommand("adb_wireless_connect", buildJsonObject {}) { result ->
-            onOutcome?.invoke(result.success, result.message)
-        }
+        sendCommand("adb_wireless_connect", buildJsonObject {}) { onOutcome?.invoke(it.success, it.message) }
     }
 
     fun sendAdbWirelessDisconnect(onOutcome: ((Boolean, String) -> Unit)? = null) {
@@ -858,9 +695,7 @@ class DeckConnectionManager(
             onOutcome?.invoke(false, "Not connected to desktop")
             return
         }
-        sendCommand("adb_wireless_disconnect", buildJsonObject {}) { result ->
-            onOutcome?.invoke(result.success, result.message)
-        }
+        sendCommand("adb_wireless_disconnect", buildJsonObject {}) { onOutcome?.invoke(it.success, it.message) }
     }
 
     fun queryAdbWirelessState() {
@@ -876,11 +711,7 @@ class DeckConnectionManager(
 
     fun sendAdbWirelessReport(enabled: Boolean, permissionGranted: Boolean, error: String? = null) {
         if (_status.value != ConnectionStatus.CONNECTED) return
-        val payload = AdbWirelessReportPayload(
-            enabled = enabled,
-            permissionGranted = permissionGranted,
-            error = error
-        )
+        val payload = AdbWirelessReportPayload(enabled = enabled, permissionGranted = permissionGranted, error = error)
         sendCommand("adb_wireless_report", json.encodeToJsonElement(payload).jsonObject)
     }
 
@@ -890,8 +721,8 @@ class DeckConnectionManager(
             return
         }
         val payload = AdbWirelessPairPayload(pairingCode = pairingCode.trim())
-        sendCommand("adb_wireless_pair", json.encodeToJsonElement(payload).jsonObject) { result ->
-            onOutcome?.invoke(result.success, result.message)
+        sendCommand("adb_wireless_pair", json.encodeToJsonElement(payload).jsonObject) {
+            onOutcome?.invoke(it.success, it.message)
         }
     }
 
@@ -903,8 +734,8 @@ class DeckConnectionManager(
             onOutcome?.invoke(false, "Not connected to desktop")
             return
         }
-        sendCommand("screen_share_start", json.encodeToJsonElement(params).jsonObject) { result ->
-            onOutcome?.invoke(result.success, result.message)
+        sendCommand("screen_share_start", json.encodeToJsonElement(params).jsonObject) {
+            onOutcome?.invoke(it.success, it.message)
         }
     }
 
@@ -913,9 +744,7 @@ class DeckConnectionManager(
             onOutcome?.invoke(false, "Not connected to desktop")
             return
         }
-        sendCommand("screen_share_stop", buildJsonObject {}) { result ->
-            onOutcome?.invoke(result.success, result.message)
-        }
+        sendCommand("screen_share_stop", buildJsonObject {}) { onOutcome?.invoke(it.success, it.message) }
     }
 
     fun queryScreenShareState() {
@@ -938,9 +767,7 @@ class DeckConnectionManager(
             put("text", text)
             put("timestamp", System.currentTimeMillis())
         }
-        sendCommand("clipboard_set", params) { result ->
-            onOutcome?.invoke(result.success, result.message)
-        }
+        sendCommand("clipboard_set", params) { onOutcome?.invoke(it.success, it.message) }
     }
 
     fun queryDesktopClipboard(onOutcome: (Boolean, String) -> Unit) {
@@ -966,8 +793,7 @@ class DeckConnectionManager(
     }
 
     fun toggleDiscordRecord(onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val isCurrentlyRecording = _discordState.value?.isRecording == true
-        if (!isCurrentlyRecording) {
+        if (_discordState.value?.isRecording != true) {
             _syncedChunksCount.value = 0
             _lastSavedRecording.value = null
         }
@@ -982,11 +808,6 @@ class DeckConnectionManager(
         _micError.value = null
     }
 
-    /**
-     * Starts the phone microphone transactionally: the daemon must accept
-     * `discord_mic_start` before any local capture begins, and every failure
-     * undoes the other side.
-     */
     fun startPhoneMic(onOutcome: (Boolean, String) -> Unit) {
         val fail = { message: String ->
             micWanted = false
@@ -1015,9 +836,7 @@ class DeckConnectionManager(
         val generation = micGeneration.incrementAndGet()
 
         sendCommand("discord_mic_start") { result ->
-            // A newer start/stop owns the state; never act on a stale result.
             if (micGeneration.get() != generation) return@sendCommand
-
             if (!result.success) {
                 sendCommand("discord_mic_stop")
                 fail(result.message)
@@ -1054,22 +873,17 @@ class DeckConnectionManager(
         sendCommand("discord_mic_stop", null, onResult)
     }
 
-    fun toggleAutoAudioRouting(enabled: Boolean? = null, onResult: ((CommandResultPayload) -> Unit)? = null) {
-        val params = enabled?.let { buildJsonObject { put("enabled", it) } }
-        sendCommand("audio_auto_route_toggle", params, onResult)
-    }
+    fun toggleAutoAudioRouting(enabled: Boolean? = null, onResult: ((CommandResultPayload) -> Unit)? = null) =
+        sendCommand("audio_auto_route_toggle", enabled?.let { buildJsonObject { put("enabled", it) } }, onResult)
 
-    fun routeToBluetoothNow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun routeToBluetoothNow(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("audio_route_bluetooth_now", null, onResult)
-    }
 
-    fun routeToAudioDeviceNow(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun routeToAudioDeviceNow(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("audio_route_bluetooth_now", null, onResult)
-    }
 
-    fun refreshAudioRoutingState(onResult: ((CommandResultPayload) -> Unit)? = null) {
+    fun refreshAudioRoutingState(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("audio_auto_route_get_state", null, onResult)
-    }
 
     fun reportCameraError(message: String) {
         _cameraError.value = message
@@ -1125,19 +939,15 @@ class DeckConnectionManager(
             }
 
             scope.launch {
-                val token = try {
-                    val parsed = json.decodeFromString<CameraStartResult>(result.message)
-                    parsed.sessionToken
-                } catch (e: Exception) {
+                val token = runCatching {
+                    json.decodeFromString<CameraStartResult>(result.message).sessionToken
+                }.getOrElse {
                     result.message.substringAfter("session_token\":\"").substringBefore("\"")
                 }
 
-                val streamPort = try {
-                    val parsed = json.decodeFromString<CameraStartResult>(result.message)
-                    parsed.streamPort
-                } catch (e: Exception) {
-                    8766
-                }
+                val streamPort = runCatching {
+                    json.decodeFromString<CameraStartResult>(result.message).streamPort
+                }.getOrDefault(8766)
 
                 Log.i(TAG, "Connecting to camera ingestion at $host:$streamPort...")
                 val connected = cameraStreamClient.connect(host, streamPort, token)
@@ -1173,22 +983,18 @@ class DeckConnectionManager(
     fun toggleCameraTorch() {
         val next = !phoneCameraStreamer.isTorchEnabledFlow.value
         phoneCameraStreamer.toggleTorch(next)
-        val params = buildJsonObject { put("torch", next) }
-        sendCommand("camera_set_control", params)
+        sendCommand("camera_set_control", buildJsonObject { put("torch", next) })
     }
 
     fun switchCameraLens(lifecycleOwner: LifecycleOwner) {
         phoneCameraStreamer.switchLens(lifecycleOwner)
         val isBack = phoneCameraStreamer.lensFacingFlow.value == androidx.camera.core.CameraSelector.LENS_FACING_BACK
-        val lensName = if (isBack) "back" else "front"
-        val params = buildJsonObject { put("lens", lensName) }
-        sendCommand("camera_set_control", params)
+        sendCommand("camera_set_control", buildJsonObject { put("lens", if (isBack) "back" else "front") })
     }
 
     fun setCameraZoom(zoomRatio: Float) {
         phoneCameraStreamer.setZoomRatio(zoomRatio)
-        val params = buildJsonObject { put("zoom_ratio", zoomRatio.toDouble()) }
-        sendCommand("camera_set_control", params)
+        sendCommand("camera_set_control", buildJsonObject { put("zoom_ratio", zoomRatio.toDouble()) })
     }
 
     fun disconnect() {
@@ -1213,10 +1019,7 @@ class DeckConnectionManager(
             }
         }
 
-        try {
-            socket?.close(1000, "User disconnected")
-        } catch (_: Exception) {
-        }
+        runCatching { socket?.close(1000, "User disconnected") }
         handleDisconnect(socket)
         _connectedHost.value = null
         _audioRoutingState.value = AudioRoutingStateData()

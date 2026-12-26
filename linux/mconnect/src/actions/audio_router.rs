@@ -2,10 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::process::Command;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 use tracing::{info, warn};
 
-use crate::protocol::WireMessage;
 
 /// Default background verification interval for auto audio routing (in seconds).
 /// Tuned to 5 seconds per user instruction for near-instant reactive routing.
@@ -106,15 +105,23 @@ static ROUTER_STATE: LazyLock<Arc<AudioRouterState>> = LazyLock::new(|| {
     Arc::new(AudioRouterState::new(DEFAULT_ROUTING_CHECK_INTERVAL_SECS))
 });
 
-static EVENT_TX: LazyLock<Arc<Mutex<Option<broadcast::Sender<WireMessage>>>>> =
+static PW_MONITOR: LazyLock<Arc<Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>>> =
+    LazyLock::new(|| Arc::new(Mutex::new(None)));
+
+pub async fn set_pipewire_monitor(monitor: Arc<super::pipewire_monitor::PipeWireMonitor>) {
+    let mut lock = PW_MONITOR.lock().await;
+    *lock = Some(monitor);
+}
+
+static STATE_WATCH: LazyLock<Arc<Mutex<Option<crate::channels::StateWatchers>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
 static CONFIG_PATH: LazyLock<Arc<Mutex<Option<std::path::PathBuf>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(None)));
 
-pub async fn set_event_broadcaster(tx: broadcast::Sender<WireMessage>) {
-    let mut lock = EVENT_TX.lock().await;
-    *lock = Some(tx);
+pub async fn set_state_watcher(watch: crate::channels::StateWatchers) {
+    let mut lock = STATE_WATCH.lock().await;
+    *lock = Some(watch);
 }
 
 pub async fn set_config_persistence(path: std::path::PathBuf, initial_enabled: bool) {
@@ -166,6 +173,7 @@ pub fn get_router_state() -> Arc<AudioRouterState> {
 }
 
 /// Retrieves the cached status without executing pactl commands.
+#[allow(dead_code)]
 pub async fn get_cached_status() -> AudioRoutingStatus {
     let lock = ROUTER_STATE.last_status.lock().await;
     if let Some(ref status) = *lock {
@@ -185,19 +193,9 @@ pub async fn get_cached_status() -> AudioRoutingStatus {
 
 /// Dispatches an event payload containing the audio routing state to all connected clients.
 async fn broadcast_routing_state(status: &AudioRoutingStatus) {
-    let lock = EVENT_TX.lock().await;
-    if let Some(tx) = lock.as_ref() {
-        if tx.receiver_count() > 0 {
-            let msg = WireMessage {
-                msg_type: "event".to_string(),
-                id: None,
-                payload: Some(serde_json::json!({
-                    "event_type": "audio_routing_state",
-                    "data": status
-                })),
-            };
-            let _ = tx.send(msg);
-        }
+    let lock = STATE_WATCH.lock().await;
+    if let Some(watch) = lock.as_ref() {
+        watch.publish_audio_routing(status.clone());
     }
 }
 
@@ -379,9 +377,30 @@ pub async fn get_target_audio_devices() -> (Vec<DetectedTargetDevice>, Option<St
     (devices, default_sink)
 }
 
-/// Checks device connectivity (Bluetooth, USB, or 3.5mm Wired) and automatically routes output if enabled.
-pub async fn check_and_route() -> AudioRoutingStatus {
-    let (devices, default_sink) = get_target_audio_devices().await;
+/// Decides whether auto-routing should switch the default sink for `target_key`.
+/// Auto-routes only when a *new* target connects/becomes available (or when forced),
+/// so manual sink switches in `pavucontrol`/DMS are respected instead of clobbered.
+fn should_auto_route_target(
+    enabled: bool,
+    force: bool,
+    target_key: &(String, Option<String>),
+    last_seen_target_key: &Option<(String, Option<String>)>,
+) -> bool {
+    if force {
+        return true;
+    }
+    enabled && last_seen_target_key.as_ref() != Some(target_key)
+}
+
+/// Evaluates the current PipeWire graph (or `pactl` fallback when disconnected)
+/// and updates routing state. When `force_route` is `false`, manual default-sink
+/// overrides are preserved as long as the same target device stays connected.
+async fn evaluate_snapshot(
+    devices: Vec<DetectedTargetDevice>,
+    default_sink: Option<String>,
+    last_seen_target_key: &mut Option<(String, Option<String>)>,
+    force_route: bool,
+) -> AudioRoutingStatus {
     let enabled = ROUTER_STATE.is_enabled();
     let interval = ROUTER_STATE.get_check_interval_secs();
 
@@ -397,20 +416,31 @@ pub async fn check_and_route() -> AudioRoutingStatus {
             *s_type = Some(target.device_type.as_str().to_string());
         }
 
+        let target_key = (target.name.clone(), target.port.clone());
         let is_already_default = default_sink.as_deref() == Some(target.name.as_str());
+        let should_switch = should_auto_route_target(enabled, force_route, &target_key, last_seen_target_key);
+        *last_seen_target_key = Some(target_key);
+
         let mut is_active_output = target.is_active;
 
-        if enabled {
+        if should_switch {
             let mut sink_ok = is_already_default;
-            // Check if default sink needs to be switched
             if !is_already_default {
                 info!(
                     device = %target.description,
                     sink = %target.name,
                     device_type = target.device_type.as_str(),
-                    "Audio target connected but not default; auto-routing output"
+                    "Audio target connected; auto-routing output"
                 );
-                match switch_to_sink(&target.name).await {
+                let pw_res = {
+                    let guard = PW_MONITOR.lock().await;
+                    guard.as_ref().map(|m| m.set_default_sink(&target.name))
+                };
+                let switch_res = match pw_res {
+                    Some(Ok(())) => Ok(()),
+                    Some(Err(_)) | None => switch_to_sink(&target.name).await,
+                };
+                match switch_res {
                     Ok(()) => {
                         sink_ok = true;
                         info!(
@@ -430,7 +460,6 @@ pub async fn check_and_route() -> AudioRoutingStatus {
                 }
             }
 
-            // If target has a specific port (like analog-output-headphones), ensure port is active
             let mut port_switch_ok = false;
             if let Some(ref port) = target.port {
                 if !target.is_active {
@@ -440,9 +469,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
                         "Ensuring active port for wired headphones"
                     );
                     match switch_to_port(&target.name, port).await {
-                        Ok(()) => {
-                            port_switch_ok = true;
-                        }
+                        Ok(()) => port_switch_ok = true,
                         Err(err) => {
                             warn!(
                                 sink = %target.name,
@@ -473,6 +500,7 @@ pub async fn check_and_route() -> AudioRoutingStatus {
             check_interval_secs: interval,
         }
     } else {
+        *last_seen_target_key = None;
         let stored_device = ROUTER_STATE.stored_device.lock().await.clone();
         let stored_type = ROUTER_STATE.stored_device_type.lock().await.clone();
         AudioRoutingStatus {
@@ -496,24 +524,50 @@ pub async fn check_and_route() -> AudioRoutingStatus {
     status
 }
 
-/// Runs the background periodic audio routing monitor.
-pub async fn run_audio_router_worker(
-    event_tx: broadcast::Sender<WireMessage>,
-    interval_secs: u64,
-) {
-    set_event_broadcaster(event_tx.clone()).await;
-    ROUTER_STATE.set_check_interval_secs(interval_secs);
-    info!(
-        interval_secs = interval_secs,
-        "Started multi-device auto audio routing monitor worker"
-    );
+/// Checks device connectivity (Bluetooth, USB, or 3.5mm Wired) and automatically routes output if enabled.
+pub async fn check_and_route() -> AudioRoutingStatus {
+    let pw_snap = {
+        let guard = PW_MONITOR.lock().await;
+        guard.as_ref().map(|m| m.snapshot()).filter(|s| s.connected)
+    };
+    let (devices, default_sink) = match pw_snap {
+        Some(snap) => (snap.target_devices(), snap.default_sink),
+        None => get_target_audio_devices().await,
+    };
+    let mut last_seen = None;
+    evaluate_snapshot(devices, default_sink, &mut last_seen, true).await
+}
 
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
+/// Runs the event-driven PipeWire audio routing monitor worker.
+/// Zero idle polling: reacts immediately to device hotplug, jack sense, and default-sink changes.
+pub async fn run_audio_router_worker(
+    state_watch: crate::channels::StateWatchers,
+    pw_monitor: Arc<super::pipewire_monitor::PipeWireMonitor>,
+) {
+    set_state_watcher(state_watch).await;
+    set_pipewire_monitor(Arc::clone(&pw_monitor)).await;
+    ROUTER_STATE.set_check_interval_secs(0);
+    info!("Started event-driven PipeWire audio routing worker (zero subprocess polling)");
+
+    let mut rx = pw_monitor.subscribe();
+    let mut last_seen_target_key: Option<(String, Option<String>)> = None;
+
+    // Publish initial snapshot once PipeWire connects, then react strictly on graph changes.
     loop {
-        interval.tick().await;
-        if event_tx.receiver_count() > 0 {
-            check_and_route().await;
+        if rx.changed().await.is_err() {
+            break;
         }
+        let snap = rx.borrow_and_update().clone();
+        if !snap.connected {
+            continue;
+        }
+        evaluate_snapshot(
+            snap.target_devices(),
+            snap.default_sink,
+            &mut last_seen_target_key,
+            false,
+        )
+        .await;
     }
 }
 
@@ -860,6 +914,24 @@ Sink #112
         assert!(!compute_active_output(false, true, true, false));
         assert!(compute_active_output(false, true, true, true));
         assert!(!compute_active_output(false, false, true, true));
+    }
+
+    #[test]
+    fn test_should_auto_route_preserves_manual_override() {
+        let bt = ("bluez_output.AA.1".to_string(), None);
+        let wired = (
+            "alsa_output.pci-0000_00_1f.3.analog-stereo".to_string(),
+            Some("analog-output-headphones".to_string()),
+        );
+        // New target connects -> auto-routes once
+        assert!(should_auto_route_target(true, false, &bt, &None));
+        // Same target stays connected after manual sink switch -> must NOT override
+        assert!(!should_auto_route_target(true, false, &bt, &Some(bt.clone())));
+        // Different target connects -> auto-routes
+        assert!(should_auto_route_target(true, false, &wired, &Some(bt.clone())));
+        // Disabled -> never auto-routes unless forced
+        assert!(!should_auto_route_target(false, false, &bt, &None));
+        assert!(should_auto_route_target(false, true, &bt.clone(), &Some(bt)));
     }
 
     #[test]

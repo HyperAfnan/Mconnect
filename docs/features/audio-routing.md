@@ -8,36 +8,36 @@
 | **Source of truth** | `linux/mconnect/src/actions/{audio_router,metrics}.rs`, `android/app/src/main/java/dev/desx/ui/cards/BluetoothAudioCard.kt` |
 
 Keeps desktop audio on the best connected output: Bluetooth first, then USB, then 3.5 mm wired headphones (detected
-through ALSA jack sense). The router runs every 5 seconds on the daemon (and `metrics.rs` also re-broadcasts the cached
-routing state every 3 seconds while a subscriber exists) and surfaces a status card on the phone.
+through ALSA jack sense). The daemon monitors the live PipeWire graph natively via `pipewire-rs`
+(`linux/mconnect/src/actions/pipewire_monitor.rs`) with zero continuous `pactl` polling and pushes state snapshots over
+a coalesced `tokio::sync::watch` channel.
 
 ## Detection
 
-`pactl list sinks` is parsed for:
+The native PipeWire registry listener tracks `Audio/Sink` nodes, `Audio/Device` `EnumRoute`/`Route` params, and
+`Metadata` (`default` / `default.audio.sink`) — falling back to `pactl` only for explicit on-demand commands when the
+PipeWire monitor thread is disconnected:
 
 | Type | Signal |
 |---|---|
 | Bluetooth | `device.bus = "bluetooth"`, `device.api = "bluez5"`, `api.bluez5.connection = "connected"`, or a `bluez_output.*` name |
 | USB | `device.bus = "usb"` or an `alsa_output.usb-*` name |
-| Wired | A line inside the `Ports:` section containing `headphone` with `available` and not `not available` |
+| Wired | Output `EnumRoute` param containing `headphone` with `SPA_PARAM_AVAILABILITY_yes` |
 
 Priority: **Bluetooth > USB > wired**. The first match wins.
 
-## Routing & Broadcast Cadence
+## Event-Driven Routing & Manual Override Preservation
 
-Every 5 seconds (`DEFAULT_ROUTING_CHECK_INTERVAL_SECS` in `audio_router.rs`), **only when an authenticated client is subscribed** (`event_tx.receiver_count() > 0`):
+`audio_router::run_audio_router_worker()` reacts immediately when PipeWire reports graph changes (`watch::Receiver::changed()`):
 
-1. Read all target devices and the current default sink.
-2. If a target exists and auto-routing is enabled and it is not the default, `pactl set-default-sink`.
-3. If the target has a port (wired headphones), `pactl set-sink-port` when it is not already active — marking `is_active_output = true` only when both sink and port switches succeed.
-4. Broadcast `audio_routing_state`.
+1. Compute the preferred target device and current default sink from the `AudioGraphSnapshot`.
+2. Track `last_seen_target_key` (`(sink_name, port)`): auto-route **only when a new target connects or becomes available** (or on explicit `Route Now` / toggle).
+3. Switch default sink natively via `Metadata::set_property("default.audio.sink")` (falling back to `pactl set-default-sink` only if unavailable); switch wired headphone port via `pactl set-sink-port` only when required.
+4. Publish `AudioRoutingStatus` to `StateWatchers::publish_audio_routing()`.
 
-Toggling **Auto Audio Routing** persists `[audio_router].enabled` atomically to `config.toml` (loaded on daemon startup). Explicit commands (`audio_auto_route_toggle`, `audio_route_device_now`, `audio_auto_route_get_state`) still run on demand regardless of subscriber count.
+If you manually switch the default sink in `pavucontrol`/DMS while a headset stays connected, MConnect respects that manual choice until the device disconnects and reconnects (or you tap **Route Now**).
 
-In addition, `metrics.rs` reads `audio_router::get_cached_status()` and broadcasts `audio_routing_state` on its
-3-second tick whenever `event_tx.receiver_count() > 0`. Because the router check runs continuously, it will switch the
-default sink back within 5 seconds if the user manually chooses speakers. Disable **Auto Audio Routing** to keep
-manual control.
+Toggling **Auto Audio Routing** persists `[audio_router].enabled` atomically to `config.toml` (loaded on daemon startup). Explicit commands (`audio_auto_route_toggle`, `audio_route_device_now`, `audio_auto_route_get_state`) run on demand.
 
 ## State payload
 

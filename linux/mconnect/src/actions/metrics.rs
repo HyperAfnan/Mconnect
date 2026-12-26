@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::time::Duration;
-use tokio::sync::broadcast;
+use crate::channels::StateWatchers;
 use crate::protocol::WireMessage;
+use tokio::sync::broadcast;
 
 use super::processes::{get_top_ram_processes, ProcessTask};
 
@@ -59,63 +60,27 @@ fn parse_meminfo_val(line: &str) -> u64 {
         .unwrap_or(0)
 }
 
-pub async fn run_metrics_broadcaster(event_tx: broadcast::Sender<WireMessage>) {
+pub async fn run_metrics_broadcaster(
+    event_tx: broadcast::Sender<WireMessage>,
+    state_watch: StateWatchers,
+) {
     super::discord::set_event_broadcaster(event_tx.clone()).await;
-    super::camera::set_event_broadcaster(event_tx.clone()).await;
+    super::camera::set_state_watcher(state_watch.clone()).await;
     let mut interval = tokio::time::interval(Duration::from_secs(3));
     loop {
         interval.tick().await;
 
-        // Only broadcast if there are active subscribers
-        if event_tx.receiver_count() > 0 {
+        // Only poll host metrics when at least one authenticated client is subscribed
+        if state_watch.has_subscribers() || event_tx.receiver_count() > 0 {
             if let Some(metrics) = read_ram_metrics() {
-                let msg = WireMessage {
-                    msg_type: "event".to_string(),
-                    id: None,
-                    payload: Some(serde_json::json!({
-                        "event_type": "system_metrics",
-                        "data": metrics
-                    })),
-                };
-                let _ = event_tx.send(msg);
+                state_watch.publish_metrics(metrics);
             }
 
             let mut discord = super::discord::detect_discord_state().await;
             if super::discord::reconcile_state(discord.in_vc).await {
                 discord = super::discord::detect_discord_state().await;
             }
-
-            let obs = super::obs::get_cached_obs_state();
-            let obs_msg = WireMessage {
-                msg_type: "event".to_string(),
-                id: None,
-                payload: Some(serde_json::json!({
-                    "event_type": "obs_state",
-                    "data": obs
-                })),
-            };
-            let _ = event_tx.send(obs_msg);
-
-            let discord_msg = WireMessage {
-                msg_type: "event".to_string(),
-                id: None,
-                payload: Some(serde_json::json!({
-                    "event_type": "discord_vc_state",
-                    "data": discord
-                })),
-            };
-            let _ = event_tx.send(discord_msg);
-
-            let audio_status = super::audio_router::get_cached_status().await;
-            let audio_msg = WireMessage {
-                msg_type: "event".to_string(),
-                id: None,
-                payload: Some(serde_json::json!({
-                    "event_type": "audio_routing_state",
-                    "data": audio_status
-                })),
-            };
-            let _ = event_tx.send(audio_msg);
+            state_watch.publish_discord(discord);
         }
     }
 }

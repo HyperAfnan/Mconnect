@@ -1,9 +1,7 @@
 use crate::actions::wireless_adb;
 use crate::config::ScreenShareConfig;
-use crate::protocol::WireMessage;
 use crate::runtime_state;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -11,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{broadcast, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex};
 use tracing::{debug, info, warn};
 
 const MAX_SIZE_MIN: u32 = 360;
@@ -436,7 +434,7 @@ pub fn select_scrcpy_error(lines: &[String], exit_status: Option<&str>) -> Strin
 struct ScreenShareController {
     state: ScreenShareState,
     config: ScreenShareConfig,
-    event_tx: Option<broadcast::Sender<WireMessage>>,
+    state_watch: Option<crate::channels::StateWatchers>,
     stop_tx: Option<oneshot::Sender<()>>,
     done_rx: Option<oneshot::Receiver<()>>,
 }
@@ -446,7 +444,7 @@ impl Default for ScreenShareController {
         Self {
             state: ScreenShareState::default(),
             config: ScreenShareConfig::default(),
-            event_tx: None,
+            state_watch: None,
             stop_tx: None,
             done_rx: None,
         }
@@ -456,9 +454,9 @@ impl Default for ScreenShareController {
 static CONTROLLER: LazyLock<Arc<Mutex<ScreenShareController>>> =
     LazyLock::new(|| Arc::new(Mutex::new(ScreenShareController::default())));
 
-pub async fn init(event_tx: broadcast::Sender<WireMessage>, config: ScreenShareConfig) {
+pub async fn init(state_watch: crate::channels::StateWatchers, config: ScreenShareConfig) {
     let mut ctrl = CONTROLLER.lock().await;
-    ctrl.event_tx = Some(event_tx);
+    ctrl.state_watch = Some(state_watch);
     ctrl.config = config;
     info!(
         enabled = ctrl.config.enabled,
@@ -470,10 +468,10 @@ pub async fn init(event_tx: broadcast::Sender<WireMessage>, config: ScreenShareC
 }
 
 async fn publish_state(next: ScreenShareState) {
-    let event_tx = {
+    let state_watch = {
         let mut ctrl = CONTROLLER.lock().await;
         ctrl.state = next.clone();
-        ctrl.event_tx.clone()
+        ctrl.state_watch.clone()
     };
 
     runtime_state::set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
@@ -485,16 +483,8 @@ async fn publish_state(next: ScreenShareState) {
         message: next.message.clone(),
     });
 
-    if let Some(tx) = event_tx {
-        let msg = WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(json!({
-                "event_type": "screen_share_state",
-                "data": next,
-            })),
-        };
-        let _ = tx.send(msg);
+    if let Some(watch) = state_watch {
+        watch.publish_screen_share(next);
     }
 }
 
@@ -517,7 +507,7 @@ pub async fn get_state() -> ScreenShareState {
 fn try_begin_start(
     ctrl: &mut ScreenShareController,
     params: &serde_json::Value,
-) -> Result<(ScreenShareOptions, Option<broadcast::Sender<WireMessage>>, ScreenShareState), String> {
+) -> Result<(ScreenShareOptions, Option<crate::channels::StateWatchers>, ScreenShareState), String> {
     if !ctrl.config.enabled {
         return Err("Screen sharing is disabled in config.toml ([screen_share].enabled = false)".to_string());
     }
@@ -537,10 +527,10 @@ fn try_begin_start(
         message: Some("Preparing wireless ADB connection...".to_string()),
     };
     ctrl.state = next.clone();
-    Ok((opts, ctrl.event_tx.clone(), next))
+    Ok((opts, ctrl.state_watch.clone(), next))
 }
 
-fn broadcast_state_snapshot(event_tx: Option<broadcast::Sender<WireMessage>>, next: &ScreenShareState) {
+fn broadcast_state_snapshot(state_watch: Option<crate::channels::StateWatchers>, next: &ScreenShareState) {
     runtime_state::set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
         active: next.active,
         serial: next.serial.clone(),
@@ -550,16 +540,8 @@ fn broadcast_state_snapshot(event_tx: Option<broadcast::Sender<WireMessage>>, ne
         message: next.message.clone(),
     });
 
-    if let Some(tx) = event_tx {
-        let msg = WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(json!({
-                "event_type": "screen_share_state",
-                "data": next,
-            })),
-        };
-        let _ = tx.send(msg);
+    if let Some(watch) = state_watch {
+        watch.publish_screen_share(next.clone());
     }
 }
 
@@ -905,6 +887,7 @@ pub async fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn test_options_defaults_and_overrides() {

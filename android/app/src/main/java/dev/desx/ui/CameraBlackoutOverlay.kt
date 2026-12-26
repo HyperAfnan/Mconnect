@@ -37,6 +37,7 @@ fun CameraBlackoutOverlay(
                     onDoubleTap = { onExit() }
                 )
             }
+            .systemBarsPadding()
             .padding(24.dp)
     ) {
         // Top action bar: Torch toggle & Exit button

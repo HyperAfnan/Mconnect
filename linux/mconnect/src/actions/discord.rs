@@ -103,12 +103,26 @@ async fn note_activity_started() {
     }
 }
 
+static PW_MONITOR: LazyLock<std::sync::Mutex<Option<Arc<super::pipewire_monitor::PipeWireMonitor>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(None));
+
+pub fn set_pipewire_monitor(monitor: Arc<super::pipewire_monitor::PipeWireMonitor>) {
+    *PW_MONITOR.lock().unwrap() = Some(monitor);
+}
+
 /// Detects whether Discord is currently in an active voice channel and reads channel title
 pub async fn detect_discord_state() -> DiscordState {
-    let mut in_vc = false;
+    // 1. Prefer the live native pipewire-rs graph snapshot (zero subprocess spawns).
+    let pw_vc = PW_MONITOR
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|m| m.discord_in_vc());
 
-    // 1. Check PipeWire source outputs for active Discord recStream
-    if let Ok(output) = Command::new("pactl").arg("list").arg("source-outputs").output().await {
+    let mut in_vc = false;
+    if let Some(active) = pw_vc {
+        in_vc = active;
+    } else if let Ok(output) = Command::new("pactl").arg("list").arg("source-outputs").output().await {
         let text = String::from_utf8_lossy(&output.stdout);
         for block in text.split("Source Output #") {
             if block.contains("application.process.binary = \"Discord\"")

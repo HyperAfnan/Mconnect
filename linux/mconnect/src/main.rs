@@ -1,4 +1,6 @@
 mod actions;
+mod app_state;
+mod channels;
 mod config;
 mod discovery;
 mod identity;
@@ -319,23 +321,35 @@ async fn main() -> ExitCode {
                 cancel,
             } => {
                 if cancel {
-                    let runtime_dir = dirs::runtime_dir().or_else(|| {
-                        std::env::var_os("XDG_RUNTIME_DIR")
-                            .filter(|v| !v.is_empty())
-                            .map(PathBuf::from)
-                    });
-                    match cleanup_pairing_artifacts(&config_dir, runtime_dir.as_deref()) {
-                        Ok(removed) => {
+                    match send_control_command(serde_json::json!({ "action": "pair_cancel" })).await {
+                        Ok(resp) => {
                             if json {
-                                println!("{}", serde_json::json!({ "status": "ok", "removed": removed }));
+                                println!("{}", serde_json::json!({ "status": "ok", "removed": resp.get("cleared").cloned().unwrap_or(serde_json::json!([])) }));
                             } else {
-                                println!("Pairing artifacts cleaned up.");
+                                println!("Pairing cancelled and artifacts cleaned up.");
                             }
                             return ExitCode::SUCCESS;
                         }
-                        Err(e) => {
-                            eprintln!("Failed to cancel pairing: {e}");
-                            return ExitCode::FAILURE;
+                        Err(_) => {
+                            let runtime_dir = dirs::runtime_dir().or_else(|| {
+                                std::env::var_os("XDG_RUNTIME_DIR")
+                                    .filter(|v| !v.is_empty())
+                                    .map(PathBuf::from)
+                            });
+                            match cleanup_pairing_artifacts(&config_dir, runtime_dir.as_deref()) {
+                                Ok(removed) => {
+                                    if json {
+                                        println!("{}", serde_json::json!({ "status": "ok", "removed": removed }));
+                                    } else {
+                                        println!("Pairing artifacts cleaned up.");
+                                    }
+                                    return ExitCode::SUCCESS;
+                                }
+                                Err(e) => {
+                                    eprintln!("Failed to cancel pairing: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            }
                         }
                     }
                 }
@@ -412,40 +426,43 @@ async fn main() -> ExitCode {
                     }
                 }
 
-                let resolved_endpoint = endpoint.unwrap_or_else(|| {
-                    let host = if cfg.server.bind_address == "0.0.0.0" {
-                        get_local_ip()
-                            .map(|ip| ip.to_string())
-                            .unwrap_or_else(|| "127.0.0.1".to_string())
-                    } else {
-                        cfg.server.bind_address.clone()
-                    };
-                    format!("{}:{}", host, cfg.server.port)
+                let mut start_cmd = serde_json::json!({
+                    "action": "pair_start",
+                    "timeout_secs": timeout,
                 });
-
-                let daemon_fp = match send_control_command(serde_json::json!({ "action": "get_fingerprint" })).await {
-                    Ok(resp) => resp.get("fingerprint").and_then(|f| f.as_str()).map(|s| s.to_string()),
-                    Err(_) => None,
-                };
-                let cert_fp = daemon_fp.or_else(|| {
-                    crate::tls::load_or_generate_tls_identity(&config_dir, &cfg.device.resolved_name())
-                        .ok()
-                        .map(|t| t.cert_fingerprint_sha256)
-                });
-
-                let session = PairingSession::new(
-                    resolved_endpoint.clone(),
-                    ident.daemon_id,
-                    cfg.device.resolved_name(),
-                    timeout,
-                    cert_fp.clone(),
-                );
-
-                // Write session to config directory so running daemon instance can authenticate the pair request
-                let pairing_file = config_dir.join(PairingSession::FILE_NAME);
-                if let Ok(data) = serde_json::to_string_pretty(&session) {
-                    let _ = crate::pairing::write_secure_file(&pairing_file, &data);
+                if let Some(ref ep) = endpoint {
+                    start_cmd["endpoint"] = serde_json::json!(ep);
                 }
+
+                let start_resp = match send_control_command(start_cmd).await {
+                    Ok(resp) if resp.get("status").and_then(|s| s.as_str()) == Some("ok") => resp,
+                    Ok(resp) => {
+                        let msg = resp.get("message").and_then(|v| v.as_str()).unwrap_or("daemon rejected pair_start");
+                        eprintln!("Failed to start pairing session: {msg}");
+                        return ExitCode::FAILURE;
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to start pairing via daemon IPC: {e}");
+                        eprintln!("Start the daemon first (e.g. `systemctl --user start mconnect.service`).");
+                        return ExitCode::FAILURE;
+                    }
+                };
+
+                let resolved_endpoint = start_resp.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let cert_fp = start_resp.get("cert_fingerprint_sha256").and_then(|v| v.as_str()).map(|s| s.to_string());
+                let pairing_token = start_resp.get("pairing_token").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let expires_at = start_resp.get("expires_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                let qr_payload = start_resp.get("qr_payload").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let qr_payload_obj: pairing::QrPairingPayload = match serde_json::from_str(&qr_payload) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("Daemon returned invalid pairing payload: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let session = PairingSession {
+                    payload: qr_payload_obj,
+                };
 
                 // If a QR PNG file output was requested, render it directly with 0600 permissions
                 if let Some(ref path) = qr_file {
@@ -460,9 +477,9 @@ async fn main() -> ExitCode {
                         "daemon_id": ident.daemon_id,
                         "device_name": cfg.device.resolved_name(),
                         "cert_fingerprint_sha256": cert_fp,
-                        "pairing_token": session.payload.pairing_token,
-                        "qr_payload": serde_json::to_string(&session.payload).unwrap_or_default(),
-                        "expires_at": session.payload.expires_at,
+                        "pairing_token": pairing_token,
+                        "qr_payload": qr_payload,
+                        "expires_at": expires_at,
                         "qr_file": qr_file.as_ref().map(|p| p.display().to_string()),
                     });
                     println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -492,58 +509,48 @@ async fn main() -> ExitCode {
                         let mut stdin_closed = false;
                         let mut ticker = tokio::time::interval(std::time::Duration::from_millis(500));
 
-                        let initial_trusted_devices: std::collections::HashSet<String> = TrustedDevices::load_or_create(&config_dir)
-                            .map(|(t, _)| t.devices.into_iter().map(|d| d.device_id).collect())
-                            .unwrap_or_default();
+                        let initial_count = send_control_command(serde_json::json!({ "action": "pair_status" }))
+                            .await
+                            .ok()
+                            .and_then(|r| r.get("paired_devices_count").and_then(|v| v.as_u64()))
+                            .unwrap_or(0);
 
                         while start.elapsed() < duration {
                             tokio::select! {
                                 _ = tokio::signal::ctrl_c() => {
                                     println!("\nPairing cancelled by user.");
-                                    let _ = std::fs::remove_file(&pairing_file);
+                                    let _ = send_control_command(serde_json::json!({ "action": "pair_cancel" })).await;
                                     return ExitCode::SUCCESS;
                                 }
                                 _ = ticker.tick() => {
-                                    // Query pending requests from daemon
-                                    if let Ok(resp) = send_control_command(serde_json::json!({ "action": "list_pending" })).await {
-                                        if let Some(arr) = resp.get("pending").and_then(|p| p.as_array()) {
-                                            if let Some(first) = arr.first() {
-                                                let req_id = first.get("request_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                                let dev_id = first.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                                let dev_name = first.get("device_name").and_then(|v| v.as_str()).unwrap_or("Android Device");
-                                                let client_ip = first.get("client_ip").and_then(|v| v.as_str()).unwrap_or("");
+                                    if let Ok(resp) = send_control_command(serde_json::json!({ "action": "pair_status" })).await {
+                                        let active = resp.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                                        let pending_arr = resp.get("pending").and_then(|p| p.as_array());
+                                        if let Some(first) = pending_arr.and_then(|a| a.first()) {
+                                            let req_id = first.get("request_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                            let dev_id = first.get("device_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                            let dev_name = first.get("device_name").and_then(|v| v.as_str()).unwrap_or("Android Device");
+                                            let client_ip = first.get("client_ip").and_then(|v| v.as_str()).unwrap_or("");
 
-                                                if prompted_info.as_ref().map(|(r, _)| r) != Some(&req_id) {
-                                                    prompted_info = Some((req_id.clone(), dev_id));
-                                                    println!("\n--> Pairing request received from '{}' ({})!", dev_name, client_ip);
-                                                    print!("    Approve pairing for this device? [Y/n]: ");
-                                                    let _ = std::io::stdout().flush();
-                                                }
+                                            if prompted_info.as_ref().map(|(r, _)| r) != Some(&req_id) {
+                                                prompted_info = Some((req_id.clone(), dev_id));
+                                                println!("\n--> Pairing request received from '{}' ({})!", dev_name, client_ip);
+                                                print!("    Approve pairing for this device? [Y/n]: ");
+                                                let _ = std::io::stdout().flush();
                                             }
                                         }
-                                    }
 
-                                    // If active_pairing.json has been consumed:
-                                    if !pairing_file.exists() {
-                                        let has_pending = match send_control_command(serde_json::json!({ "action": "list_pending" })).await {
-                                            Ok(resp) => resp.get("pending").and_then(|p| p.as_array()).map(|a| !a.is_empty()).unwrap_or(false),
-                                            Err(_) => false,
-                                        };
-
-                                        if !has_pending {
-                                            let current_trusted = TrustedDevices::load_or_create(&config_dir)
-                                                .map(|(t, _)| t.devices)
-                                                .unwrap_or_default();
-                                            let new_device_added = current_trusted.iter().any(|d| !initial_trusted_devices.contains(&d.device_id));
-
-                                            if new_device_added {
+                                        let has_pending = pending_arr.is_some_and(|a| !a.is_empty());
+                                        if !active && !has_pending {
+                                            let current_count = resp.get("paired_devices_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                                            if current_count > initial_count || (prompted_info.is_none() && !cfg.security.require_approval) {
                                                 println!("\nPairing approved! Android device connected successfully.\n");
                                                 return ExitCode::SUCCESS;
                                             } else if prompted_info.is_some() {
                                                 println!("\nPairing was denied or cancelled.\n");
                                                 return ExitCode::SUCCESS;
-                                            } else if !cfg.security.require_approval {
-                                                println!("\nPairing approved! Android device connected successfully.\n");
+                                            } else {
+                                                println!("\nPairing session ended.\n");
                                                 return ExitCode::SUCCESS;
                                             }
                                         }
@@ -582,39 +589,56 @@ async fn main() -> ExitCode {
                         }
 
                         println!("\nPairing timed out after {} seconds.", timeout);
-                        let _ = std::fs::remove_file(&pairing_file);
+                        let _ = send_control_command(serde_json::json!({ "action": "pair_cancel" })).await;
                         return ExitCode::SUCCESS;
                     }
                     Err(e) => {
-                        let _ = std::fs::remove_file(&pairing_file);
+                        let _ = send_control_command(serde_json::json!({ "action": "pair_cancel" })).await;
                         eprintln!("Failed to generate pairing QR code: {e}");
                         return ExitCode::FAILURE;
                     }
                 }
             }
             Commands::Devices { json, revoke } => {
-                let (mut trusted, trusted_path) = match TrustedDevices::load_or_create(&config_dir) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        eprintln!("Failed to load trusted devices: {e}");
-                        return ExitCode::FAILURE;
-                    }
-                };
-
                 if let Some(dev_id) = revoke {
-                    let success = trusted.revoke(&dev_id);
-                    if success {
-                        if let Err(e) = trusted.save(&trusted_path) {
-                            eprintln!("Failed to save revoked devices list: {e}");
+                    // Prefer live control IPC so active WebSocket sessions disconnect immediately.
+                    let (success, count) = match send_control_command(serde_json::json!({
+                        "action": "devices_revoke",
+                        "device_id": dev_id,
+                    })).await {
+                        Ok(resp) if resp.get("status").and_then(|s| s.as_str()) == Some("ok") => (
+                            resp.get("success").and_then(|v| v.as_bool()).unwrap_or(false),
+                            resp.get("paired_devices_count").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+                        ),
+                        Ok(resp) => {
+                            let msg = resp.get("message").and_then(|v| v.as_str()).unwrap_or("daemon rejected revoke");
+                            eprintln!("Failed to revoke device: {msg}");
                             return ExitCode::FAILURE;
                         }
-                    }
+                        Err(_) => {
+                            let (mut trusted, trusted_path) = match TrustedDevices::load_or_create(&config_dir) {
+                                Ok(t) => t,
+                                Err(e) => {
+                                    eprintln!("Failed to load trusted devices: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            };
+                            let removed = trusted.revoke(&dev_id);
+                            if removed {
+                                if let Err(e) = trusted.save(&trusted_path) {
+                                    eprintln!("Failed to save revoked devices list: {e}");
+                                    return ExitCode::FAILURE;
+                                }
+                            }
+                            (removed, trusted.devices.len())
+                        }
+                    };
                     if json {
                         let out = serde_json::json!({
                             "action": "revoke",
                             "device_id": dev_id,
                             "success": success,
-                            "paired_devices_count": trusted.devices.len()
+                            "paired_devices_count": count
                         });
                         println!("{}", serde_json::to_string_pretty(&out).unwrap());
                     } else if success {
@@ -625,18 +649,32 @@ async fn main() -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
 
+                let devices: Vec<pairing::PairedDevice> = match send_control_command(serde_json::json!({ "action": "devices_list" })).await {
+                    Ok(resp) if resp.get("status").and_then(|s| s.as_str()) == Some("ok") => {
+                        serde_json::from_value(resp.get("devices").cloned().unwrap_or(serde_json::json!([])))
+                            .unwrap_or_default()
+                    }
+                    _ => match TrustedDevices::load_or_create(&config_dir) {
+                        Ok((trusted, _)) => trusted.devices,
+                        Err(e) => {
+                            eprintln!("Failed to load trusted devices: {e}");
+                            return ExitCode::FAILURE;
+                        }
+                    },
+                };
+
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&trusted.devices).unwrap());
+                    println!("{}", serde_json::to_string_pretty(&devices).unwrap());
                     return ExitCode::SUCCESS;
                 }
 
                 println!("=========================================");
-                println!(" MConnect Trusted Paired Devices (Total: {})", trusted.devices.len());
+                println!(" MConnect Trusted Paired Devices (Total: {})", devices.len());
                 println!("=========================================");
-                if trusted.devices.is_empty() {
+                if devices.is_empty() {
                     println!("No devices paired yet. Run 'mconnect pair' to pair a phone.");
                 } else {
-                    for (i, dev) in trusted.devices.iter().enumerate() {
+                    for (i, dev) in devices.iter().enumerate() {
                         println!("{}. Name: {} | ID: {} | Paired: {}s ago",
                             i + 1,
                             dev.device_name,
@@ -839,7 +877,9 @@ async fn main() -> ExitCode {
     info!(identity = %identity_path.display(), "Device identity loaded");
 
     let (trusted_init, _) = TrustedDevices::load_or_create(&config_dir).unwrap_or_default();
-    runtime_state::init_runtime_state(
+    let runtime = runtime_state::RuntimeState::new();
+    runtime_state::bind_process_runtime(runtime.clone());
+    runtime.init(
         identity_arc.daemon_id.to_string(),
         friendly_name.clone(),
         identity_arc.hostname.clone(),
@@ -853,6 +893,7 @@ async fn main() -> ExitCode {
         Arc::clone(&config_arc),
         Arc::clone(&identity_arc),
         config_dir.clone(),
+        runtime.clone(),
     ).await {
         Ok(s) => Some(s),
         Err(e) => {
@@ -861,11 +902,14 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, clipboard_task) = match server {
+    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, clipboard_task, pw_monitor) = match server {
         Some(s) => {
             let event_tx = s.event_sender();
-            actions::wireless_adb::init(event_tx.clone()).await;
-            actions::screen_share::init(event_tx.clone(), config_arc.screen_share.clone()).await;
+            let state_watch = s.state_watchers();
+            let pw_mon = actions::pipewire_monitor::PipeWireMonitor::start();
+            actions::discord::set_pipewire_monitor(Arc::clone(&pw_mon));
+            actions::wireless_adb::init(event_tx.clone(), state_watch.clone()).await;
+            actions::screen_share::init(state_watch.clone(), config_arc.screen_share.clone()).await;
             let n_task = if config_arc.notifications.enabled {
                 Some(
                     actions::notifications::init(
@@ -880,16 +924,19 @@ async fn main() -> ExitCode {
             } else {
                 None
             };
-            let obs_t = actions::obs::spawn_obs_supervisor(config_arc.obs.clone(), event_tx.clone());
-            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(event_tx.clone()));
+            let obs_t = actions::obs::spawn_obs_supervisor(config_arc.obs.clone(), state_watch.clone());
+            let m_task = tokio::spawn(actions::metrics::run_metrics_broadcaster(
+                event_tx.clone(),
+                state_watch.clone(),
+            ));
             actions::audio_router::set_config_persistence(
                 config_path.clone(),
                 config_arc.audio_router.enabled,
             )
             .await;
             let ar_task = tokio::spawn(actions::audio_router::run_audio_router_worker(
-                event_tx.clone(),
-                actions::audio_router::DEFAULT_ROUTING_CHECK_INTERVAL_SECS,
+                state_watch,
+                Arc::clone(&pw_mon),
             ));
             let clip_task = if config_arc.clipboard.enabled {
                 Some(tokio::spawn(actions::clipboard::run_clipboard_supervisor(
@@ -901,9 +948,9 @@ async fn main() -> ExitCode {
             };
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), clip_task)
+            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), clip_task, Some(pw_mon))
         }
-        None => (None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -966,13 +1013,16 @@ async fn main() -> ExitCode {
     if let Some(task) = clipboard_task {
         task.abort();
     }
+    if let Some(pw) = pw_monitor {
+        pw.shutdown();
+    }
 
     // Explicitly stop mDNS advertisement
     if let Some(adv) = mdns_advertiser {
         adv.stop();
     }
 
-    crate::runtime_state::cleanup_runtime_state();
+    runtime.cleanup();
 
     info!("Cleaning up resources and terminating mconnect cleanly.");
     ExitCode::SUCCESS

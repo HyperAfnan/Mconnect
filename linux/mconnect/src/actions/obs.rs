@@ -1,7 +1,6 @@
 #![allow(clippy::collapsible_if)]
 
 use crate::config::ObsConfig;
-use crate::protocol::WireMessage;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,7 +9,7 @@ use std::process::Stdio;
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -70,6 +69,7 @@ struct PendingRequest {
 }
 
 struct ObsClientHandle {
+    #[allow(dead_code)]
     state_rx: watch::Receiver<ObsState>,
     cmd_tx: mpsc::Sender<ObsCommand>,
 }
@@ -81,6 +81,7 @@ fn client_slot() -> &'static RwLock<Option<ObsClientHandle>> {
 }
 
 /// Returns the latest cached OBS state synchronously without blocking or network I/O.
+#[allow(dead_code)]
 pub fn get_cached_obs_state() -> ObsState {
     let slot = client_slot().read().unwrap_or_else(|e| e.into_inner());
     slot.as_ref()
@@ -92,7 +93,7 @@ pub fn get_cached_obs_state() -> ObsState {
 /// Returns `None` if `[obs].enabled` is `false`.
 pub fn spawn_obs_supervisor(
     config: ObsConfig,
-    event_tx: broadcast::Sender<WireMessage>,
+    state_watch: crate::channels::StateWatchers,
 ) -> Option<JoinHandle<()>> {
     if !config.enabled {
         info!("OBS WebSocket supervisor disabled via config ([obs].enabled = false)");
@@ -124,7 +125,7 @@ pub fn spawn_obs_supervisor(
     }
 
     Some(tokio::spawn(async move {
-        run_obs_supervisor_loop(config, event_tx, state_tx, cmd_rx).await;
+        run_obs_supervisor_loop(config, state_watch, state_tx, cmd_rx).await;
         let mut slot = client_slot().write().unwrap_or_else(|e| e.into_inner());
         *slot = None;
     }))
@@ -200,7 +201,7 @@ pub fn is_obs_running() -> bool {
 
 fn publish_obs_state(
     state_tx: &watch::Sender<ObsState>,
-    event_tx: &broadcast::Sender<WireMessage>,
+    state_watch: &crate::channels::StateWatchers,
     next_state: &ObsState,
 ) {
     let changed = state_tx.send_if_modified(|current| {
@@ -212,16 +213,8 @@ fn publish_obs_state(
         }
     });
 
-    if changed && event_tx.receiver_count() > 0 {
-        let msg = WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(serde_json::json!({
-                "event_type": "obs_state",
-                "data": next_state
-            })),
-        };
-        let _ = event_tx.send(msg);
+    if changed {
+        state_watch.publish_obs(next_state.clone());
     }
 }
 
@@ -246,7 +239,7 @@ fn next_backoff(current: Duration) -> Duration {
 
 async fn run_obs_supervisor_loop(
     config: ObsConfig,
-    event_tx: broadcast::Sender<WireMessage>,
+    state_watch: crate::channels::StateWatchers,
     state_tx: watch::Sender<ObsState>,
     mut cmd_rx: mpsc::Receiver<ObsCommand>,
 ) {
@@ -254,7 +247,7 @@ async fn run_obs_supervisor_loop(
     let mut last_error_msg: Option<String> = None;
 
     loop {
-        match run_obs_session(&config, &event_tx, &state_tx, &mut cmd_rx).await {
+        match run_obs_session(&config, &state_watch, &state_tx, &mut cmd_rx).await {
             Ok(()) => {
                 // Clean disconnect after an established session
                 backoff = OBS_BACKOFF_INITIAL;
@@ -289,7 +282,7 @@ async fn run_obs_supervisor_loop(
             .unwrap_or(false);
         publish_obs_state(
             &state_tx,
-            &event_tx,
+            &state_watch,
             &ObsState {
                 is_running: proc_running,
                 ..Default::default()
@@ -534,7 +527,7 @@ fn next_pending_deadline(pending: &HashMap<String, PendingRequest>) -> Option<to
 
 async fn run_obs_session(
     config: &ObsConfig,
-    event_tx: &broadcast::Sender<WireMessage>,
+    state_watch: &crate::channels::StateWatchers,
     state_tx: &watch::Sender<ObsState>,
     cmd_rx: &mut mpsc::Receiver<ObsCommand>,
 ) -> Result<(), SessionError> {
@@ -629,7 +622,7 @@ async fn run_obs_session(
                                                 if scene_changed {
                                                     state.sources.clear();
                                                 }
-                                                publish_obs_state(state_tx, event_tx, &state);
+                                                publish_obs_state(state_tx, state_watch, &state);
                                                 if let Some(scene) = new_scene {
                                                     let req_data = serde_json::json!({ "sceneName": scene });
                                                     if let Err(msg) = send_tracked_request(
@@ -654,16 +647,16 @@ async fn run_obs_session(
                                                 // Guard against stale responses after rapid scene switches.
                                                 if state.current_scene.as_deref() == Some(requested_scene.as_str()) {
                                                     state.sources = parse_scene_items(&resp);
-                                                    publish_obs_state(state_tx, event_tx, &state);
+                                                    publish_obs_state(state_tx, state_watch, &state);
                                                 }
                                             }
                                             InternalRefreshKind::RecordStatus => {
                                                 state.is_recording = resp["outputActive"].as_bool().unwrap_or(false);
-                                                publish_obs_state(state_tx, event_tx, &state);
+                                                publish_obs_state(state_tx, state_watch, &state);
                                             }
                                             InternalRefreshKind::VirtualCamStatus => {
                                                 state.is_virtual_cam = resp["outputActive"].as_bool().unwrap_or(false);
-                                                publish_obs_state(state_tx, event_tx, &state);
+                                                publish_obs_state(state_tx, state_watch, &state);
                                             }
                                         }
                                     }
@@ -680,7 +673,7 @@ async fn run_obs_session(
                                             if state.current_scene.as_deref() != Some(scene) {
                                                 state.current_scene = Some(scene.to_string());
                                                 state.sources.clear();
-                                                publish_obs_state(state_tx, event_tx, &state);
+                                                publish_obs_state(state_tx, state_watch, &state);
                                             }
                                             follow_up_refresh = Some((
                                                 "GetSceneItemList",
@@ -699,13 +692,13 @@ async fn run_obs_session(
                                     "RecordStateChanged" => {
                                         if let Some(active) = event_data["outputActive"].as_bool() {
                                             state.is_recording = active;
-                                            publish_obs_state(state_tx, event_tx, &state);
+                                            publish_obs_state(state_tx, state_watch, &state);
                                         }
                                     }
                                     "VirtualcamStateChanged" => {
                                         if let Some(active) = event_data["outputActive"].as_bool() {
                                             state.is_virtual_cam = active;
-                                            publish_obs_state(state_tx, event_tx, &state);
+                                            publish_obs_state(state_tx, state_watch, &state);
                                         }
                                     }
                                     "SceneItemEnableStateChanged" => {
@@ -716,7 +709,7 @@ async fn run_obs_session(
                                             if let (Some(id), Some(is_enabled)) = (item_id, enabled) {
                                                 if let Some(item) = state.sources.iter_mut().find(|s| s.id == id) {
                                                     item.enabled = is_enabled;
-                                                    publish_obs_state(state_tx, event_tx, &state);
+                                                    publish_obs_state(state_tx, state_watch, &state);
                                                 } else if let Some(scene) = state.current_scene.clone() {
                                                     follow_up_refresh = Some((
                                                         "GetSceneItemList",
@@ -1241,11 +1234,12 @@ Window ID 12: (focused)
             websocket_url: url,
             websocket_password: Some(password.to_string()),
         };
-        let (event_tx, mut event_rx) = broadcast::channel(32);
+        let state_watch = crate::channels::StateWatchers::new();
+        let mut watch_rx = state_watch.subscribe();
         let (state_tx, mut state_rx) = watch::channel(ObsState::default());
         let (cmd_tx, cmd_rx) = mpsc::channel(8);
 
-        let sup = tokio::spawn(run_obs_supervisor_loop(cfg, event_tx, state_tx, cmd_rx));
+        let sup = tokio::spawn(run_obs_supervisor_loop(cfg, state_watch.clone(), state_tx, cmd_rx));
 
         // Wait until initial snapshot + events apply
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -1265,14 +1259,12 @@ Window ID 12: (focused)
         .await
         .expect("expected OBS state to reflect snapshot + live events");
 
-        // Verify broadcast event arrived
-        let mut saw_obs_event = false;
-        while let Ok(msg) = event_rx.try_recv() {
-            if msg.payload.as_ref().and_then(|p| p["event_type"].as_str()) == Some("obs_state") {
-                saw_obs_event = true;
-            }
-        }
-        assert!(saw_obs_event);
+        // Verify watch event arrived
+        let evt = tokio::time::timeout(Duration::from_secs(1), watch_rx.next_event())
+            .await
+            .expect("expected watch event timeout")
+            .expect("expected watch event");
+        assert_eq!(evt.payload.as_ref().and_then(|p| p["event_type"].as_str()), Some("obs_state"));
 
         // External command round-trip through the persistent socket
         let (reply_tx, reply_rx) = oneshot::channel();

@@ -9,6 +9,7 @@ pub mod jitter_buffer;
 pub mod metrics;
 pub mod notifications;
 pub mod obs;
+pub mod pipewire_monitor;
 pub mod processes;
 pub mod screen_share;
 pub mod wireless_adb;

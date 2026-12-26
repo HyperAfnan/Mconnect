@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, info};
 
@@ -170,8 +170,218 @@ impl RuntimeStateStore {
     }
 }
 
-static RUNTIME_STATE: LazyLock<Arc<Mutex<RuntimeStateStore>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(RuntimeStateStore::default())));
+/// Cloneable handle to the daemon's runtime state snapshot and connected client map.
+/// Owned explicitly by `AppState` (no global mutable singleton).
+#[derive(Clone, Default)]
+pub struct RuntimeState {
+    inner: Arc<Mutex<RuntimeStateStore>>,
+}
+
+impl RuntimeState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn init(
+        &self,
+        daemon_id: String,
+        friendly_name: String,
+        hostname: String,
+        port: u16,
+        video_port: u16,
+        paired_count: usize,
+    ) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.running = true;
+        store.snapshot.daemon_id = daemon_id;
+        store.snapshot.friendly_name = friendly_name;
+        store.snapshot.hostname = hostname;
+        store.snapshot.port = port;
+        store.snapshot.video_port = video_port;
+        store.snapshot.paired_devices_count = paired_count;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+        info!(path = %get_state_file_path().display(), "Initialized daemon runtime state file");
+    }
+
+    pub fn set_client_connected(
+        &self,
+        session_id: String,
+        device_id: String,
+        device_name: String,
+        ip: String,
+    ) {
+        let mut store = self.inner.lock().unwrap();
+        let info = ConnectedClientInfo {
+            device_id,
+            device_name,
+            ip,
+            connected_at: now_secs(),
+        };
+        if !store.clients.contains_key(&session_id) {
+            store.client_order.push(session_id.clone());
+        }
+        store.clients.insert(session_id, info);
+        store.sync_client_summary();
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    /// Removes `session_id` from active connected clients.
+    /// Returns `true` if this was the last connected session.
+    pub fn set_client_disconnected(&self, session_id: &str) -> bool {
+        let mut store = self.inner.lock().unwrap();
+        store.clients.remove(session_id);
+        store.client_order.retain(|id| id != session_id);
+        store.sync_client_summary();
+
+        let is_last = store.clients.is_empty();
+        if is_last {
+            store.snapshot.camera.active = false;
+            store.snapshot.audio.mic_active = false;
+            store.snapshot.audio.recording_active = false;
+            store.snapshot.last_clipboard_snippet = None;
+        }
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+        is_last
+    }
+
+    pub fn set_camera_active(&self, active: bool, device: String, resolution: String, fps: u32) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.camera.active = active;
+        store.snapshot.camera.device = device;
+        store.snapshot.camera.resolution = resolution;
+        store.snapshot.camera.fps = fps;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn set_mic_active(&self, active: bool) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.audio.mic_active = active;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn set_headphone_active(&self, active: bool) {
+        let mut store = self.inner.lock().unwrap();
+        if store.snapshot.audio.headphone_active == active {
+            return;
+        }
+        store.snapshot.audio.headphone_active = active;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn set_recording_active(&self, active: bool) {
+        let mut store = self.inner.lock().unwrap();
+        if store.snapshot.audio.recording_active == active {
+            return;
+        }
+        store.snapshot.audio.recording_active = active;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn is_mic_active(&self) -> bool {
+        self.inner.lock().unwrap().snapshot.audio.mic_active
+    }
+
+    pub fn is_camera_active(&self) -> bool {
+        self.inner.lock().unwrap().snapshot.camera.active
+    }
+
+    pub fn set_pending_pairing(&self, pending: Option<PendingPairingInfo>) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.pending_pairing = pending;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    #[allow(dead_code)]
+    pub fn get_pending_pairing(&self) -> Option<PendingPairingInfo> {
+        self.inner.lock().unwrap().snapshot.pending_pairing.clone()
+    }
+
+    pub fn set_wireless_adb_state(&self, info: WirelessAdbRuntimeInfo) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.wireless_adb = info;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn get_connected_client_ip(&self) -> Option<std::net::IpAddr> {
+        let store = self.inner.lock().unwrap();
+        let client = store.snapshot.client.as_ref()?;
+        client.ip.parse().ok()
+    }
+
+    pub fn get_connected_client_name(&self) -> Option<String> {
+        self.inner.lock().unwrap().snapshot.client.as_ref().map(|c| c.device_name.clone())
+    }
+
+    pub fn set_screen_share_state(&self, info: ScreenShareRuntimeInfo) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.screen_share = info;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn set_clipboard_snippet(&self, snippet: String) {
+        let mut store = self.inner.lock().unwrap();
+        if !store.snapshot.connected {
+            return;
+        }
+        let truncated = if snippet.chars().count() > 80 {
+            let mut s: String = snippet.chars().take(77).collect();
+            s.push_str("...");
+            s
+        } else {
+            snippet
+        };
+        store.snapshot.last_clipboard_snippet = Some(truncated);
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn update_paired_count(&self, count: usize) {
+        let mut store = self.inner.lock().unwrap();
+        store.snapshot.paired_devices_count = count;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn snapshot(&self) -> DaemonRuntimeState {
+        self.inner.lock().unwrap().snapshot.clone()
+    }
+
+    pub fn cleanup(&self) {
+        let mut store = self.inner.lock().unwrap();
+        store.clients.clear();
+        store.client_order.clear();
+        store.snapshot.running = false;
+        store.snapshot.connected = false;
+        store.snapshot.connected_count = 0;
+        store.snapshot.client = None;
+        store.snapshot.last_clipboard_snippet = None;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+}
+
+// Temporary process-wide bridge during action-module migration. Action modules
+// receive their `RuntimeState` from `AppState` at init time; `AppState` itself
+// never touches this slot.
+static PROCESS_RUNTIME: std::sync::OnceLock<RuntimeState> = std::sync::OnceLock::new();
+
+pub fn bind_process_runtime(runtime: RuntimeState) {
+    let _ = PROCESS_RUNTIME.set(runtime);
+}
+
+fn current_runtime() -> RuntimeState {
+    PROCESS_RUNTIME.get_or_init(RuntimeState::new).clone()
+}
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -277,17 +487,7 @@ pub fn init_runtime_state(
     video_port: u16,
     paired_count: usize,
 ) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.running = true;
-    store.snapshot.daemon_id = daemon_id;
-    store.snapshot.friendly_name = friendly_name;
-    store.snapshot.hostname = hostname;
-    store.snapshot.port = port;
-    store.snapshot.video_port = video_port;
-    store.snapshot.paired_devices_count = paired_count;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
-    info!(path = %get_state_file_path().display(), "Initialized daemon runtime state file");
+    current_runtime().init(daemon_id, friendly_name, hostname, port, video_port, paired_count);
 }
 
 pub fn set_client_connected(
@@ -296,162 +496,77 @@ pub fn set_client_connected(
     device_name: String,
     ip: String,
 ) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    let info = ConnectedClientInfo {
-        device_id,
-        device_name,
-        ip,
-        connected_at: now_secs(),
-    };
-    if !store.clients.contains_key(&session_id) {
-        store.client_order.push(session_id.clone());
-    }
-    store.clients.insert(session_id, info);
-    store.sync_client_summary();
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_client_connected(session_id, device_id, device_name, ip);
 }
 
 /// Removes `session_id` from active connected clients.
 /// Returns `true` if this was the last connected session (callers should tear down shared subsystems).
 pub fn set_client_disconnected(session_id: &str) -> bool {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.clients.remove(session_id);
-    store.client_order.retain(|id| id != session_id);
-    store.sync_client_summary();
-
-    let is_last = store.clients.is_empty();
-    if is_last {
-        store.snapshot.camera.active = false;
-        store.snapshot.audio.mic_active = false;
-        store.snapshot.audio.recording_active = false;
-        store.snapshot.last_clipboard_snippet = None;
-    }
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
-    is_last
+    current_runtime().set_client_disconnected(session_id)
 }
 
 pub fn set_camera_active(active: bool, device: String, resolution: String, fps: u32) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.camera.active = active;
-    store.snapshot.camera.device = device;
-    store.snapshot.camera.resolution = resolution;
-    store.snapshot.camera.fps = fps;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_camera_active(active, device, resolution, fps);
 }
 
 pub fn set_mic_active(active: bool) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.audio.mic_active = active;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_mic_active(active);
 }
 
 pub fn set_headphone_active(active: bool) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    if store.snapshot.audio.headphone_active == active {
-        return;
-    }
-    store.snapshot.audio.headphone_active = active;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_headphone_active(active);
 }
 
 pub fn set_recording_active(active: bool) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    if store.snapshot.audio.recording_active == active {
-        return;
-    }
-    store.snapshot.audio.recording_active = active;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_recording_active(active);
 }
 
 pub fn is_mic_active() -> bool {
-    let store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.audio.mic_active
+    current_runtime().is_mic_active()
 }
 
 pub fn is_camera_active() -> bool {
-    let store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.camera.active
+    current_runtime().is_camera_active()
 }
 
 pub fn set_pending_pairing(pending: Option<PendingPairingInfo>) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.pending_pairing = pending;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_pending_pairing(pending);
 }
 
 pub fn get_pending_pairing() -> Option<PendingPairingInfo> {
-    let store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.pending_pairing.clone()
+    current_runtime().get_pending_pairing()
 }
 
 pub fn set_wireless_adb_state(info: WirelessAdbRuntimeInfo) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.wireless_adb = info;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_wireless_adb_state(info);
 }
 
 pub fn get_connected_client_ip() -> Option<std::net::IpAddr> {
-    let store = RUNTIME_STATE.lock().unwrap();
-    let client = store.snapshot.client.as_ref()?;
-    client.ip.parse().ok()
+    current_runtime().get_connected_client_ip()
 }
 
 pub fn get_connected_client_name() -> Option<String> {
-    let store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.client.as_ref().map(|c| c.device_name.clone())
+    current_runtime().get_connected_client_name()
 }
 
 pub fn set_screen_share_state(info: ScreenShareRuntimeInfo) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.screen_share = info;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_screen_share_state(info);
 }
 
 pub fn set_clipboard_snippet(snippet: String) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    if !store.snapshot.connected {
-        // Avoid persisting clipboard residue on disk when no client is connected
-        return;
-    }
-    let truncated = if snippet.chars().count() > 80 {
-        let mut s: String = snippet.chars().take(77).collect();
-        s.push_str("...");
-        s
-    } else {
-        snippet
-    };
-    store.snapshot.last_clipboard_snippet = Some(truncated);
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().set_clipboard_snippet(snippet);
 }
 
 pub fn update_paired_count(count: usize) {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.snapshot.paired_devices_count = count;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().update_paired_count(count);
+}
+
+pub fn get_runtime_state_snapshot() -> DaemonRuntimeState {
+    current_runtime().snapshot()
 }
 
 pub fn cleanup_runtime_state() {
-    let mut store = RUNTIME_STATE.lock().unwrap();
-    store.clients.clear();
-    store.client_order.clear();
-    store.snapshot.running = false;
-    store.snapshot.connected = false;
-    store.snapshot.connected_count = 0;
-    store.snapshot.client = None;
-    store.snapshot.last_clipboard_snippet = None;
-    store.snapshot.last_updated = now_secs();
-    write_state_file_atomic(&store.snapshot);
+    current_runtime().cleanup();
 }
 
 #[cfg(test)]
@@ -460,7 +575,8 @@ mod tests {
 
     #[test]
     fn test_runtime_state_transitions() {
-        init_runtime_state(
+        let rt = RuntimeState::new();
+        rt.init(
             "test-daemon-uuid".to_string(),
             "test-host".to_string(),
             "archlinux".to_string(),
@@ -469,85 +585,82 @@ mod tests {
             2,
         );
 
-        set_client_connected(
+        rt.set_client_connected(
             "sess-1".to_string(),
             "dev-123".to_string(),
             "Pixel 8".to_string(),
             "192.168.1.50".to_string(),
         );
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(store.snapshot.connected);
-            assert_eq!(store.snapshot.connected_count, 1);
-            let client = store.snapshot.client.as_ref().unwrap();
+            let snap = rt.snapshot();
+            assert!(snap.connected);
+            assert_eq!(snap.connected_count, 1);
+            let client = snap.client.as_ref().unwrap();
             assert_eq!(client.device_id, "dev-123");
             assert_eq!(client.device_name, "Pixel 8");
         }
 
         // Second client connects without overwriting the primary client metadata
-        set_client_connected(
+        rt.set_client_connected(
             "sess-2".to_string(),
             "dev-456".to_string(),
             "Pixel 9".to_string(),
             "192.168.1.51".to_string(),
         );
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert_eq!(store.snapshot.connected_count, 2);
-            assert_eq!(store.snapshot.client.as_ref().unwrap().device_id, "dev-123");
+            let snap = rt.snapshot();
+            assert_eq!(snap.connected_count, 2);
+            assert_eq!(snap.client.as_ref().unwrap().device_id, "dev-123");
         }
 
-        set_camera_active(true, "/dev/video10".to_string(), "1920x1080".to_string(), 30);
+        rt.set_camera_active(true, "/dev/video10".to_string(), "1920x1080".to_string(), 30);
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(store.snapshot.camera.active);
-            assert_eq!(store.snapshot.camera.fps, 30);
+            let snap = rt.snapshot();
+            assert!(snap.camera.active);
+            assert_eq!(snap.camera.fps, 30);
         }
 
-        set_clipboard_snippet("Short snippet".to_string());
+        rt.set_clipboard_snippet("Short snippet".to_string());
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert_eq!(store.snapshot.last_clipboard_snippet.as_deref(), Some("Short snippet"));
+            let snap = rt.snapshot();
+            assert_eq!(snap.last_clipboard_snippet.as_deref(), Some("Short snippet"));
         }
 
-        set_recording_active(true);
-        set_headphone_active(true);
+        rt.set_recording_active(true);
+        rt.set_headphone_active(true);
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(store.snapshot.audio.recording_active);
-            assert!(store.snapshot.audio.headphone_active);
+            let snap = rt.snapshot();
+            assert!(snap.audio.recording_active);
+            assert!(snap.audio.headphone_active);
         }
 
         // Disconnecting first client promotes second client and preserves active subsystems + snippet
-        assert!(!set_client_disconnected("sess-1"));
+        assert!(!rt.set_client_disconnected("sess-1"));
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(store.snapshot.connected);
-            assert_eq!(store.snapshot.connected_count, 1);
-            assert_eq!(store.snapshot.client.as_ref().unwrap().device_id, "dev-456");
-            assert!(store.snapshot.camera.active);
-            assert!(store.snapshot.audio.recording_active);
-            assert_eq!(store.snapshot.last_clipboard_snippet.as_deref(), Some("Short snippet"));
+            let snap = rt.snapshot();
+            assert!(snap.connected);
+            assert_eq!(snap.connected_count, 1);
+            assert_eq!(snap.client.as_ref().unwrap().device_id, "dev-456");
+            assert!(snap.camera.active);
+            assert!(snap.audio.recording_active);
+            assert_eq!(snap.last_clipboard_snippet.as_deref(), Some("Short snippet"));
         }
 
         // Disconnecting final client clears client, subsystems, and clipboard snippet
-        assert!(set_client_disconnected("sess-2"));
+        assert!(rt.set_client_disconnected("sess-2"));
         {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(!store.snapshot.connected);
-            assert_eq!(store.snapshot.connected_count, 0);
-            assert!(store.snapshot.client.is_none());
-            assert!(!store.snapshot.camera.active);
-            assert!(!store.snapshot.audio.recording_active);
-            assert!(store.snapshot.last_clipboard_snippet.is_none());
+            let snap = rt.snapshot();
+            assert!(!snap.connected);
+            assert_eq!(snap.connected_count, 0);
+            assert!(snap.client.is_none());
+            assert!(!snap.camera.active);
+            assert!(!snap.audio.recording_active);
+            assert!(snap.last_clipboard_snippet.is_none());
         }
 
         // Setting clipboard snippet while disconnected must not persist anything
-        set_clipboard_snippet("Secret while offline".to_string());
-        {
-            let store = RUNTIME_STATE.lock().unwrap();
-            assert!(store.snapshot.last_clipboard_snippet.is_none());
-        }
+        rt.set_clipboard_snippet("Secret while offline".to_string());
+        assert!(rt.snapshot().last_clipboard_snippet.is_none());
     }
 
     #[test]

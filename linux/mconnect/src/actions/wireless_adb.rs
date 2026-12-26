@@ -44,6 +44,7 @@ struct WirelessAdbController {
     state: WirelessAdbState,
     connected_serial: Option<String>,
     event_tx: Option<broadcast::Sender<WireMessage>>,
+    state_watch: Option<crate::channels::StateWatchers>,
     report_seq: u64,
     last_report_permission_granted: Option<bool>,
     last_report_enabled: Option<bool>,
@@ -57,6 +58,7 @@ impl Default for WirelessAdbController {
             state: WirelessAdbState::default(),
             connected_serial: None,
             event_tx: None,
+            state_watch: None,
             report_seq: 0,
             last_report_permission_granted: None,
             last_report_enabled: None,
@@ -71,9 +73,13 @@ static CONTROLLER: LazyLock<Arc<Mutex<WirelessAdbController>>> =
 
 static REPORT_NOTIFY: LazyLock<Notify> = LazyLock::new(Notify::new);
 
-pub async fn init(event_tx: broadcast::Sender<WireMessage>) {
+pub async fn init(
+    event_tx: broadcast::Sender<WireMessage>,
+    state_watch: crate::channels::StateWatchers,
+) {
     let mut ctrl = CONTROLLER.lock().await;
     ctrl.event_tx = Some(event_tx);
+    ctrl.state_watch = Some(state_watch);
     info!("Wireless ADB controller initialized (on-demand mDNS, zero idle polling)");
 }
 
@@ -484,10 +490,10 @@ async fn run_adb_command(args: &[&str]) -> Result<String, (&'static str, String)
 }
 
 async fn publish_state(next: WirelessAdbState) {
-    let event_tx = {
+    let state_watch = {
         let mut ctrl = CONTROLLER.lock().await;
         ctrl.state = next.clone();
-        ctrl.event_tx.clone()
+        ctrl.state_watch.clone()
     };
 
     runtime_state::set_wireless_adb_state(runtime_state::WirelessAdbRuntimeInfo {
@@ -498,16 +504,8 @@ async fn publish_state(next: WirelessAdbState) {
         message: next.message.clone(),
     });
 
-    if let Some(tx) = event_tx {
-        let msg = WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(json!({
-                "event_type": "adb_wireless_state",
-                "data": next,
-            })),
-        };
-        let _ = tx.send(msg);
+    if let Some(watch) = state_watch {
+        watch.publish_wireless_adb(next);
     }
 }
 

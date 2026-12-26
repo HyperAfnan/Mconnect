@@ -1,11 +1,50 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 22:17:20 IST (Completed **all of Tier 3 — Batches 12–15** `#42`, `#43`, `#46`, `#36`, `#41`, `#44`, `#39`, `#40`, `#90`, `#15`, `#54`; **all 46 bugs across Waves 1–3 cleared**, only 6 Tier 4 post-`v0.1.0` `[Arch]` issues remain)
+2026-12-26 23:05:00 IST (Completed **Tier 4 Batch B16** `#79`, `#82`, `#80`: unified control IPC + `watch`/`broadcast` split + `AppState`/`RuntimeState`, `server/` & `DeckConnectionManager.kt` decomposition, native `pipewire-rs` event monitor with manual-override preservation, and Android `compileSdk`/`targetSdk = 36` with edge-to-edge insets; only B17 `#77` & `#78` remain open)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, local `2e3b269`), Batch 11 (`#38`, `#45`, `#91`, local `7666f90`), Batch 12 (`#42`, `#43`, `#46`, local `6c5d227`), Batch 13 (`#36`, `#41`, `#44`, local `3d600ed`), Batch 14 (`#39`, `#40`, `#90`, local `d3748fd`), Batch 15 (`#15`, `#54`, local commit)**.
-> **Confirmed Open:** Remaining **6** post-`v0.1.0` architectural issues in Tier 4 (`#77`, `#78`, `#79`, `#80`, `#82`, `#84` — wait, `#84` already done! So check GitHub open list on next session: `#77`, `#78`, `#79`, `#80`, `#82`).
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), and Tier 4 Batch B16 (`#79`, `#82`, `#80`, uncommitted on top of `702d988`)**.
+> **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+
+## 🏗️ Session 2026-12-26 (88) [23:05 IST] — Completed Tier 4 Batch B16 (`#79`, `#82`, `#80`)
+
+**Current State:**
+- Implemented all 4 phases of the approved B16 plan in the working tree on top of `702d988` (`origin/main`), with **zero wire-protocol breaks** and full `mconnect-state.json` compatibility for `dux-plugin`:
+  1. **`#79` — Unified IPC, `watch`/`broadcast` Split & `AppState`/`RuntimeState`:**
+     - Added `linux/mconnect/src/channels.rs` (`StateWatchers`, `StateWatchReceivers`, `DaemonChannels`) splitting 7 continuous state streams (`system_metrics`, `obs_state`, `discord_vc_state`, `audio_routing_state`, `camera_state`, `screen_share_state`, `adb_wireless_state`) onto `tokio::sync::watch` while keeping discrete events on `broadcast::Sender<WireMessage>` with explicit `RecvError::Lagged` snapshot resync.
+     - Added `linux/mconnect/src/app_state.rs` (`AppState` owning `RuntimeState`, `DaemonChannels`, trust list, active pairing, rate limiter, and TLS state); converted `runtime_state.rs` to an explicit cloneable `RuntimeState` handle (keeping a temporary `OnceLock` bridge solely for unmigrated action internals).
+     - Extended `mconnect-control.sock` with `pair_start`, `pair_status`, `pair_cancel`, `devices_list`, `devices_revoke` (immediate `disconnect_tx` eviction), `devices_reload`, and `get_state`; routed `mconnect pair`, `pair --cancel`, `devices`, and `devices --revoke` through IPC (offline fallback retained for `devices`/`cancel`).
+     - Removed the 500ms `trusted_devices.toml` mtime poller and `active_pairing.json` file fallback from the daemon hot path.
+  2. **`#80` (Part A) — Module Decomposition:**
+     - Replaced `linux/mconnect/src/server.rs` (`1,967` LOC) with `linux/mconnect/src/server/{mod,control,auth,session,tests}.rs`.
+     - Extracted `RecordingChunkSync.kt` and `ConnectionMessageRouter.kt` out of `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` (`1,225` LOC → `~700` LOC) with full public API compatibility.
+  3. **`#82` — Native `pipewire-rs` Event Monitor:**
+     - Added `pipewire = "0.10.1"` (`libpipewire-0.3 1.6.12` + `clang` build deps) and `linux/mconnect/src/actions/pipewire_monitor.rs` using `MainLoopRc`/`ContextRc`/`CoreRc`/`RegistryRc` on a dedicated `mconnect-pw` thread with `2s → 30s` reconnect backoff.
+     - Monitors `Audio/Sink` nodes, `Audio/Device` `EnumRoute`/`Route` jack availability, `default.audio.sink` metadata, and Discord `Stream/Input/Audio` `recStream` nodes (replacing the 3s `pactl list source-outputs` check in `discord::detect_discord_state()` when connected).
+     - Rewrote `audio_router::run_audio_router_worker()` to react strictly to PipeWire graph changes (zero 5s polling) and track `last_seen_target_key` so manual default-sink overrides in `pavucontrol`/DMS are preserved until replug.
+  4. **`#80` (Part B) — Android `compileSdk`/`targetSdk = 36` & Edge-to-Edge:**
+     - Upgraded `android/app/build.gradle.kts` from SDK `34` → `36`.
+     - Added `enableEdgeToEdge()` with dark transparent system bars in `MainActivity.kt`, `.systemBarsPadding()` in `CameraBlackoutOverlay.kt`, `.navigationBarsPadding()` in `SystemMetricsSheet.kt`, and `.navigationBarsPadding().imePadding()` in `NotificationFilterSheet.kt`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **153 passed, 0 failed, 1 ignored** (`2.02s`; +7 new tests covering `StateWatchers`, `pair_start/status/cancel`, live IPC `devices_revoke`, broadcast `Lagged` resync, `should_auto_route_target`, and `pipewire_monitor`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`50.94s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service`: `ActiveState=active`, `MainPID=206509`, **`RSS=14,372 KiB` (`14.0 MiB`)**, `MemoryCurrent=14,032,896` B (`< 20 MB` target); native `pipewire-rs` monitor & event-driven router active, `realme RMX3868` auto-reconnected & authenticated over WSS in `16ms`.
+  - Live smoke checks: `mconnect devices --json`, `mconnect pair --json`, `mconnect pair --cancel --json`, `get_state` IPC (`status: ok connected: True paired: 1`), `mconnect-state.json` intact, **0 `pactl` processes running**.
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 48s** (all unit tests, R8, and `lintVitalRelease` passed; `app-release-unsigned.apk` = **`2.4M`**).
+- **Docs updated:** `docs/features/audio-routing.md`, `docs/development.md`.
+- **Commit/push status:** Uncommitted in working tree on top of `702d988`.
+
+**Next Steps:**
+1. Commit B16 cleanly (recommended: 4 commits or 1 feature commit closing `#79`, `#82`, `#80`) and push to `origin/main` when ready.
+2. Sign and visually smoke-test the API 36 R8 release APK on `realme RMX3868` (verify edge-to-edge top/bottom bars across Discovery, Pairing, Deck, Blackout overlay, and bottom sheets; test `MY_PACKAGE_REPLACED` FGS startup + live mic/camera/recording).
+3. Live-test 3.5mm jack / Bluetooth headset hotplug and manual sink override preservation with `pipewire-rs`.
+4. Plan final Tier 4 Batch B17 (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
+
+**Known Issues & Blockers:**
+- Action-module internal `LazyLock<Mutex<...>>` pools (`camera`, `clipboard`, `discord`, `notifications`, `obs`, `screen_share`, `wireless_adb`, `audio_router::ROUTER_STATE`) remain private to their modules; `AppState` now owns `RuntimeState`, `DaemonChannels`, trust, pairing, auth, and TLS state.
+- `pipewire-rs` requires `libpipewire-0.3` dev headers and `clang` at build time (runtime `pipewire` already in `packaging/aur/PKGBUILD`).
+- API 36 release APK is unit-tested, R8-shrunk, and lint-verified, awaiting signing and visual check on `realme RMX3868`.
 
 ## 🚀 Session 2026-12-26 (87) [22:17 IST] — Completed Tier 3 Batches 12–15 (`#42`, `#43`, `#46`, `#36`, `#41`, `#44`, `#39`, `#40`, `#90`, `#15`, `#54`)
 

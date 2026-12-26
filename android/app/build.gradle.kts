@@ -8,12 +8,12 @@ layout.buildDirectory.set(layout.projectDirectory.dir("build"))
 
 android {
     namespace = "dev.desx"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.desx"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 36
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
 

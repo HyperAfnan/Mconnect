@@ -1,0 +1,919 @@
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixStream};
+use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
+
+use crate::actions::obs::ObsState;
+use crate::app_state::AppState;
+use crate::channels::DaemonChannels;
+use crate::config::Config;
+use crate::identity::DeviceIdentity;
+use crate::pairing::{PairedDevice, PairingSession, TrustedDevices};
+use crate::protocol::{WireMessage, CURRENT_PROTOCOL_VERSION};
+use crate::runtime_state::RuntimeState;
+
+use super::control::handle_control_client;
+use super::session::{run_ws_session, ws_limits_for_clipboard, PRE_AUTH_MAX_TEXT_BYTES};
+use super::{is_trusted_peer_ip, DeckServer, MaybeTlsStream, ServerError};
+
+fn make_test_state(config: Config, config_dir: PathBuf, trusted: TrustedDevices) -> Arc<AppState> {
+    Arc::new(AppState::new(
+        Arc::new(DeviceIdentity::new()),
+        Arc::new(config),
+        config_dir,
+        RuntimeState::new(),
+        DaemonChannels::new(),
+        trusted,
+        None,
+        None,
+        None,
+    ))
+}
+
+#[tokio::test]
+async fn test_reload_trusted_devices_detects_revocation() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-server-test-{}", Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+
+    let trusted_path = temp_dir.join(TrustedDevices::FILE_NAME);
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-1".to_string(),
+        device_name: "Phone 1".to_string(),
+        auth_token: "tok-1".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-2".to_string(),
+        device_name: "Phone 2".to_string(),
+        auth_token: "tok-2".to_string(),
+        paired_at_unix_secs: 2000,
+    });
+    trusted.save(&trusted_path).unwrap();
+
+    let mtime = std::fs::metadata(&trusted_path).unwrap().modified().unwrap();
+    let state = make_test_state(Config::default(), temp_dir.clone(), trusted.clone());
+    *state.last_trusted_mtime.lock().await = Some(mtime);
+    let mut disconnect_rx = state.disconnect_tx().subscribe();
+
+    assert!(state.reload_trusted_if_modified().await.is_empty());
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    trusted.revoke("dev-1");
+    trusted.save(&trusted_path).unwrap();
+
+    let revoked = state.reload_trusted_if_modified().await;
+    assert_eq!(revoked, vec!["dev-1".to_string()]);
+    assert_eq!(disconnect_rx.try_recv().unwrap(), "dev-1");
+
+    let lock = state.trusted.lock().await;
+    assert!(!lock.is_trusted("dev-1", "tok-1"));
+    assert!(lock.is_trusted("dev-2", "tok-2"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_is_trusted_peer_ip() {
+    use std::str::FromStr;
+
+    assert!(is_trusted_peer_ip(&IpAddr::from_str("127.0.0.1").unwrap()));
+    assert!(is_trusted_peer_ip(&IpAddr::from_str("::1").unwrap()));
+    assert!(is_trusted_peer_ip(&IpAddr::from_str("10.0.0.1").unwrap()));
+    assert!(is_trusted_peer_ip(
+        &IpAddr::from_str("172.16.5.10").unwrap()
+    ));
+    assert!(is_trusted_peer_ip(
+        &IpAddr::from_str("192.168.1.100").unwrap()
+    ));
+    assert!(is_trusted_peer_ip(
+        &IpAddr::from_str("169.254.1.1").unwrap()
+    ));
+    assert!(!is_trusted_peer_ip(&IpAddr::from_str("8.8.8.8").unwrap()));
+    assert!(!is_trusted_peer_ip(&IpAddr::from_str("1.1.1.1").unwrap()));
+    assert!(!is_trusted_peer_ip(
+        &IpAddr::from_str("142.250.190.46").unwrap()
+    ));
+}
+
+#[tokio::test]
+async fn test_auth_rate_limiting_lockout() {
+    use std::str::FromStr;
+
+    let ip = IpAddr::from_str("192.168.1.55").unwrap();
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+
+    assert!(state.check_auth_allowed(&ip).await.is_ok());
+    for _ in 0..4 {
+        assert_eq!(state.record_auth_failure(ip).await, 0);
+    }
+    assert!(state.check_auth_allowed(&ip).await.is_ok());
+    assert_eq!(state.record_auth_failure(ip).await, 1000);
+    for _ in 5..9 {
+        state.record_auth_failure(ip).await;
+    }
+    assert_eq!(state.record_auth_failure(ip).await, 60_000);
+    assert!(state.check_auth_allowed(&ip).await.is_err());
+
+    state.record_auth_success(&ip).await;
+    assert!(state.check_auth_allowed(&ip).await.is_ok());
+}
+
+#[tokio::test]
+async fn test_pending_pairing_approval_and_denial_flow() {
+    use std::str::FromStr;
+
+    let ip = IpAddr::from_str("192.168.1.100").unwrap();
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+
+    let (req_id, rx) = state
+        .register_pending_pairing("dev-pixel-9".to_string(), "Pixel 9 Pro".to_string(), ip, 60)
+        .await;
+    let list = state.list_pending_pairings().await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["request_id"], req_id);
+    assert!(state.resolve_pending_pairing(&req_id, true).await);
+    assert!(rx.await.unwrap());
+    assert!(state.list_pending_pairings().await.is_empty());
+
+    let (req_id2, rx2) = state
+        .register_pending_pairing("dev-pixel-9".to_string(), "Pixel 9 Pro".to_string(), ip, 60)
+        .await;
+    assert!(state.resolve_pending_pairing(&req_id2, false).await);
+    assert!(!rx2.await.unwrap());
+}
+
+#[tokio::test]
+async fn test_multi_pending_pairing_resolution_preserves_remaining() {
+    use std::str::FromStr;
+
+    let ip = IpAddr::from_str("192.168.1.100").unwrap();
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+
+    let (req_id1, _rx1) = state
+        .register_pending_pairing("dev-1".to_string(), "Phone 1".to_string(), ip, 60)
+        .await;
+    let (req_id2, _rx2) = state
+        .register_pending_pairing("dev-2".to_string(), "Phone 2".to_string(), ip, 60)
+        .await;
+    assert_eq!(state.list_pending_pairings().await.len(), 2);
+
+    assert!(state.resolve_pending_pairing(&req_id1, true).await);
+    let remaining = state.list_pending_pairings().await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["device_id"], "dev-2");
+
+    assert_eq!(
+        state.resolve_first_pending_pairing(true).await,
+        Some(req_id2)
+    );
+    assert_eq!(state.list_pending_pairings().await.len(), 0);
+}
+
+#[test]
+fn test_ws_limits_for_clipboard() {
+    assert_eq!(
+        ws_limits_for_clipboard(true, 1_048_576),
+        (1_310_720, 1_310_720)
+    );
+    assert_eq!(ws_limits_for_clipboard(false, 1_048_576), (65_536, 65_536));
+    assert_eq!(ws_limits_for_clipboard(true, 0), (65_536, 65_536));
+    assert_eq!(
+        ws_limits_for_clipboard(true, 100 * 1024 * 1024),
+        (4 * 1024 * 1024, 4 * 1024 * 1024)
+    );
+}
+
+#[tokio::test]
+async fn test_ws_large_clipboard_error_keeps_session_and_preauth_is_capped() {
+    let mut config = Config::default();
+    config.clipboard.max_size_bytes = 32 * 1024;
+    let state = make_test_state(config, PathBuf::from("/tmp"), TrustedDevices::default());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = Some("test-device".to_string());
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "test-session",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    let cmd = serde_json::json!({
+        "type": "command",
+        "id": "clip-big-1",
+        "payload": {
+            "action": "clipboard_set",
+            "params": {
+                "text": "x".repeat(32 * 1024 + 1),
+                "timestamp": 1715421234567u64,
+            }
+        }
+    });
+    client
+        .send(Message::Text(cmd.to_string().into()))
+        .await
+        .unwrap();
+
+    let resp_msg = client
+        .next()
+        .await
+        .expect("expected result")
+        .expect("ws must stay open");
+    let resp_json: serde_json::Value =
+        serde_json::from_str(resp_msg.to_text().unwrap()).unwrap();
+    assert_eq!(resp_json["type"], "result");
+    assert_eq!(resp_json["id"], "clip-big-1");
+    assert_eq!(resp_json["payload"]["success"], false);
+    assert!(resp_json["payload"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("exceeds maximum size"));
+
+    let ping = serde_json::json!({ "type": "ping", "id": "p-1" });
+    client
+        .send(Message::Text(ping.to_string().into()))
+        .await
+        .unwrap();
+    let pong_msg = client
+        .next()
+        .await
+        .expect("expected pong")
+        .expect("ws must stay open");
+    let pong_json: serde_json::Value =
+        serde_json::from_str(pong_msg.to_text().unwrap()).unwrap();
+    assert_eq!(pong_json["type"], "pong");
+    assert_eq!(pong_json["id"], "p-1");
+
+    let _ = client.close(None).await;
+    server_task.await.unwrap();
+
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let server_state2 = Arc::clone(&state);
+    let server_task2 = tokio::spawn(async move {
+        let (stream, peer) = listener2.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state2,
+            "test-session-2",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut unauth_client, _) = tokio_tungstenite::connect_async(format!("ws://{addr2}"))
+        .await
+        .unwrap();
+    unauth_client
+        .send(Message::Text(
+            "a".repeat(PRE_AUTH_MAX_TEXT_BYTES + 1024).into(),
+        ))
+        .await
+        .unwrap();
+
+    let err_msg = unauth_client
+        .next()
+        .await
+        .expect("expected auth_error")
+        .expect("valid ws message");
+    let err_json: serde_json::Value =
+        serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+    assert_eq!(err_json["type"], "auth_error");
+    assert_eq!(err_json["payload"]["code"], "PAYLOAD_TOO_LARGE");
+
+    server_task2.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_bind_fails_closed_when_tls_identity_is_invalid() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-tls-fail-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    std::fs::create_dir(temp_dir.join(crate::tls::CERT_FILE_NAME)).unwrap();
+    std::fs::create_dir(temp_dir.join(crate::tls::KEY_FILE_NAME)).unwrap();
+
+    let mut config = Config::default();
+    config.server.tls_enabled = true;
+    config.server.bind_address = "127.0.0.1".to_string();
+    config.server.port = 0;
+
+    let res = DeckServer::bind(
+        Arc::new(config),
+        Arc::new(DeviceIdentity::new()),
+        temp_dir.clone(),
+        RuntimeState::new(),
+    )
+    .await;
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    assert!(
+        matches!(res, Err(ServerError::Tls(_))),
+        "expected ServerError::Tls when TLS identity cannot be loaded"
+    );
+}
+
+#[tokio::test]
+async fn test_malformed_unauth_json_and_payloads_return_auth_error_close_and_rate_limit() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+
+    let bad_messages = vec![
+        "{not-json".to_string(),
+        serde_json::json!({ "type": "pair_request", "id": "pr-1" }).to_string(),
+        serde_json::json!({ "type": "pair_request", "id": "pr-2", "payload": { "bad": 1 } })
+            .to_string(),
+        serde_json::json!({ "type": "hello", "id": "h-1" }).to_string(),
+        serde_json::json!({ "type": "hello", "id": "h-2", "payload": { "protocol_version": "wrong" } }).to_string(),
+    ];
+
+    for (idx, raw) in bad_messages.into_iter().enumerate() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let (stream, peer) = listener.accept().await.unwrap();
+            let mut auth_id = None;
+            let _ = run_ws_session(
+                MaybeTlsStream::Plain(stream),
+                peer,
+                server_state,
+                "test-session",
+                &mut auth_id,
+            )
+            .await;
+        });
+
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+            .await
+            .unwrap();
+        client.send(Message::Text(raw.into())).await.unwrap();
+
+        let err_msg = client
+            .next()
+            .await
+            .unwrap_or_else(|| panic!("case {idx}: expected auth_error"))
+            .unwrap_or_else(|e| panic!("case {idx}: expected valid ws msg, got {e}"));
+        let err_json: serde_json::Value =
+            serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+        assert_eq!(err_json["type"], "auth_error", "case {idx}: {err_json}");
+        assert_eq!(
+            err_json["payload"]["code"], "INVALID_PAYLOAD",
+            "case {idx}: {err_json}"
+        );
+
+        match client.next().await {
+            None | Some(Ok(Message::Close(_))) => {}
+            other => panic!("case {idx}: expected socket close, got {other:?}"),
+        }
+
+        server_task.await.unwrap();
+    }
+
+    let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+    let failures = state.auth_failures.lock().await;
+    assert_eq!(failures.get(&loopback).map(|(c, _)| *c), Some(5));
+}
+
+#[tokio::test]
+async fn test_denied_pairing_sends_auth_error_and_closes_socket() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-deny-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let mut config = Config::default();
+    config.security.require_approval = true;
+    config.security.pairing_timeout_secs = 2;
+
+    let state = make_test_state(config, temp_dir.clone(), TrustedDevices::default());
+    let session = PairingSession::new(
+        "127.0.0.1:0".to_string(),
+        Uuid::new_v4(),
+        "daemon-test".to_string(),
+        60,
+        None,
+    );
+    let token = session.payload.pairing_token.clone();
+    *state.active_pairing.lock().await = Some(session);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "test-session",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let deny_state = Arc::clone(&state);
+    let deny_task = tokio::spawn(async move {
+        for _ in 0..50 {
+            if deny_state
+                .resolve_first_pending_pairing(false)
+                .await
+                .is_some()
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    let req = serde_json::json!({
+        "type": "pair_request",
+        "id": "pr-deny-1",
+        "payload": {
+            "pairing_token": token,
+            "device_id": "dev-deny",
+            "device_name": "Test Phone"
+        }
+    });
+    client
+        .send(Message::Text(req.to_string().into()))
+        .await
+        .unwrap();
+
+    let reply = client
+        .next()
+        .await
+        .expect("expected auth_error")
+        .expect("valid ws frame");
+    let reply_json: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+    assert_eq!(reply_json["type"], "auth_error");
+    assert_eq!(reply_json["payload"]["code"], "PAIRING_DENIED");
+
+    match client.next().await {
+        None | Some(Ok(Message::Close(_))) => {}
+        other => panic!("expected socket close after PAIRING_DENIED, got {other:?}"),
+    }
+
+    assert!(deny_task.await.unwrap());
+    server_task.await.unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_event_rx_subscribed_only_after_auth() {
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-auth".to_string(),
+        device_name: "Auth Phone".to_string(),
+        auth_token: "tok-auth".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+
+    let temp_dir =
+        std::env::temp_dir().join(format!("mconnect-event-gate-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let state = make_test_state(Config::default(), temp_dir.clone(), trusted);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "test-session",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(state.event_tx().receiver_count(), 0);
+    assert!(!state.state_watch().has_subscribers());
+
+    let hello = serde_json::json!({
+        "type": "hello",
+        "id": "h-auth",
+        "payload": {
+            "protocol_version": CURRENT_PROTOCOL_VERSION,
+            "device_id": "dev-auth",
+            "client_name": "Auth Phone",
+            "auth_token": "tok-auth"
+        }
+    });
+    client
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let welcome = client
+        .next()
+        .await
+        .expect("expected welcome")
+        .expect("valid ws frame");
+    let welcome_json: serde_json::Value = serde_json::from_str(welcome.to_text().unwrap()).unwrap();
+    assert_eq!(welcome_json["type"], "welcome");
+    assert_eq!(state.event_tx().receiver_count(), 1);
+    assert!(state.state_watch().has_subscribers());
+
+    let evt = WireMessage {
+        msg_type: "event".to_string(),
+        id: None,
+        payload: Some(serde_json::json!({ "event_type": "test_event", "data": { "ok": true } })),
+    };
+    state.event_tx().send(evt).unwrap();
+    let rx_msg = client
+        .next()
+        .await
+        .expect("expected event")
+        .expect("valid ws frame");
+    let rx_json: serde_json::Value = serde_json::from_str(rx_msg.to_text().unwrap()).unwrap();
+    assert_eq!(rx_json["type"], "event");
+    assert_eq!(rx_json["payload"]["event_type"], "test_event");
+
+    let _ = client.close(None).await;
+    server_task.await.unwrap();
+    assert_eq!(state.event_tx().receiver_count(), 0);
+    assert!(!state.state_watch().has_subscribers());
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_unauth_ping_rejected_and_closes_socket() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "test-session",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    let ping = serde_json::json!({ "type": "ping", "id": "p-unauth" });
+    client
+        .send(Message::Text(ping.to_string().into()))
+        .await
+        .unwrap();
+
+    let err_msg = client
+        .next()
+        .await
+        .expect("expected auth_error")
+        .expect("valid ws frame");
+    let err_json: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+    assert_eq!(err_json["type"], "auth_error");
+    assert_eq!(err_json["payload"]["code"], "UNAUTHORIZED");
+
+    match client.next().await {
+        None | Some(Ok(Message::Close(_))) => {}
+        other => panic!("expected socket close after unauth ping, got {other:?}"),
+    }
+
+    server_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_reload_trusted_devices_keeps_old_mtime_on_parse_failure() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-mtime-test-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let trusted_path = temp_dir.join(TrustedDevices::FILE_NAME);
+
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-keep".to_string(),
+        device_name: "Keep Phone".to_string(),
+        auth_token: "tok-keep".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+    trusted.save(&trusted_path).unwrap();
+    let initial_mtime = std::fs::metadata(&trusted_path).unwrap().modified().unwrap();
+
+    let state = make_test_state(Config::default(), temp_dir.clone(), trusted);
+    *state.last_trusted_mtime.lock().await = Some(initial_mtime);
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    std::fs::write(&trusted_path, "this is not valid toml = [[[").unwrap();
+    assert!(state.reload_trusted_if_modified().await.is_empty());
+    assert_eq!(*state.last_trusted_mtime.lock().await, Some(initial_mtime));
+    assert!(state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+
+    TrustedDevices::default().save(&trusted_path).unwrap();
+    let revoked2 = state.reload_trusted_if_modified().await;
+    assert_eq!(revoked2, vec!["dev-keep".to_string()]);
+    assert!(!state.trusted.lock().await.is_trusted("dev-keep", "tok-keep"));
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_control_socket_rejects_invalid_json_and_times_out() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+    let (server_stream, client_stream) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle_control_client(
+        server_stream,
+        Arc::clone(&state),
+        Duration::from_millis(120),
+    ));
+
+    let (reader, mut writer) = client_stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    writer.write_all(b"{bad json\n").await.unwrap();
+    let err_line = lines.next_line().await.unwrap().expect("expected error line");
+    let err_json: serde_json::Value = serde_json::from_str(&err_line).unwrap();
+    assert_eq!(err_json["status"], "error");
+    assert_eq!(err_json["message"], "Invalid JSON request");
+
+    writer
+        .write_all(b"{\"action\":\"list_pending\"}\n")
+        .await
+        .unwrap();
+    let ok_line = lines.next_line().await.unwrap().expect("expected ok line");
+    let ok_json: serde_json::Value = serde_json::from_str(&ok_line).unwrap();
+    assert_eq!(ok_json["status"], "ok");
+
+    let timeout_line = lines
+        .next_line()
+        .await
+        .unwrap()
+        .expect("expected timeout line");
+    let timeout_json: serde_json::Value = serde_json::from_str(&timeout_line).unwrap();
+    assert_eq!(timeout_json["status"], "error");
+    assert_eq!(timeout_json["message"], "Read timeout");
+    assert!(lines.next_line().await.unwrap().is_none());
+
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_control_socket_pair_start_status_cancel() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+    let (server_stream, client_stream) = UnixStream::pair().unwrap();
+    let task = tokio::spawn(handle_control_client(
+        server_stream,
+        Arc::clone(&state),
+        Duration::from_secs(2),
+    ));
+
+    let (reader, mut writer) = client_stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    writer
+        .write_all(b"{\"action\":\"pair_start\",\"timeout_secs\":60}\n")
+        .await
+        .unwrap();
+    let start: serde_json::Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(start["status"], "ok");
+    assert!(!start["pairing_token"].as_str().unwrap_or("").is_empty());
+
+    writer
+        .write_all(b"{\"action\":\"pair_status\"}\n")
+        .await
+        .unwrap();
+    let status: serde_json::Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(status["active"], true);
+    assert!(status["active_pairing"].get("pairing_token").is_none());
+
+    writer
+        .write_all(b"{\"action\":\"pair_cancel\"}\n")
+        .await
+        .unwrap();
+    let cancel: serde_json::Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(cancel["status"], "ok");
+    assert!(state.active_pairing.lock().await.is_none());
+
+    drop(writer);
+    task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_control_socket_devices_revoke_disconnects_live_session() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-ipc-revoke-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-live".to_string(),
+        device_name: "Live Phone".to_string(),
+        auth_token: "tok-live".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+    let state = make_test_state(Config::default(), temp_dir.clone(), trusted);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_state = Arc::clone(&state);
+    let ws_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = Some("dev-live".to_string());
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            ws_state,
+            "sess-live",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut ws_client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let (ctrl_server, ctrl_client) = UnixStream::pair().unwrap();
+    let ctrl_task = tokio::spawn(handle_control_client(
+        ctrl_server,
+        Arc::clone(&state),
+        Duration::from_secs(2),
+    ));
+    let (reader, mut writer) = ctrl_client.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    writer
+        .write_all(b"{\"action\":\"devices_revoke\",\"device_id\":\"dev-live\"}\n")
+        .await
+        .unwrap();
+    let revoke: serde_json::Value =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(revoke["status"], "ok");
+    assert_eq!(revoke["success"], true);
+
+    let err_msg = tokio::time::timeout(Duration::from_secs(2), ws_client.next())
+        .await
+        .expect("revoked WS client should disconnect immediately")
+        .expect("expected REVOKED frame")
+        .expect("valid WS frame");
+    let err_json: serde_json::Value = serde_json::from_str(err_msg.to_text().unwrap()).unwrap();
+    assert_eq!(err_json["type"], "auth_error");
+    assert_eq!(err_json["payload"]["code"], "REVOKED");
+
+    drop(writer);
+    ctrl_task.await.unwrap();
+    ws_task.await.unwrap();
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_ws_session_recovers_state_after_broadcast_lag() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+    state.state_watch().publish_obs(ObsState {
+        is_running: true,
+        current_scene: Some("ResyncScene".to_string()),
+        ..Default::default()
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let ws_state = Arc::clone(&state);
+    let ws_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = Some("dev-lag".to_string());
+        let _ = run_ws_session(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            ws_state,
+            "sess-lag",
+            &mut auth_id,
+        )
+        .await;
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+
+    // Consume initial snapshot flushed on session entry
+    let initial = client.next().await.unwrap().unwrap();
+    let init_json: serde_json::Value = serde_json::from_str(initial.to_text().unwrap()).unwrap();
+    assert_eq!(init_json["payload"]["event_type"], "obs_state");
+
+    // Overflow the 64-slot broadcast ring to trigger RecvError::Lagged
+    for i in 0..100 {
+        let _ = state.event_tx().send(WireMessage {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(serde_json::json!({ "event_type": "burst", "data": { "i": i } })),
+        });
+    }
+
+    let mut saw_obs_resync = false;
+    for _ in 0..110 {
+        if let Ok(Some(Ok(msg))) =
+            tokio::time::timeout(Duration::from_millis(500), client.next()).await
+        {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(msg.to_text().unwrap()) {
+                if json["payload"]["event_type"] == "obs_state"
+                    && json["payload"]["data"]["current_scene"] == "ResyncScene"
+                {
+                    saw_obs_resync = true;
+                    break;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    assert!(saw_obs_resync, "expected watch snapshot resync after broadcast lag");
+
+    let _ = client.close(None).await;
+    ws_task.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_clipboard_get_returns_structured_data() {
+    let result = WireMessage::command_result_with_data(
+        Some("clip-get-1".to_string()),
+        "clipboard_get",
+        true,
+        "Clipboard retrieved",
+        Some(serde_json::json!({ "text": "hello", "timestamp": 1715421235000u64 })),
+    );
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(json["type"], "result");
+    assert_eq!(json["id"], "clip-get-1");
+    assert_eq!(json["payload"]["action"], "clipboard_get");
+    assert_eq!(json["payload"]["success"], true);
+    assert_eq!(json["payload"]["message"], "Clipboard retrieved");
+    assert_eq!(json["payload"]["data"]["text"], "hello");
+    assert_eq!(json["payload"]["data"]["timestamp"], 1715421235000u64);
+
+    let without_data = WireMessage::command_result(
+        Some("cmd-1".to_string()),
+        "audio_mute_toggle",
+        true,
+        "Toggled",
+    );
+    let json_plain = serde_json::to_value(&without_data).unwrap();
+    assert!(json_plain["payload"].get("data").is_none());
+}

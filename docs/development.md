@@ -15,8 +15,8 @@ This document details the toolchain requirements, repository structure, build in
 
 | Component | Minimum Version | Notes |
 |---|---|---|
-| **Rust** | 1.85+ (Edition 2024) | Required for `mconnect` daemon. Uses Tokio, ThinLTO, and stripped symbols. |
-| **Android SDK / JDK** | JDK 17, SDK 34 (UpsideDownCake) | `minSdk 26` (Android 8.0), `targetSdk 34` (Android 14). Uses Kotlin 2.0 Compose compiler. |
+| **Rust** | 1.85+ (Edition 2024) | Required for `mconnect` daemon. Uses Tokio, ThinLTO, and stripped symbols. Requires `libpipewire-0.3` headers and `clang` at build time (`pipewire-rs` bindgen). |
+| **Android SDK / JDK** | JDK 17, SDK 36 | `minSdk 26` (Android 8.0), `targetSdk 36` (Android 16), edge-to-edge enabled. Uses Kotlin 2.0 Compose compiler. |
 | **Gradle** | 8.7+ (Wrapper included) | Configured in `android/gradle/libs.versions.toml`. |
 | **Dux Shell / Qt** | DMS 2.1.0+, Qt 6.6+ | Quickshell QML runtime for `dux-plugin/`. |
 | **Arch Linux Tools** | Linux 6.6+, PipeWire 1.0+, V4L2loopback | `wireplumber`, `pactl`, `wl-clipboard`, `v4l2loopback`. |
