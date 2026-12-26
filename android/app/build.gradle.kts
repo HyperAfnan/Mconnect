@@ -71,7 +71,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.service)
-    implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.datastore)
+    implementation(libs.tink.android)
     implementation(libs.androidx.work.runtime.ktx)
 
     val composeBom = platform(libs.compose.bom)

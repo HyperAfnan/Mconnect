@@ -80,7 +80,7 @@ class AutoConnectCoordinator(
      * [PairedDeck.lastKnownEndpoint] if discovery did not resolve within [graceDelayMs].
      */
     fun attemptDirectReconnect(graceDelayMs: Long = DEFAULT_DISCOVERY_GRACE_MS) {
-        if (pairingManager.getPairedDecks().isEmpty()) return
+        if (pairingManager.isLoaded.value && pairingManager.getPairedDecks().isEmpty()) return
         if (connectionManager.isUserDisconnected) return
 
         val initialStatus = connectionManager.status.value
@@ -96,6 +96,9 @@ class AutoConnectCoordinator(
 
         directReconnectJob?.cancel()
         directReconnectJob = scope.launch {
+            val loadedState = pairingManager.awaitLoaded()
+            if (loadedState.pairedDecks.isEmpty()) return@launch
+
             if (graceDelayMs > 0L) {
                 delay(graceDelayMs)
             }

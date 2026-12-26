@@ -4,7 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import dev.desx.DesxApp
 import dev.desx.pairing.PairingManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -14,23 +19,34 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        val hasPairedDecks = runCatching {
-            PairingManager(context.applicationContext).getPairedDecks().isNotEmpty()
-        }.getOrDefault(false)
+        val appContext = context.applicationContext
+        val pendingResult = goAsync()
+        receiverScope.launch {
+            try {
+                val pairingManager = (appContext as? DesxApp)?.session?.pairingManager
+                    ?: PairingManager(appContext)
+                val hasPairedDecks = runCatching {
+                    pairingManager.awaitLoaded().pairedDecks.isNotEmpty()
+                }.getOrDefault(false)
 
-        if (!hasPairedDecks) {
-            Log.d(TAG, "No paired decks found on $action; skipping auto-connect")
-            return
+                if (!hasPairedDecks) {
+                    Log.d(TAG, "No paired decks found on $action; skipping auto-connect")
+                    return@launch
+                }
+
+                Log.i(TAG, "Received $action; scheduling background reconnect worker")
+                ReconnectWorker.schedule(appContext)
+                ReconnectWorker.enqueueNow(appContext)
+                runCatching { DeckService.ensureStarted(appContext) }
+                    .onFailure { Log.w(TAG, "Foreground service start refused on $action", it) }
+            } finally {
+                pendingResult.finish()
+            }
         }
-
-        Log.i(TAG, "Received $action; scheduling background reconnect worker")
-        ReconnectWorker.schedule(context.applicationContext)
-        ReconnectWorker.enqueueNow(context.applicationContext)
-        runCatching { DeckService.ensureStarted(context.applicationContext) }
-            .onFailure { Log.w(TAG, "Foreground service start refused on $action", it) }
     }
 
     companion object {
         private const val TAG = "BootReceiver"
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

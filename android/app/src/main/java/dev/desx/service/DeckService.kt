@@ -253,17 +253,19 @@ class DeckService : LifecycleService() {
 
             null -> {
                 promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
-                if (!session.connectionManager.isUserDisconnected &&
-                    session.pairingManager.getPairedDecks().isNotEmpty()
-                ) {
-                    session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
+                serviceScope.launch {
+                    if (!session.connectionManager.isUserDisconnected &&
+                        session.pairingManager.awaitLoaded().pairedDecks.isNotEmpty()
+                    ) {
+                        session.autoConnectCoordinator.attemptDirectReconnect(graceDelayMs = 0L)
+                    }
                 }
             }
 
             else -> promoteForeground(mic = session.isMicLive.value, cam = session.isCameraLive.value)
         }
         return if (session.connectionManager.isUserDisconnected ||
-            session.pairingManager.getPairedDecks().isEmpty()
+            (session.pairingManager.isLoaded.value && session.pairingManager.getPairedDecks().isEmpty())
         ) {
             START_NOT_STICKY
         } else {
@@ -297,7 +299,8 @@ class DeckService : LifecycleService() {
                         !state.cam &&
                         !proj &&
                         (session.connectionManager.isUserDisconnected ||
-                            session.pairingManager.getPairedDecks().isEmpty())
+                            (session.pairingManager.isLoaded.value &&
+                                session.pairingManager.getPairedDecks().isEmpty()))
                     if (shouldStop) {
                         stopSelf()
                     }

@@ -1,17 +1,23 @@
 package dev.desx.pairing
 
 import android.content.Context
-import android.content.SharedPreferences
+import android.os.Build
 import android.util.Log
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.dataStoreFile
 import dev.desx.model.DiscoveredDeck
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import java.util.UUID
 
 @Serializable
@@ -29,134 +35,161 @@ class PairingManager(context: Context) {
     companion object {
         private const val TAG = "PairingManager"
         private const val LEGACY_PREFS_NAME = "desx_pairing_prefs"
-        private const val SECURE_PREFS_NAME = "desx_secure_pairing_prefs"
-        private const val KEY_PAIRED_DECKS = "paired_decks"
-        private const val KEY_CLIENT_DEVICE_ID = "client_device_id"
+        private const val LEGACY_SECURE_PREFS_NAME = "desx_secure_pairing_prefs"
+        private const val DATASTORE_FILE_NAME = TinkAeadManager.DEFAULT_DATASTORE_FILE
+
+        private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var sharedDataStore: DataStore<PairingStoreState>? = null
+
+        @Volatile
+        private var sharedAeadManager: TinkAeadManager? = null
+
+        private fun getOrCreateDataStore(appContext: Context): DataStore<PairingStoreState> {
+            sharedDataStore?.let { return it }
+            synchronized(this) {
+                sharedDataStore?.let { return it }
+                val aeadManager = TinkAeadManager(appContext, DATASTORE_FILE_NAME)
+                sharedAeadManager = aeadManager
+                val created = DataStoreFactory.create(
+                    serializer = EncryptedPairingSerializer(
+                        aeadProvider = { aeadManager.getOrCreateAead() }
+                    ),
+                    corruptionHandler = ReplaceFileCorruptionHandler { ex ->
+                        Log.w(TAG, "Pairing DataStore corrupted; resetting encrypted store", ex)
+                        aeadManager.resetCorruptedKeysetAndStore()
+                        PairingStoreState()
+                    },
+                    scope = storeScope,
+                    produceFile = { appContext.dataStoreFile(DATASTORE_FILE_NAME) }
+                )
+                sharedDataStore = created
+                return created
+            }
+        }
     }
 
-    private val prefs: SharedPreferences = createEncryptedPrefs(context)
-    private val json = Json { ignoreUnknownKeys = true }
+    private val appContext: Context = context.applicationContext
+    private val dataStore: DataStore<PairingStoreState> = getOrCreateDataStore(appContext)
+
+    private val _storeState = MutableStateFlow(PairingStoreState())
+    val storeState: StateFlow<PairingStoreState> = _storeState.asStateFlow()
 
     private val _pairedDaemonIds = MutableStateFlow<Set<String>>(emptySet())
     val pairedDaemonIds: StateFlow<Set<String>> = _pairedDaemonIds.asStateFlow()
-    private var cachedDecks: List<PairedDeck>? = null
+
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
+    private val loadedDeferred = CompletableDeferred<PairingStoreState>()
+
+    @Volatile
+    private var optimisticClientDeviceId: String? = null
 
     init {
-        loadCachedDecks()
-    }
-
-    private fun loadCachedDecks(): List<PairedDeck> {
-        val raw = prefs.getString(KEY_PAIRED_DECKS, null)
-        val list = if (raw != null) {
-            try {
-                json.decodeFromString<List<PairedDeck>>(raw)
-            } catch (e: Exception) {
-                emptyList()
-            }
-        } else {
-            emptyList()
-        }
-        val withCert = list.filter { !it.certFingerprintSha256.isNullOrBlank() }
-        var sanitizedEndpoints = 0
-        val valid = withCert.map { deck ->
-            if (deck.lastKnownEndpoint.isNotBlank() && !DiscoveredDeck.isValidEndpoint(deck.lastKnownEndpoint)) {
-                sanitizedEndpoints++
-                deck.copy(lastKnownEndpoint = "")
-            } else {
-                deck
-            }
-        }
-        if (withCert.size != list.size || sanitizedEndpoints > 0) {
-            if (withCert.size != list.size) {
-                Log.w(TAG, "Purged ${list.size - withCert.size} legacy paired decks missing certificate fingerprints")
-            }
-            if (sanitizedEndpoints > 0) {
-                Log.w(TAG, "Cleared $sanitizedEndpoints malformed stored endpoints; will refresh via discovery")
-            }
-            val serialized = json.encodeToString(valid)
-            prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
-        }
-        cachedDecks = valid
-        _pairedDaemonIds.value = valid.map { it.daemonId }.toSet()
-        return valid
-    }
-
-    private fun createEncryptedPrefs(context: Context): SharedPreferences {
-        return try {
-            initEncryptedSharedPreferences(context)
-        } catch (e: Exception) {
-            Log.w(TAG, "Hardware Keystore / EncryptedSharedPreferences error; attempting self-healing recovery", e)
-            try {
-                // Delete corrupted or unreadable preferences file and retry
-                deleteCorruptedSecurePrefs(context)
-                initEncryptedSharedPreferences(context)
-            } catch (recoveryException: Exception) {
-                Log.e(TAG, "Critical: Secure Keystore unavailable. Refusing to store pairing tokens in plaintext.", recoveryException)
-                throw SecurityException("Hardware Keystore is unavailable or corrupted; refusing plaintext credential fallback", recoveryException)
-            }
+        storeScope.launch {
+            loadAndSanitizeInitialState()
         }
     }
 
-    private fun initEncryptedSharedPreferences(context: Context): SharedPreferences {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        val secure = EncryptedSharedPreferences.create(
-            context,
-            SECURE_PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-        migrateLegacyPrefsIfPresent(context, secure)
-        return secure
-    }
-
-    private fun deleteCorruptedSecurePrefs(context: Context) {
+    private suspend fun loadAndSanitizeInitialState() {
         try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
-                context.deleteSharedPreferences(SECURE_PREFS_NAME)
-            } else {
-                context.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+            deleteLegacySharedPrefsIfPresent()
+            val raw = dataStore.data.first()
+            val sanitized = sanitizePairingState(raw)
+            if (sanitized.purgedMissingCertCount > 0) {
+                Log.w(TAG, "Purged ${sanitized.purgedMissingCertCount} legacy paired decks missing certificate fingerprints")
             }
+            if (sanitized.clearedInvalidEndpointCount > 0) {
+                Log.w(TAG, "Cleared ${sanitized.clearedInvalidEndpointCount} malformed stored endpoints; will refresh via discovery")
+            }
+
+            var effective = sanitized.state
+            val needsPersist = sanitized.purgedMissingCertCount > 0 ||
+                sanitized.clearedInvalidEndpointCount > 0 ||
+                effective.clientDeviceId.isBlank()
+
+            if (effective.clientDeviceId.isBlank()) {
+                val generatedId = optimisticClientDeviceId ?: UUID.randomUUID().toString()
+                optimisticClientDeviceId = generatedId
+                effective = effective.copy(clientDeviceId = generatedId)
+            }
+
+            if (needsPersist) {
+                val updated = dataStore.updateData { current ->
+                    val curSanitized = sanitizePairingState(current).state
+                    if (curSanitized.clientDeviceId.isBlank()) {
+                        curSanitized.copy(clientDeviceId = effective.clientDeviceId)
+                    } else {
+                        curSanitized
+                    }
+                }
+                effective = updated
+            }
+
+            applyState(effective)
+            _isLoaded.value = true
+            loadedDeferred.complete(effective)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to delete corrupted secure shared preferences file", e)
+            Log.e(TAG, "Failed to initialize encrypted DataStore pairing state", e)
+            val fallback = _storeState.value
+            _isLoaded.value = true
+            loadedDeferred.complete(fallback)
         }
     }
 
-    private fun migrateLegacyPrefsIfPresent(context: Context, securePrefs: SharedPreferences) {
-        try {
-            val legacy = context.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-            val legacyDecks = legacy.getString(KEY_PAIRED_DECKS, null)
-            val legacyClientId = legacy.getString(KEY_CLIENT_DEVICE_ID, null)
-
-            if (legacyDecks != null && !securePrefs.contains(KEY_PAIRED_DECKS)) {
-                securePrefs.edit().putString(KEY_PAIRED_DECKS, legacyDecks).apply()
+    private fun deleteLegacySharedPrefsIfPresent() {
+        listOf(LEGACY_PREFS_NAME, LEGACY_SECURE_PREFS_NAME).forEach { name ->
+            runCatching {
+                val exists = appContext.getSharedPreferences(name, Context.MODE_PRIVATE).all.isNotEmpty()
+                if (exists) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        appContext.deleteSharedPreferences(name)
+                    } else {
+                        appContext.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+                    }
+                    Log.i(TAG, "Removed legacy SharedPreferences '$name' after migrating to encrypted DataStore")
+                }
+            }.onFailure {
+                Log.w(TAG, "Could not remove legacy SharedPreferences '$name'", it)
             }
-            if (legacyClientId != null && !securePrefs.contains(KEY_CLIENT_DEVICE_ID)) {
-                securePrefs.edit().putString(KEY_CLIENT_DEVICE_ID, legacyClientId).apply()
-            }
-            if (legacy.all.isNotEmpty()) {
-                legacy.edit().clear().apply()
-                Log.i(TAG, "Successfully migrated legacy plaintext pairing tokens to EncryptedSharedPreferences and wiped plaintext prefs")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to migrate legacy prefs", e)
         }
     }
+
+    private fun applyState(state: PairingStoreState) {
+        _storeState.value = state
+        _pairedDaemonIds.value = state.pairedDecks.map { it.daemonId }.toSet()
+    }
+
+    /** Suspends until the initial encrypted DataStore load finishes on Dispatchers.IO. */
+    suspend fun awaitLoaded(): PairingStoreState = loadedDeferred.await()
 
     val clientDeviceId: String
         get() {
-            var id = prefs.getString(KEY_CLIENT_DEVICE_ID, null)
-            if (id == null) {
-                id = UUID.randomUUID().toString()
-                prefs.edit().putString(KEY_CLIENT_DEVICE_ID, id).apply()
+            val current = _storeState.value.clientDeviceId
+            if (current.isNotBlank()) return current
+            val generated = optimisticClientDeviceId ?: synchronized(this) {
+                optimisticClientDeviceId ?: UUID.randomUUID().toString().also {
+                    optimisticClientDeviceId = it
+                }
             }
-            return id
+            storeScope.launch {
+                runCatching {
+                    val persisted = dataStore.updateData { state ->
+                        if (state.clientDeviceId.isNotBlank()) state
+                        else state.copy(clientDeviceId = generated)
+                    }
+                    applyState(persisted)
+                }.onFailure {
+                    Log.e(TAG, "Failed to persist generated clientDeviceId", it)
+                }
+            }
+            return generated
         }
 
     fun getPairedDecks(): List<PairedDeck> {
-        return cachedDecks ?: loadCachedDecks()
+        return _storeState.value.pairedDecks
     }
 
     fun getPairedDaemonIds(): Set<String> {
@@ -164,37 +197,46 @@ class PairingManager(context: Context) {
     }
 
     fun savePairing(payload: QrPayload, permanentToken: String = payload.pairingToken) {
-        val current = getPairedDecks().toMutableList()
-        current.removeAll { it.daemonId == payload.daemonId }
-        current.add(
-            PairedDeck(
-                daemonId = payload.daemonId,
-                deviceName = payload.deviceName,
-                lastKnownEndpoint = payload.endpoint,
-                authToken = permanentToken,
-                certFingerprintSha256 = payload.certFingerprintSha256
-            )
+        val newDeck = PairedDeck(
+            daemonId = payload.daemonId,
+            deviceName = payload.deviceName,
+            lastKnownEndpoint = payload.endpoint,
+            authToken = permanentToken,
+            certFingerprintSha256 = payload.certFingerprintSha256
         )
-        cachedDecks = current
-        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
-        val serialized = json.encodeToString(current)
-        prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
+        val optimistic = _storeState.value.pairedDecks.filterNot { it.daemonId == newDeck.daemonId } + newDeck
+        applyState(_storeState.value.copy(pairedDecks = optimistic))
+        storeScope.launch {
+            runCatching {
+                val updated = dataStore.updateData { state ->
+                    val nextDecks = state.pairedDecks.filterNot { it.daemonId == newDeck.daemonId } + newDeck
+                    state.copy(pairedDecks = nextDecks)
+                }
+                applyState(updated)
+            }.onFailure {
+                Log.e(TAG, "Failed to persist pairing for ${newDeck.deviceName}", it)
+            }
+        }
     }
 
     fun updatePairedDeck(deck: PairedDeck) {
-        val sanitizedDeck = if (deck.lastKnownEndpoint.isNotBlank() && !DiscoveredDeck.isValidEndpoint(deck.lastKnownEndpoint)) {
+        if (deck.lastKnownEndpoint.isNotBlank() && !DiscoveredDeck.isValidEndpoint(deck.lastKnownEndpoint)) {
             Log.w(TAG, "Refusing to store invalid endpoint '${deck.lastKnownEndpoint}' for ${deck.deviceName}")
             return
-        } else {
-            deck
         }
-        val current = getPairedDecks().toMutableList()
-        current.removeAll { it.daemonId == sanitizedDeck.daemonId }
-        current.add(sanitizedDeck)
-        cachedDecks = current
-        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
-        val serialized = json.encodeToString(current)
-        prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
+        val optimistic = _storeState.value.pairedDecks.filterNot { it.daemonId == deck.daemonId } + deck
+        applyState(_storeState.value.copy(pairedDecks = optimistic))
+        storeScope.launch {
+            runCatching {
+                val updated = dataStore.updateData { state ->
+                    val nextDecks = state.pairedDecks.filterNot { it.daemonId == deck.daemonId } + deck
+                    state.copy(pairedDecks = nextDecks)
+                }
+                applyState(updated)
+            }.onFailure {
+                Log.e(TAG, "Failed to update paired deck ${deck.deviceName}", it)
+            }
+        }
     }
 
     fun isPaired(daemonId: String): Boolean {
@@ -202,10 +244,17 @@ class PairingManager(context: Context) {
     }
 
     fun removePairing(daemonId: String) {
-        val current = getPairedDecks().filterNot { it.daemonId == daemonId }
-        cachedDecks = current
-        _pairedDaemonIds.value = current.map { it.daemonId }.toSet()
-        val serialized = json.encodeToString(current)
-        prefs.edit().putString(KEY_PAIRED_DECKS, serialized).apply()
+        val optimistic = _storeState.value.pairedDecks.filterNot { it.daemonId == daemonId }
+        applyState(_storeState.value.copy(pairedDecks = optimistic))
+        storeScope.launch {
+            runCatching {
+                val updated = dataStore.updateData { state ->
+                    state.copy(pairedDecks = state.pairedDecks.filterNot { it.daemonId == daemonId })
+                }
+                applyState(updated)
+            }.onFailure {
+                Log.e(TAG, "Failed to remove pairing for $daemonId", it)
+            }
+        }
     }
 }

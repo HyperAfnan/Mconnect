@@ -27,7 +27,8 @@
 }
 -keep,includedescriptorclasses class dev.desx.model.** { *; }
 
-# Keep paired/discovered deck models serialized in EncryptedSharedPreferences
+# Keep paired/discovered deck models serialized in encrypted DataStore
+-keep class dev.desx.pairing.PairingStoreState { *; }
 -keep class dev.desx.pairing.PairedDeck { *; }
 -keep class dev.desx.model.DiscoveredDeck { *; }
 
@@ -41,7 +42,7 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
-# Google Tink (used by androidx.security:security-crypto)
+# Google Tink (direct AEAD dependency for encrypted DataStore)
 -keep class com.google.crypto.tink.** { *; }
 -dontwarn com.google.crypto.tink.shaded.protobuf.**
 -dontwarn com.google.errorprone.annotations.**

@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxSize(),
                         color = DeckDarkBg
                     ) {
+                    val isPairingStoreLoaded by pairingManager.isLoaded.collectAsStateWithLifecycle()
                     val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) ScreenState.CONTROL_DECK else ScreenState.DISCOVERY
                     var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
                     val decks by discoveryService.discoveredDecks.collectAsStateWithLifecycle()
@@ -269,10 +270,16 @@ class MainActivity : ComponentActivity() {
                         connectionManager.setEchoCancellation(savedAEC)
                         connectionManager.setNoiseGate(savedGate)
 
-                        val paired = pairingManager.getPairedDecks().firstOrNull()
-                        if (paired != null && connectionStatus == ConnectionStatus.DISCONNECTED) {
-                            requestNotificationPermissionIfNeeded()
-                            session.connect(paired)
+                        val loadedPairingState = pairingManager.awaitLoaded()
+                        val paired = loadedPairingState.pairedDecks.firstOrNull()
+                        if (paired != null) {
+                            if (currentScreen == ScreenState.DISCOVERY) {
+                                currentScreen = ScreenState.CONTROL_DECK
+                            }
+                            if (connectionStatus == ConnectionStatus.DISCONNECTED) {
+                                requestNotificationPermissionIfNeeded()
+                                session.connect(paired)
+                            }
                         }
                     }
 
@@ -288,7 +295,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             ConnectionStatus.DISCONNECTED -> {
-                                if (currentScreen != ScreenState.PAIRING && (connectionManager.isUserDisconnected || pairingManager.getPairedDecks().isEmpty())) {
+                                if (currentScreen != ScreenState.PAIRING && (connectionManager.isUserDisconnected || (isPairingStoreLoaded && pairingManager.getPairedDecks().isEmpty()))) {
                                     currentScreen = ScreenState.DISCOVERY
                                 }
                             }

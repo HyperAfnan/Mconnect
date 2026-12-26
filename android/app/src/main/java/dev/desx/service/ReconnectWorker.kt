@@ -24,7 +24,7 @@ class ReconnectWorker(
         val app = applicationContext as? DesxApp ?: return Result.success()
         val session = app.session
 
-        if (session.pairingManager.getPairedDecks().isEmpty()) {
+        if (session.pairingManager.awaitLoaded().pairedDecks.isEmpty()) {
             return Result.success()
         }
         if (session.connectionManager.isUserDisconnected) {
