@@ -62,7 +62,10 @@ Window focus uses async `tokio::process::Command("niri")` calls with `2s` timeou
 
 ## UI
 
-`ObsStudioCard` renders only when `is_running`. It shows:
+> **Note:** The Android v2 UI omits `ObsStudioCard`. The daemon OBS WebSocket client and allowlisted `obs_*` commands
+> remain active, and the legacy v1 `ObsStudioCard.kt` file is kept intact in the repository.
+
+Legacy `ObsStudioCard` rendered when `is_running`:
 - Recording/virtual-cam badges and toggles.
 - A horizontal scene row with optimistic selection (`pendingObsScene`).
 - A horizontal source row for the current scene with visibility toggles.

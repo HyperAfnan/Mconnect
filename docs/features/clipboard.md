@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `8d0bfe8`, 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`, `android/app/src/main/java/dev/desx/ui/cards/ClipboardControlCard.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` |
 
 MConnect provides bidirectional, low-latency clipboard synchronization between Arch Linux Wayland sessions and Android.
 Copying text on either device syncs it to the other, guarded by echo suppression hashes, sensitive MIME filtering, and
@@ -60,7 +60,7 @@ sequenceDiagram
 
 ---
 
-## 3. Android Subsystem (`ClipboardSyncManager.kt` & `ClipboardControlCard.kt`)
+## 3. Android Subsystem (`ClipboardSyncManager.kt`, `ControlScreen.kt` & `SettingsScreen.kt`)
 
 - **Foreground Clipboard Listener:** Observes `ClipboardManager.OnPrimaryClipChangedListener` while the app is resumed.
 - **Background Synchronization:** Foreground service notification actions provide 1-tap clipboard push when backgrounded.
@@ -68,8 +68,9 @@ sequenceDiagram
   TTL (`EchoHashTracker`) to ignore echoed updates without permanently suppressing legitimate re-copies.
 - **Client-Side Size Guard:** Rejects payloads exceeding `1,048,576` UTF-8 bytes or `1,310,720` JSON-escaped wire bytes
   before transmitting.
-- **Card UI (`ClipboardControlCard.kt`):** Displays a truncated preview of the last synced snippet (first 200 chars,
-  single line) with timestamp, plus **Push Local Clipboard**, **Pull Desktop Clipboard**, and **Copy** controls.
+- **v2 UI:** `ControlScreen` provides a **Clipboard** quick tile (push current clip) and a **Clipboard** card displaying the
+  latest synced item with source/relative time and tap-to-copy. `SettingsScreen → Clipboard` holds **Clipboard sync**,
+  **Skip sensitive content**, **Push**, and **Pull**.
 
 ---
 
@@ -105,5 +106,5 @@ max_size_bytes = 1048576     # 1 MiB default cap
    ```bash
    cat /run/user/$(id -u)/mconnect-state.json | jq .last_clipboard_snippet
    ```
-3. Verify Android app shows the updated snippet in `ClipboardControlCard`.
-4. Tap **Push Local Clipboard** on Android: verify `wl-paste` on Linux prints the Android clipboard text.
+3. Verify Android app shows the updated snippet in the `ControlScreen` **Clipboard** card.
+4. Tap **Push** in `Settings → Clipboard` (or the **Clipboard** tile on `ControlScreen`): verify `wl-paste` on Linux prints the Android clipboard text.

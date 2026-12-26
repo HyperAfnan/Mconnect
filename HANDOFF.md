@@ -1,11 +1,77 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 02:56:00 IST (Fixed GitHub Actions CI & Release workflows to install `libpipewire-0.3-dev` + `libclang-dev` for `pipewire-rs`; all 5 arch issues `#77`/`#78`/`#79`/`#80`/`#82` auto-closed on push)
+2026-12-27 03:31:00 IST (Updated README, v2 Android screenshots in `docs/assets/`, `docs/android-app.md`, `docs/architecture.md`, `docs/features/*`, `docs/operations.md`, `docs/testing.md`, and `docs/troubleshooting.md` for Android v2 UI)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`.)
+
+## 📝 Session 2026-12-27 (96) [03:31 IST] — Synced README, Screenshots & Docs to Android v2 UI
+
+**Current State:**
+- Replaced v1 Android UI screenshots in `docs/assets/` (`android-tools.png`, `android-macro.png`, `android-metrics.png`) with live v2 captures (`android-control.png` with High RAM task names blurred, `android-home.png`, `android-settings.png`).
+- Updated `README.md` (`targetSdk 36`, 5×2 quick controls, v2 screenshot table), `docs/android-app.md`, `docs/architecture.md`, `docs/features/{README,telemetry,process-manager,macro-tiles,clipboard,camera,audio-routing,obs-studio,notifications}.md`, `docs/operations.md`, `docs/testing.md`, and `docs/troubleshooting.md` to match the v2 Android UI (`HomeScreen`, `ControlScreen`, `PairingScreen`, `SettingsScreen`, `AppNotificationsScreen`, `AboutScreen`, `UpdatesScreen`, `RequestFeatureScreen`).
+
+**Next Steps:**
+1. Optionally recapture `docs/assets/android-control.png` and `docs/assets/android-settings.png` after installing the Session 95 polish build so they reflect the `LinkOff` disconnect icon and removed `Settings` `Back` pill.
+2. Commit and push when ready.
+
+**Known Issues & Blockers:**
+- `docs/assets/android-control.png` and `docs/assets/android-settings.png` were captured from the Session 94 build (before the Session 95 polish tweaks).
+
+## 🎨 Session 2026-12-27 (95) [03:27 IST] — Android v2 UI Polish Pass & RAM Metrics Cross-Verification
+
+**Current State:**
+- Applied all post-smoke-test polish updates on top of Session 94:
+  - `MConnectTopBar.kt`: replaced `Icons.Default.Close` (`×`) with `Icons.Outlined.LinkOff` for `TopBarTrailingAction.Disconnect`.
+  - Added `ui/AppNotificationsScreen.kt` (dedicated searchable per-app notification filter screen with `Back` pill) and moved it out of `SettingsScreen.kt` so `About` and `Updates` stay immediately reachable.
+  - `SettingsScreen.kt`: removed top-bar `Back` pill (`TopBarTrailingAction.None`; system back still returns to `previousRoot`), added `App notifications` nav row (`X / Y allowed`) inside `Notifications`, set `steps = 0` on `Volume boost` and `Zoom` sliders (keeping `10%` / `0.1x` snapping in `onValueChange`), and accepted hoisted `listState`.
+  - `MainActivity.kt`: added `AppScreen.APP_NOTIFICATIONS`, hoisted `settingsListState` (preserves scroll position when returning from `App notifications` / `Updates` / `About`), and loaded `installedApps` once on IO to share across `Settings` and `AppNotificationsScreen`.
+- **Cross-verified `High RAM tasks` (`metrics.rs`, `processes.rs`):** 100% live `/proc/meminfo` (`MemTotal - MemAvailable`) and `/proc/<pid>/statm` RSS (`libc::sysconf(_SC_PAGESIZE)` = `4096`), zero fake/error offset. Live check matched `free -m` (`15,689 MiB` total → `15 GB`, `10,573 MiB` used → `10.4–10.6 GB`) and `ps -eo pid,rss,comm` (`discord-phoenix` `1.85 GB`, `zen-bin` `660 MB`, `antigravity` `637 MB`).
+- **Verified (build + tests):** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon` — **BUILD SUCCESSFUL in 1m 25s** (54 unit tests, R8, `lintVitalRelease`, `app-release-unsigned.apk` `2.5M`). Re-aligned to scratch dir for signing/install.
+
+**Next Steps:**
+1. Sign & install updated `app-release-aligned.apk` to spot-check the new `LinkOff` icon, `Settings` without `Back` button, dedicated `App notifications` screen, clean sliders, and preserved scroll position.
+2. Update `docs/android-app.md` and commit the v2 Android UI changes cleanly.
+
+**Known Issues & Blockers:**
+- Updated polish build is compiled, unit-tested, R8-shrunk, and lint-verified; not yet re-signed/installed on `realme RMX3868`.
+
+## 🎨 Session 2026-12-27 (94) [03:20 IST] — Implemented & Live Smoke-Tested Android v2 UI Redesign
+
+**Current State:**
+- Implemented the full Android v2 UI redesign from `/home/afnan/Downloads/Mconnect app prototype.html` per locked [android_v2_implementation_plan.md](file:///home/afnan/.gemini/antigravity/brain/9045a14f-739d-44af-9ab7-08758099c532/android_v2_implementation_plan.md) with **zero** changes to `linux/`, `protocol/v2.md`, `DeckSession`, `DeckService`, mTLS/DataStore+Tink, Quick Settings tiles, or `DeckActionsWidgetProvider`.
+- **Verified (build + tests):** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon` — **BUILD SUCCESSFUL in 1m 16s** (all **54** unit tests passed including 5 new `V2FormattersTest` cases, R8 minification, `lintVitalRelease`, and `app-release-unsigned.apk` `2.5M`; only pre-existing CameraX `setTargetResolution` deprecation warning in `PairingScreen.kt`).
+- **Verified (live signed APK smoke test on `realme RMX3868` / `LBN75TE6ZXMFDAYD`, `targetSdk=36`, signature `144541bf`, `lastUpdateTime=2026-12-27 03:17:30`):**
+  - Clean in-place upgrade over mTLS Build B17; cold launch landed directly on `Control` auto-connected to `archlinux` (`daemon RSS = 16,800 KiB` / `16.4 MiB`, `< 20 MB` target).
+  - Visually screenshot-verified **all 7 routes + overlays**: `Control` (`archlinux`, 5×2 tile grid, `Clipboard`, inline `High RAM tasks` `10.5 GB / 15 GB`), `ConfirmEndTaskDialog` (`End discord-phoenix?`), `Drawer`, `Settings` (top, mid, bottom including inline searchable `App notifications` + `About`), `Updates`, `About Mconnect` (reusing `ic_launcher_foreground.xml`, `0.1.0`, `ARM64-V8A`, `Pre-release`, rounded link strip, `HA` `HyperAfnan`, `Linux daemon: —`), `Request a feature`, `Home` (`Saved devices` `arch linux` / `Online on LAN`, `Nearby devices` `Searching your network...`), and `Scan` (`Pair new device`, live camera indicator dot, `280.dp` viewfinder with `190.dp` lavender frame, manual JSON fallback).
+  - Live toggle round-trips over mTLS verified: `Auto-bridge with headset` toggled daemon `auto_enabled` live (restored back to `true` via `mconnect audio auto`), `mconnect audio pc-to-phone` flipped tile to active lavender `PC → phone` squircle, `mconnect audio phone-to-pc` flipped tile to `Phone → PC`, `mconnect audio stop` returned cleanly to `idle` / `Audio off`.
+  - Clean `logcat`: **zero** `FATAL EXCEPTION`, `KeyStoreException`, `CorruptionException`, `NoSuchMethodError`, `ClassNotFoundException`, or `VerifyError`.
+
+**Recent Changes:**
+- **Theme (`ui/theme/Color.kt`, `ui/theme/Theme.kt`):** Explicit M3 dark container tokens (`#1D1B20` / `#211F26` / `#2B2930`, `outline` `#79747E`, `outlineVariant` `#49454F`) and `dynamicColor = false` default matching the Lavender prototype palette.
+- **Shared Components (`ui/components/`):** `MConnectTopBar.kt`, `MConnectDrawer.kt`, `SettingsWidgets.kt`.
+- **Helpers (`ui/V2Formatters.kt`, `ui/notifications/InstalledAppsLoader.kt`, `test/.../V2FormattersTest.kt`).**
+- **Screens:** `HomeScreen.kt`, `ControlScreen.kt`, restyled `PairingScreen.kt`, `SettingsScreen.kt`, `AboutScreen.kt`, `UpdatesScreen.kt`, `RequestFeatureScreen.kt`.
+- **Wiring (`MainActivity.kt`):** Replaced `ScreenState` with `AppScreen` + `previousRoot` + `ModalNavigationDrawer` + `BackHandler`; wired `skipSensitive`, `ignoreOngoing`, `privacyMode`, conditional lens switch, and `mediaProjection` permission launch.
+- **Left intact (unused in v2 UI):** `DiscoveryScreen.kt`, `DeckScreen.kt`, `DeckHeader.kt`, `ToolsAndDevicesTab.kt`, `MacroDeckTab.kt`, `SystemMetricsSheet.kt`, `NotificationFilterSheet.kt`, and `ui/cards/*.kt`.
+
+**Next Steps:**
+1. Optional minor polish from live smoke test:
+   - Remove tick dots (`steps = 0`) on `Zoom` & `Volume boost` sliders in `SettingsScreen.kt` (keeping `0.1x` / `10%` snap in `onValueChange`).
+   - Hoist `Settings` `LazyListState` so returning from `Updates` or `About` preserves scroll position instead of jumping back to the top.
+2. Update `docs/android-app.md` and commit the v2 Android UI changes cleanly.
+3. Implement placeholder backends later when ready (`Theme` switcher, multi-item `Clipboard` history, `Updates` checker/installer, `Request a feature` submission, daemon version in `WelcomePayload`, live mute/volume sync).
+
+**Decisions & Rationales:**
+- Kept all new prototype features as clean local UI placeholders with zero `"Coming soon"` text/badges/snackbars.
+- Added the Audio Bridge `mediaProjection` permission banner directly on `ControlScreen` matching `AudioBridgeCard.kt` (`status == "awaiting_projection" && !isProjectionActive`).
+- Left omitted v1 features out of v2 UI while leaving old source files intact; reused `ic_launcher_foreground.xml` on `AboutScreen`; kept `Mute` tile momentary.
+
+**Known Issues & Blockers:**
+- Two minor polish items noted above (`Zoom`/`Volume boost` slider tick dots; `Settings` scroll position reset on Back from `Updates`/`About`).
+- `ControlScreen` `Phone → PC` projection banner didn't trigger during CLI check because daemon had `projection_ready = true` or `active_direction = "phone_to_pc"`; condition matches `AudioBridgeCard.kt` & `AudioBridgeTileService.kt`.
 
 ## 🔐 Session 2026-12-27 (93) [02:42 IST] — Completed Tier 4 Batch B17 (`#77` DataStore+Tink & `#78` Mandatory mTLS / Protocol v2)
 

@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `bb72949`, 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/camera.rs`, `android/app/src/main/java/dev/desx/camera/{PhoneCameraStreamer,CameraStreamClient}.kt`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`, `android/app/src/main/java/dev/desx/ui/cards/CameraControlCard.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/camera.rs`, `android/app/src/main/java/dev/desx/camera/{PhoneCameraStreamer,CameraStreamClient}.kt`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` |
 
 MConnect streams the Android phone's camera feed into a Linux virtual video device (`v4l2loopback`) over a dedicated
 TLS-encrypted TCP connection on port `8766`. Desktop apps such as OBS Studio, Discord, Zoom, and Chromium can open the
@@ -66,20 +66,15 @@ flowchart LR
 
 ---
 
-## 3. Android Implementation & Controls (`CameraControlCard.kt`)
+## 3. Android Implementation & Controls (`ControlScreen.kt` & `SettingsScreen.kt`)
 
 - **Encoder (`PhoneCameraStreamer.kt`):** Captures via CameraX and encodes **H.264 (`MIMETYPE_VIDEO_AVC`)** using
   `MediaCodec`, defaulting to `1920x1080` at `30 fps`.
 - **Hardcoded Request (`DeckConnectionManager.startCamera()`):** Sends `resolution = "1920x1080"`, `fps = 30`, and
   `port = 8766`.
-- **Implemented UI Controls (`CameraControlCard.kt`):**
-  - **Start / Stop Camera** button.
-  - **Status Badge:** Shows `"LIVE (1080p30)"` when streaming, `"READY"` when `cameraState.isActive` on the daemon, and
-    `"STANDBY"` otherwise.
-  - **Lens Flip Button:** Switches between Back and Front cameras (shown while streaming).
-  - **Torch Toggle Button:** Toggles rear LED fill light (shown while streaming).
-  - **OLED Blackout Mode Button:** Opens `CameraBlackoutOverlay` to dim the screen while streaming.
-  - **Zoom Slider:** Continuous `1.0x` to `4.0x` zoom control (shown while streaming).
+- **Implemented v2 UI Controls:**
+  - **Camera** toggle tile on `ControlScreen` (active squircle while streaming).
+  - **Lens** (`Back` / `Front`), **Torch fill light**, **Zoom** (`1.0x`–`4.0x` slider), and **OLED blackout mode** (`Enter` opens `CameraBlackoutOverlay` while streaming) under `Settings → Camera`.
 
 ### Not Yet Implemented (Planned Enhancements)
 
@@ -123,7 +118,7 @@ v4l2-ctl --list-devices
 
 ## 6. Verification
 
-1. Start camera streaming from the Android app `CameraControlCard` (or `mconnect toggle camera`).
+1. Start camera streaming from the Android app **Camera** tile (or `mconnect toggle camera`).
 2. Inspect daemon state:
    ```bash
    cat /run/user/$(id -u)/mconnect-state.json | jq .camera

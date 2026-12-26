@@ -116,7 +116,7 @@ adb logcat -s DeckConnection DeckService PhoneMicStreamer OggOpusStitcher DeckDi
 
 ### Applications (OBS, Discord, Zoom) show a black screen
 
-1. Ensure the camera stream is actively toggled on in the Android app's `CameraControlCard`.
+1. Ensure the camera stream is actively toggled on via the Android app **Camera** tile.
 2. Inspect daemon video socket logs:
    ```bash
    journalctl --user -u mconnect | grep -i camera

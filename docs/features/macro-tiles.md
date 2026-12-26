@@ -5,12 +5,28 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `b93b65f` + working tree, 2026-10-31 |
-| **Source of truth** | `android/.../ui/DeckScreen.kt`, `android/.../model/DeckTile.kt`, `linux/mconnect/src/actions/mod.rs` |
+| **Source of truth** | `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/model/DeckTile.kt`, `linux/mconnect/src/actions/mod.rs` |
 
-The control deck's primary surface: a two-column grid of macro tiles that dispatch allowlisted actions to the desktop
-and show a short success/failure state.
+In the v2 Android UI, `ControlScreen` exposes a **5×2 quick control tile grid** combining peripheral toggles and
+allowlisted desktop actions:
 
-## Default tiles
+| Tile | Type | Action / Effect |
+|---|---|---|
+| Mic | Toggle | `DeckService.setMic` (phone mic stream) |
+| Camera | Toggle | `camera_start` / `camera_stop` |
+| Screen | Toggle | `screen_share_start` / `screen_share_stop` |
+| Record | Toggle | `discord_toggle_record` |
+| Clipboard | Action | Push current phone clipboard (`clipboard_set`) |
+| Audio off / PC → phone / Phone → PC | Cycle | `audio_bridge_start` / `audio_bridge_stop` |
+| Wireless debug | Toggle | Wireless ADB connect / disconnect |
+| Vol up | Action | `audio_volume_up` (default sink +5%) |
+| Vol down | Action | `audio_volume_down` (default sink −5%) |
+| Mute | Action | `audio_mute_toggle` (momentary until daemon syncs mute state) |
+
+> Legacy v1 launcher/lock tiles (`app_launch_browser`, `app_launch_terminal`, `system_lock`) remain supported by the
+> Linux daemon allowlist and in the unused `DeckLayoutManager` / `MacroDeckTab.kt` files, but are not shown in the v2 UI.
+
+## Legacy default tiles (`DeckLayoutManager`)
 
 | Tile | Action | Desktop effect |
 |---|---|---|

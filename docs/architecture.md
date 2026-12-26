@@ -19,7 +19,7 @@ MConnect is composed of three interconnected applications operating over a share
 ```mermaid
 flowchart TD
     subgraph Phone["Android Phone (dev.desx)"]
-        UI["Compose M3 UI (DeckScreen)"]
+        UI["Compose M3 v2 UI (Home / Control / Settings)"]
         Session["DeckSession (Application Scope)"]
         FGS["DeckService (Foreground Service)"]
         Mic["PhoneMicStreamer (Opus 48kHz)"]
@@ -77,7 +77,7 @@ MConnect operates on the local network (LAN / Wi-Fi) with no cloud accounts, ext
 
 | Component | Responsibility | Source Path |
 |---|---|---|
-| **Android UI** | Material 3 dashboard, tabs, control cards, tactile macro keypad | `android/app/src/main/java/dev/desx/ui/` |
+| **Android UI** | Material 3 v2 drawer shell, Home, Control (5×2 tiles, clipboard, inline High RAM tasks), Settings, About | `android/app/src/main/java/dev/desx/ui/` |
 | **DeckSession** | App-scoped singleton owning pairing, connection, layout, audio | `android/app/src/main/java/dev/desx/session/DeckSession.kt` |
 | **DeckService** | Foreground service anchor holding wake lock and notification | `android/app/src/main/java/dev/desx/service/DeckService.kt` |
 | **DeckConnectionManager** | WebSocket lifecycle, command correlation, chunk reassembly | `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt` |

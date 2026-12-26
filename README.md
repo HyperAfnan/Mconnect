@@ -15,21 +15,21 @@
 <table width="100%">
   <thead>
     <tr>
-      <th align="center">Android App (Tools &amp; Devices)</th>
-      <th align="center">Android App (Macro Deck)</th>
-      <th align="center">Android App (System Metrics)</th>
+      <th align="center">Android App (Control)</th>
+      <th align="center">Android App (Home)</th>
+      <th align="center">Android App (Settings)</th>
     </tr>
   </thead>
   <tbody>
     <tr>
       <td align="center" width="33%">
-        <img src="docs/assets/android-tools.png" alt="MConnect Android Tools and Devices tab" width="240">
+        <img src="docs/assets/android-control.png" alt="MConnect Android Control screen with 5x2 quick tile grid, clipboard, and inline High RAM tasks" width="240">
       </td>
       <td align="center" width="33%">
-        <img src="docs/assets/android-macro.png" alt="MConnect Android Macro Deck tab" width="240">
+        <img src="docs/assets/android-home.png" alt="MConnect Android Home screen with saved and nearby devices" width="240">
       </td>
       <td align="center" width="33%">
-        <img src="docs/assets/android-metrics.png" alt="MConnect Android High RAM Tasks sheet" width="240">
+        <img src="docs/assets/android-settings.png" alt="MConnect Android Settings screen" width="240">
       </td>
     </tr>
   </tbody>
@@ -75,7 +75,7 @@ MConnect is pre-1.0 and under active development. The Linux daemon (`mconnect`),
 
 | Area | What It Does | Details |
 | --- | --- | --- |
-| Macro deck | Volume, mute, app launcher, and lock tiles from your phone | [`docs/features/macro-tiles.md`](docs/features/macro-tiles.md) |
+| Quick controls | 5×2 toggle & action tile grid (mic, camera, screen share, record, clipboard, audio bridge, wireless debug, volume, mute) | [`docs/features/macro-tiles.md`](docs/features/macro-tiles.md) |
 | Phone microphone | Low-latency 48 kHz Opus streaming into a PipeWire virtual mic (`desx_mic`) | [`docs/audio.md`](docs/audio.md) |
 | Discord VC recording | Segmented recording triggered by Discord voice state, stitched into `Recordings/MConnect/` | [`docs/features/discord-recording.md`](docs/features/discord-recording.md) |
 | Virtual webcam | Stream the phone camera into a `/dev/video*` `v4l2loopback` device via `ffmpeg` | [`docs/features/camera.md`](docs/features/camera.md) |
@@ -119,7 +119,7 @@ No cloud account or external relay is used. Everything runs on your local networ
 - Optional (per feature): `wl-clipboard` (Wayland clipboard), `xclip` (X11 fallback), `scrcpy` (screen sharing), `android-tools` (wireless ADB), `ffmpeg` and `v4l2loopback-dkms` (virtual webcam), `dms` (Dux Modular Shell plugin)
 
 **Android:**
-- Android 8.0+ (`minSdk 26`, `targetSdk 34`)
+- Android 8.0+ (`minSdk 26`, `targetSdk 36`)
 
 ---
 

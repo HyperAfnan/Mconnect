@@ -103,7 +103,7 @@ dms ipc call plugins reload mconnect
    - **Via Terminal:** Run `mconnect pair` to render an ASCII QR code directly in the terminal.
 2. **Scan on Android Phone:**
    - Open MConnect on the phone.
-   - Tap **Scan QR Code** (or paste the JSON payload manually if camera permission is denied).
+   - Tap the camera QR button in the top bar (or open the drawer → **Pair new device**; manual JSON entry is available behind **Paste pairing JSON manually**).
 3. **Automatic Connection:**
    - The phone validates the daemon ID, stores the permanent bearer token in encrypted storage, and connects immediately.
    - The desktop pairing dialog automatically closes upon successful authentication.

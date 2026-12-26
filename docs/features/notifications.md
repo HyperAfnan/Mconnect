@@ -10,9 +10,8 @@ To prevent desktop distraction and notification spam, MConnect provides granular
 
 ## Key Capabilities
 
-1. **Per-App Individual Filtering:**
-   - Visual toggle switch for every application installed on the Android device.
-   - Quick "Allow All" and "Block All" actions.
+1. **Per-App Individual Filtering (`AppNotificationsScreen`):**
+   - Visual toggle switch for every application installed on the Android device (`System · Forwarded` / `Installed · Muted`).
    - Search bar to rapidly isolate and configure specific apps (e.g. WhatsApp, Slack, Discord, Telegram, Gmail).
 2. **Background & Ongoing Alert Suppression:**
    - Filters out ongoing foreground service notifications (e.g. Spotify media controls, VPN status, weather persistent notifications, download bars) so they do not trigger desktop notification popups.

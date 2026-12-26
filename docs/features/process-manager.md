@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | Batch 11 (`#38`, `#45`, `#91`), 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/processes.rs`, `android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/processes.rs`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt` |
 
 Lists the top memory consumers on the desktop and lets the phone terminate one, with hard guards against killing the
 system or the daemon itself.
@@ -40,9 +40,9 @@ system or the daemon itself.
 
 ## UI flow
 
-1. RAM badge → `SystemMetricsSheet`.
-2. Each row shows name, PID, RSS, percentage, and a bar.
-3. Tapping **End** opens an `AlertDialog` confirmation showing the process name, PID, and RAM usage before sending
+1. Open `ControlScreen` → inline **High RAM tasks** card.
+2. Each row shows name, PID, RSS, a proportional bar, and an **End** pill.
+3. Tapping **End** opens `ConfirmEndTaskDialog` showing the process name, PID, and RAM usage before sending
    `SIGTERM`.
 4. Confirming disables the button while the command is in flight and shows a snackbar with the daemon message.
 5. Killed PIDs are filtered locally until the next telemetry tick, so the list does not flicker.

@@ -5,7 +5,7 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `8d0bfe8`, 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/{audio_router,metrics}.rs`, `android/app/src/main/java/dev/desx/ui/cards/BluetoothAudioCard.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/{audio_router,metrics}.rs`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` |
 
 Keeps desktop audio on the best connected output: Bluetooth first, then USB, then 3.5 mm wired headphones (detected
 through ALSA jack sense). The daemon monitors the live PipeWire graph natively via `pipewire-rs`
@@ -57,11 +57,9 @@ When nothing is connected, `is_connected` is false and `device_name` keeps the l
 
 ## UI
 
-`BluetoothAudioCard` (rendered even when no device is connected):
-- Header adapts to `device_type` (`Bluetooth Audio`, `USB Audio`, `Wired Headphones`, `Auto Audio Routing`).
-- Status pill: **Active Output**, **Connected**, or **Disconnected**.
-- **Route Now** appears when connected but not active.
-- **Auto Audio Routing** toggle.
+- **`Settings → Audio`:** **Auto audio routing**, **Mute PC speakers**, and **Auto-bridge with headset** toggles.
+- **`ControlScreen`:** 3-state Audio Routing cycle tile (`Audio off` → `PC → phone` → `Phone → PC`) plus an inline warning banner when `status == "awaiting_projection"` to grant `MediaProjection` permission.
+- *(Legacy v1 `BluetoothAudioCard.kt` with **Route Now** remains unused in the repo.)*
 
 ## Actions
 
@@ -99,7 +97,7 @@ journalctl --user -u mconnect -f | grep -i routing
 
 ## Bidirectional Wireless Audio Bridge (`audio_bridge_*`)
 
-In addition to switching the PC's default output sink among locally attached headsets, MConnect includes an event-driven **Wireless Audio Bridge** (`linux/mconnect/src/actions/audio_bridge.rs`, `android/app/src/main/java/dev/desx/audio/{HeadsetMonitor,PcAudioPlayer,PhonePlaybackStreamer}.kt`, `AudioBridgeCard.kt`) that streams **48 kHz stereo Opus (20 ms, default 96 kbps)** over the existing authenticated WSS connection:
+In addition to switching the PC's default output sink among locally attached headsets, MConnect includes an event-driven **Wireless Audio Bridge** (`linux/mconnect/src/actions/audio_bridge.rs`, `android/app/src/main/java/dev/desx/audio/{HeadsetMonitor,PcAudioPlayer,PhonePlaybackStreamer}.kt`, `ControlScreen.kt`, `SettingsScreen.kt`) that streams **48 kHz stereo Opus (20 ms, default 96 kbps)** over the existing authenticated WSS connection:
 
 | PC Headset | Phone Headset | Auto-Bridge Policy (`auto_enabled = true`) |
 | :--- | :--- | :--- |

@@ -78,7 +78,7 @@ dms ipc call control-center toggle
 
 | Scenario | Steps | Expected Result |
 |---|---|---|
-| **Stream Initialization** | Toggle Camera in Android `CameraControlCard` | Daemon ingests stream on port 8766; `/dev/video10` opens; Dux bar displays 📷 badge. |
+| **Stream Initialization** | Toggle **Camera** tile on Android `ControlScreen` | Daemon ingests stream on port 8766; `/dev/video10` opens; Dux bar displays 📷 badge. |
 | **Desktop Ingest** | Open OBS Studio / Discord / `ffplay` | Video feed displays at 1080p 30 FPS without tearing. |
 | **Client Disconnect** | Close Android app | Stream worker aborts; `/dev/video10` cleanly closed; runtime state updates. |
 
@@ -86,8 +86,8 @@ dms ipc call control-center toggle
 
 | Scenario | Steps | Expected Result |
 |---|---|---|
-| **Desktop -> Phone** | Copy text on Arch Linux (`echo "Test" \| wl-copy`) | Phone receives snippet instantly; displayed in `ClipboardControlCard`. |
-| **Phone -> Desktop** | Tap "Push Local Clipboard" on phone | Linux clipboard (`wl-paste`) updates with phone text. |
+| **Desktop -> Phone** | Copy text on Arch Linux (`echo "Test" \| wl-copy`) | Phone receives snippet instantly; displayed in `ControlScreen` **Clipboard** card. |
+| **Phone -> Desktop** | Tap **Clipboard** tile (or `Settings → Clipboard → Push`) on phone | Linux clipboard (`wl-paste`) updates with phone text. |
 | **Echo Suppression** | Trigger rapid copy on both sides | Echo suppression drops identical hashes; no infinite copy loop. |
 
 ### D. Audio Routing & Phone Microphone

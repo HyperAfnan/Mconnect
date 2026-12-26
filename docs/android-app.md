@@ -4,12 +4,12 @@
 |---|---|
 | **Audience** | Android developers, contributors, UI/UX designers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `bb72949`, 2026-12-26 (`compileSdk = 34`, `targetSdk = 34`, `minSdk = 26`, `versionName = 0.1.0`) |
+| **Verified against** | v2 Android UI (`MainActivity.kt` + `ui/*.kt`), 2026-12-27 (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`, `versionName = 0.1.0`) |
 | **Source of truth** | `android/app/src/main/java/dev/desx/`, `android/app/src/main/AndroidManifest.xml`, `android/app/build.gradle.kts` |
 
-The MConnect Android application is built with Kotlin and Jetpack Compose using Material 3 (M3). It acts as a macro
-keypad, system monitor, low-latency 48 kHz phone microphone, virtual camera streamer, wireless ADB / screen-share
-companion, notification mirror, clipboard synchronizer, and home-screen / Quick Settings control surface.
+The MConnect Android application is built with Kotlin and Jetpack Compose using Material 3 (M3). Its v2 UI organizes
+discovery, quick controls, clipboard sync, inline High RAM task management, and grouped settings across a single-activity
+drawer-based layout alongside home-screen and Quick Settings tile surfaces.
 
 ---
 
@@ -20,37 +20,38 @@ flowchart TD
     subgraph AppRoot["Application Root"]
         App["DesxApp : Application"]
         Session["DeckSession (Singleton)"]
-        Activity["MainActivity (Single Activity)"]
+        Activity["MainActivity (Single Activity + ModalNavigationDrawer)"]
     end
 
     subgraph ServiceLayer["Services, Tiles & Receivers"]
-        FGS["DeckService (connectedDevice|microphone|camera)"]
+        FGS["DeckService (connectedDevice|microphone|camera|mediaProjection)"]
         NotifListener["DeckNotificationListenerService"]
         Boot["BootReceiver"]
         Worker["ReconnectWorker (WorkManager)"]
         Widget["DeckActionsWidgetProvider + WidgetActionReceiver"]
-        Tiles["6 Quick Settings TileServices"]
+        Tiles["7 Quick Settings TileServices"]
     end
 
     subgraph CoreManagers["Core Managers"]
-        Conn["DeckConnectionManager (OkHttp WSS)"]
-        Tls["TlsPinningTrustManager (SHA-256 Pin)"]
+        Conn["DeckConnectionManager (OkHttp WSS + mTLS)"]
+        Tls["TlsPinningTrustManager + ClientKeyManager"]
         Auto["AutoConnectCoordinator"]
-        Pairing["PairingManager (Encrypted Prefs)"]
+        Pairing["PairingManager (DataStore + Tink AEAD)"]
         Discovery["DeckDiscoveryService + NetworkConnectivityMonitor"]
-        Audio["PhoneMicStreamer + OpusEncoderWrapper + OggOpusStitcher"]
+        Audio["PhoneMicStreamer + OpusEncoderWrapper + OggOpusStitcher + AudioBridge"]
         Camera["PhoneCameraStreamer + CameraStreamClient"]
         Clip["ClipboardSyncManager"]
         Adb["WirelessAdbManager + ScreenSharePrefs"]
-        Layout["DeckLayoutManager"]
+        Layout["DeckLayoutManager (legacy model)"]
     end
 
-    subgraph UILayer["Jetpack Compose UI (Material 3)"]
-        Header["DeckHeader"]
-        Tabs["DeckScreen + ToolsAndDevicesTab"]
-        DeckTab["MacroDeckTab"]
-        Cards["Cards (Bluetooth, Camera, Clipboard, Discord, OBS, Notifications, WirelessAdb, Battery)"]
-        Sheets["Sheets (SystemMetricsSheet, NotificationFilterSheet)"]
+    subgraph UILayer["Jetpack Compose UI (v2 Material 3)"]
+        Chrome["MConnectTopBar + MConnectDrawerContent + SettingsWidgets"]
+        Home["HomeScreen (Saved + Nearby Devices)"]
+        Control["ControlScreen (5x2 Tiles + Clipboard + High RAM Tasks)"]
+        Scan["PairingScreen (QR Scanner + Manual JSON)"]
+        Settings["SettingsScreen + AppNotificationsScreen"]
+        Sub["AboutScreen + UpdatesScreen* + RequestFeatureScreen*"]
     end
 
     App --> Session
@@ -68,48 +69,55 @@ flowchart TD
     Boot --> Worker
     Widget --> FGS
     Tiles --> FGS
-    Activity --> Tabs
-    Tabs --> Header
-    Tabs --> DeckTab
-    Tabs --> Cards
-    Tabs --> Sheets
+    Activity --> Chrome
+    Chrome --> Home
+    Chrome --> Control
+    Chrome --> Scan
+    Chrome --> Settings
+    Settings --> Sub
 ```
+
+<sub>*`UpdatesScreen`, `RequestFeatureScreen`, and the Settings `Theme` section are currently local UI placeholders.</sub>
 
 ### Module Responsibilities
 
 | Package | Key Classes | Responsibility |
 |---|---|---|
-| `dev.desx` | `MainActivity`, `DesxApp` | Process lifecycle anchor, permission launchers, and navigation host. |
+| `dev.desx` | `MainActivity`, `DesxApp`, `AppScreen` | Process lifecycle anchor, permission launchers, `ModalNavigationDrawer`, and `AppScreen` navigation host. |
 | `dev.desx.session` | `DeckSession` | Application-scoped coordinator owning connection, pairing, discovery, clipboard, ADB, and audio managers. |
-| `dev.desx.service` | `DeckService`, `BootReceiver`, `ReconnectWorker` | Foreground service anchor (`connectedDevice\|microphone\|camera`, wake lock, ongoing notification), boot/update receiver, and WorkManager reconnect scheduling. |
+| `dev.desx.service` | `DeckService`, `BootReceiver`, `ReconnectWorker` | Foreground service anchor (`connectedDevice\|microphone\|camera\|mediaProjection`, wake lock, ongoing notification), boot/update receiver, and WorkManager reconnect scheduling. |
 | `dev.desx.notifications` | `DeckNotificationListenerService`, `NotificationFilterManager` | Notification listener service (mirroring/dismissals) and per-package filter preferences. |
-| `dev.desx.connection` | `DeckConnectionManager`, `AutoConnectCoordinator`, `TlsPinningTrustManager` | OkHttp WSS client, command correlation (10 s timeout), auto-reconnect coordination, and SHA-256 certificate pinning. |
+| `dev.desx.connection` | `DeckConnectionManager`, `ConnectionMessageRouter`, `RecordingChunkSync`, `AutoConnectCoordinator`, `TlsPinningTrustManager`, `ClientKeyManager` | OkHttp WSS client with mandatory mTLS, command correlation (10 s timeout), auto-reconnect coordination, and SHA-256 certificate pinning. |
 | `dev.desx.discovery` | `DeckDiscoveryService`, `NetworkConnectivityMonitor` | mDNS (`NsdManager`) + UDP broadcast discovery with `MulticastLock`, plus network-change callbacks. |
-| `dev.desx.pairing` | `PairingManager`, `QrPayload` | Android Keystore-backed `EncryptedSharedPreferences` storage for paired decks and bearer tokens. |
-| `dev.desx.audio` | `PhoneMicStreamer`, `OpusEncoderWrapper`, `OggOpusStitcher`, `PhoneMicTileService`, `MicRecordTileService` | Real-time 48 kHz PCM capture, Opus frame encoding, lossless Ogg stitching, and Quick Settings tiles. |
+| `dev.desx.pairing` | `PairingManager`, `TinkAeadManager`, `EncryptedPairingSerializer`, `QrPayload` | Jetpack DataStore + Tink AEAD (`AES256_GCM`) storage for paired decks and pinned fingerprints. |
+| `dev.desx.audio` | `PhoneMicStreamer`, `HeadsetMonitor`, `PcAudioPlayer`, `PhonePlaybackStreamer`, `OpusEncoderWrapper`, `OggOpusStitcher`, `PhoneMicTileService`, `AudioBridgeTileService`, `MicRecordTileService` | Real-time 48 kHz Opus phone mic, bidirectional wireless audio bridge (`PC ↔ Phone`), lossless Ogg stitching, and Quick Settings tiles. |
 | `dev.desx.camera` | `PhoneCameraStreamer`, `CameraStreamClient`, `VirtualCameraTileService` | CameraX + H.264 `MediaCodec` encoder (`1920x1080` @ `30fps`), TLS TCP stream client (`:8766`), and Quick Settings tile. |
 | `dev.desx.clipboard` | `ClipboardSyncManager`, `ClipboardTileService` | Bidirectional clipboard sync (UTF-8 & JSON-escaped 1 MiB guard) and Quick Settings tile. |
 | `dev.desx.adb` | `WirelessAdbManager`, `WirelessAdbTileService` | Wireless Debugging toggle (`WRITE_SECURE_SETTINGS`), Developer Options launcher, and Quick Settings tile. |
 | `dev.desx.screen` | `ScreenSharePrefs`, `ScreenShareTileService` | Persisted `scrcpy` options and Quick Settings tile for wireless screen sharing. |
 | `dev.desx.widget` | `DeckActionsWidgetProvider`, `WidgetActionReceiver` | Exported home-screen widget provider paired with unexported (`exported="false"`) action receiver for `TOGGLE_*` intents. |
-| `dev.desx.model` | `WireMessage`, `DeckTile`, `DiscoveredDeck`, `Protocol.kt` | Wire protocol models, endpoint validation, and macro tile definitions. |
-| `dev.desx.ui.theme` | `Color.kt`, `Theme.kt`, `ExtendedColors.kt`, `Type.kt` | Material 3 dynamic color scheme, semantic tokens (`success`, `warning`, `info`), and typography. |
-| `dev.desx.ui.cards` | `BatteryOptimizationCard`, `BluetoothAudioCard`, `CameraControlCard`, `ClipboardControlCard`, `DiscordVcCard`, `NotificationSyncCard`, `ObsStudioCard`, `ToolsAndDevicesTab`, `WirelessAdbCard` | Material 3 cards for desktop peripherals, wireless ADB, and device controls. |
-| `dev.desx.ui.sheets` | `SystemMetricsSheet`, `NotificationFilterSheet` | Modal bottom sheets for process management and notification package filtering. |
-| `dev.desx.ui.macro` | `MacroDeckTab`, `DeckTileGrid`, `DeckTileButton` | Tactile keycap macro button grid. |
-| `dev.desx.ui.audio` | `AudioTuningSection`, `MicLevelMeter` | Microphone gain, DSP toggles, source mode, and live level meter. |
-| `dev.desx.ui.components` | `DeckHeader` | Top app bar and connection/RAM telemetry badge. |
+| `dev.desx.model` | `WireMessage`, `DeckTile`, `DiscoveredDeck`, `Protocol.kt` | Wire protocol v2 models, endpoint validation, and tile definitions. |
+| `dev.desx.ui.theme` | `Color.kt`, `Theme.kt`, `ExtendedColors.kt`, `Type.kt` | Material 3 Lavender dark surface container palette, semantic tokens (`success`, `warning`, `info`), and typography. |
+| `dev.desx.ui` | `HomeScreen`, `ControlScreen`, `PairingScreen`, `SettingsScreen`, `AppNotificationsScreen`, `AboutScreen`, `UpdatesScreen`, `RequestFeatureScreen`, `CameraBlackoutOverlay`, `V2Formatters` | Active v2 Compose screens, OLED camera blackout overlay, and pure formatting/filtering helpers. |
+| `dev.desx.ui.components` | `MConnectTopBar`, `MConnectDrawerContent`, `SettingsWidgets` | Shared `72.dp` top bar (`ScanQr`, `LinkOff` disconnect, `Back`), `300.dp` navigation drawer, and reusable settings list controls. |
+| `dev.desx.ui.notifications` | `InstalledAppsLoader` | Async IO helper loading installed/system apps for `AppNotificationsScreen`. |
+| `dev.desx.ui.cards` / `sheets` / `macro` / `audio` | Legacy v1 composables (`DeckScreen`, `DiscoveryScreen`, `ObsStudioCard`, `DiscordVcCard`, `SystemMetricsSheet`, `NotificationFilterSheet`, etc.) | Retained unused in the repository after the v2 UI cutover. |
 
 ---
 
-## 2. Material 3 Design System & Dynamic Theming
+## 2. v2 Material 3 Design System & Navigation
 
-1. **Dynamic Wallpaper Theming (`dynamicDarkColorScheme`):** Derives primary, secondary, tertiary, and surface tones on
-   Android 12+, with a curated dark fallback palette on Android 8–11.
-2. **Semantic Color Tokens (`ExtendedColorScheme`):** Custom composition local providing `success`, `warning`, and `info`
-   roles with paired container/content colors.
-3. **Canonical M3 Components:** `TopAppBar`, `TabRow`, `OutlinedCard`, `FilterChip`, `AssistChip`, `FilledTonalButton`,
-   `OutlinedTextField`, and `ModalBottomSheet`.
+1. **Dark Lavender Palette (`M3DarkColorScheme`):** `dynamicColor` currently defaults to `false` so the app renders the
+   exact curated M3 dark tokens (`#141218` bg, `#1D1B20` / `#211F26` / `#2B2930` surface containers, `#D0BCFF` primary,
+   `#4F378B` primaryContainer). The **Theme** preset picker and wallpaper switch in `SettingsScreen` are currently local UI
+   placeholders.
+2. **Semantic Color Tokens (`ExtendedColorScheme`):** Composition local providing `success`, `warning`, and `info` roles
+   with paired container/content colors (used for the `ControlScreen` Audio Bridge permission banner and blackout/status cues).
+3. **Navigation Model (`AppScreen`):**
+   - Root screens: `HOME` (saved & nearby devices) and `CONTROL` (conditional Audio Bridge `mediaProjection` banner, 5×2 quick tile grid, latest clipboard card, inline High RAM tasks card + `ConfirmEndTaskDialog`).
+   - Drawer destinations (`MConnectDrawerContent`): `SCAN` (QR pairing + manual JSON fallback), `REQUEST_FEATURE` (placeholder), and `SETTINGS` (top bar has no `Back` button; system back returns to `previousRoot`).
+   - Settings sub-screens (preserving `settingsListState` scroll position): `APP_NOTIFICATIONS`, `UPDATES` (placeholder), and `ABOUT` (reuses `ic_launcher_foreground.xml`, dynamic version/ABI, GitHub links).
+4. **Canonical v2 Components:** `ModalNavigationDrawer`, `MConnectTopBar`, `LazyColumn`, custom `52×32` switch pills, choice chips, smooth sliders (`steps = 0`), rounded `24.dp` / `20.dp` cards, and `28.dp`↔`18.dp` animated quick tiles.
 
 ---
 
@@ -180,7 +188,7 @@ sequenceDiagram
 | `RECORD_AUDIO` | Phone microphone streaming | Runtime (mic feature) |
 | `POST_NOTIFICATIONS` | Ongoing foreground service notification (API 33+) | Runtime (first connect) |
 | `WRITE_SECURE_SETTINGS` | Toggle Android Wireless Debugging directly (`adb_wifi_enabled`) | Manual `adb shell pm grant` |
-| `QUERY_ALL_PACKAGES` | Populate installed apps in Notification Filter sheet | Install |
+| `QUERY_ALL_PACKAGES` | Populate installed apps in `AppNotificationsScreen` | Install |
 
 ---
 

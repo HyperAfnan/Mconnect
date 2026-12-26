@@ -5,10 +5,9 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented |
 | **Verified against** | `8d0bfe8`, 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/metrics.rs`, `linux/mconnect/src/server.rs`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`, `android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/metrics.rs`, `linux/mconnect/src/server/session.rs`, `android/app/src/main/java/dev/desx/connection/DeckConnectionManager.kt`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt` |
 
-Live RAM telemetry from the desktop: a percentage badge in the deck header and a bottom sheet listing the highest
-memory consumers.
+Live RAM telemetry from the desktop rendered directly inside the **High RAM tasks** card on `ControlScreen`.
 
 ## Payload
 
@@ -45,8 +44,9 @@ memory consumers.
 
 ## UI behaviour
 
-- Header badge: `RAM 53.4% ▾`, accented normally and red when `high_memory_warning` is set.
-- Tapping the badge opens `SystemMetricsSheet` with the task list and a per-process **End** button.
+- The **High RAM tasks** card sits inline on `ControlScreen` below the quick tile grid and clipboard card.
+- Its header displays used / total RAM (e.g. `10.5 GB / 15 GB` in monospace).
+- Each row shows process name, RSS size, proportional usage bar, `PID`, and an **End** pill opening `ConfirmEndTaskDialog`.
 - Process kill results are shown in a snackbar; killed PIDs are hidden locally until the next event.
 
 ## Failure modes
