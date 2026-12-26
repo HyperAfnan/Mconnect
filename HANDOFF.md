@@ -1,7 +1,7 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 02:52:00 IST (Live hardware smoke test passed for **Tier 4 Batch B17 (`#77` + `#78`)** on `realme RMX3868`: caught & fixed Android Keystore2 `DIGEST_NONE` requirement for Conscrypt `NONEwithECDSA` TLS signing (`desx_mtls_client_v2`), verified real mTLS pairing, zero bearer tokens on disk, cold-start DataStore+Tink persistence + auto-reconnect, no-cert TLS rejection, Audio Bridge over mTLS, and `AudioBridgeTileService` registration; daemon **`15.9 MiB` RSS**, Android **`BUILD SUCCESSFUL`**)
+2026-12-27 02:56:00 IST (Fixed GitHub Actions CI & Release workflows to install `libpipewire-0.3-dev` + `libclang-dev` for `pipewire-rs`; all 5 arch issues `#77`/`#78`/`#79`/`#80`/`#82` auto-closed on push)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
