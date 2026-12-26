@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import dev.desx.model.ProcessTask
 import dev.desx.model.SystemMetricsData
 import dev.desx.ui.theme.extendedColorScheme
 
@@ -25,10 +26,57 @@ fun SystemMetricsSheet(
     onShowSnackbar: (String) -> Unit
 ) {
     var killingPid by remember { mutableStateOf<Long?>(null) }
+    var pendingKillTask by remember { mutableStateOf<ProcessTask?>(null) }
     val killedPids = remember { mutableStateListOf<Long>() }
 
+    pendingKillTask?.let { task ->
+        AlertDialog(
+            onDismissRequest = { pendingKillTask = null },
+            title = {
+                Text(
+                    text = "End process?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Send SIGTERM to ${task.name} (PID ${task.pid}, ${task.rssMb} MB RAM)?"
+                )
+            },
+            confirmButton = {
+                FilledTonalButton(
+                    onClick = {
+                        pendingKillTask = null
+                        killingPid = task.pid
+                        onKillProcess(task.pid) { success, msg ->
+                            killingPid = null
+                            if (success) {
+                                killedPids.add(task.pid)
+                            }
+                            onShowSnackbar(if (success) "Ended ${task.name}" else "Failed: $msg")
+                        }
+                    },
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                ) {
+                    Text("End", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingKillTask = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            pendingKillTask = null
+            onDismiss()
+        },
         containerColor = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
@@ -163,16 +211,7 @@ fun SystemMetricsSheet(
                                 }
 
                                 FilledTonalButton(
-                                    onClick = {
-                                        killingPid = task.pid
-                                        onKillProcess(task.pid) { success, msg ->
-                                            killingPid = null
-                                            if (success) {
-                                                killedPids.add(task.pid)
-                                            }
-                                            onShowSnackbar(if (success) "Ended ${task.name}" else "Failed: $msg")
-                                        }
-                                    },
+                                    onClick = { pendingKillTask = task },
                                     enabled = killingPid != task.pid,
                                     colors = ButtonDefaults.filledTonalButtonColors(
                                         containerColor = MaterialTheme.colorScheme.errorContainer,

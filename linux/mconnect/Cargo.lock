@@ -877,6 +877,7 @@ dependencies = [
  "futures-util",
  "hostname",
  "image",
+ "libc",
  "mdns-sd",
  "opus",
  "qrcode",

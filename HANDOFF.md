@@ -1,11 +1,48 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 22:02:11 IST (Implemented **Batch 10** `#35`, `#47`, `#89`: supervised event-driven OBS WebSocket v5 client with SHA-256 auth, `2s` timeouts, backoff, flexible `/proc` matching, and async Niri commands — deployed & verified)
+2026-12-26 22:08:02 IST (Implemented **Batch 11** `#38`, `#45`, `#91`: `AlertDialog` kill confirmation, expanded protected components, strict PID validation, direct `libc::kill()`, and `sysconf(_SC_PAGESIZE)` RSS — Rust & Android verified, daemon deployed)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, uncommitted)**.
-> **Confirmed Open:** Remaining 19 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 11–17.
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, `ae0998f`), Hotfix (`73f3f3d`), Batch 10 (`#35`, `#47`, `#89`, local `2e3b269`), Batch 11 (`#38`, `#45`, `#91`, uncommitted)**.
+> **Confirmed Open:** Remaining 16 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 12–17.
+
+## ⚙️ Session 2026-12-26 (86) [22:08 IST] — Implemented Batch 11 (`#38`, `#45`, `#91`): Process Manager Hardening, `libc::kill()`, `sysconf(_SC_PAGESIZE)` & Kill Confirmation Dialog
+
+**Current State:**
+- Implemented Batch 11 (`#38`, `#45`, `#91`) across Linux (`Cargo.toml`, `Cargo.lock`, `processes.rs`), Android (`SystemMetricsSheet.kt`), and docs (`process-manager.md`, `security.md`, `limitations.md`). Auth-gated `event_tx` half of `#91` was already completed in Batch 1 (`#37`, `server.rs:745`).
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml`: **138 passed, 0 failed, 1 ignored** (`2.00s`; +5 new `processes.rs` tests).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (**0 warnings in `processes.rs`**; 44 pre-existing bin warnings elsewhere).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`38.33s`).
+  - Deployed `~/.local/bin/mconnect` and restarted `mconnect.service` (`ActiveState=active`, `MainPID=168695`, `RSS=11,232 KiB` / `11.0 MiB`, `MemoryCurrent=11,866,112` B).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 39s** (R8 + `lintVitalRelease` passed).
+- **Commit/push status:** Batch 10 committed locally as `2e3b269` (not pushed). Batch 11 is uncommitted on top of `2e3b269`.
+
+**Recent Changes:**
+1. **`linux/mconnect/Cargo.toml` & `Cargo.lock` (`#38`, `#45`):**
+   - Promoted existing `libc = "0.2"` (`0.2.190`, already in `Cargo.lock`) to a direct dependency (zero new downloads).
+2. **`linux/mconnect/src/actions/processes.rs` (`#38`, `#45`, `#91`):**
+   - Added `PAGE_SIZE_BYTES: LazyLock<u64>` querying `libc::sysconf(libc::_SC_PAGESIZE)` (fallback `4096`) and `resident_pages_to_mb()` using saturating arithmetic.
+   - Expanded `CRITICAL_COMPONENTS` with `kwin_wayland`, `gnome-shell`, `Xorg`, `Xwayland`, `dms`, `quickshell`, and `pulseaudio`, matched case-insensitively via `is_protected_component()`.
+   - Added strict `parse_target_pid()` rejecting negative values (e.g. `-1`), `0`, and `> i32::MAX` before calling `libc::kill()`.
+   - Replaced blocking `std::process::Command("kill")` with direct non-blocking `libc::kill(pid, signal)` mapping `ESRCH` / `EPERM` to clear errors.
+   - Added 5 unit tests: `test_resident_pages_to_mb`, `test_page_size_bytes_is_sane`, `test_is_protected_component`, `test_parse_target_pid_rejects_negative_and_overflow`, `test_kill_process_terminates_dummy_child_and_reports_esrch`.
+3. **`android/app/src/main/java/dev/desx/ui/sheets/SystemMetricsSheet.kt` (`#38`, `#91`):**
+   - Added `pendingKillTask` state and a Material 3 `AlertDialog` confirmation showing process name, PID, and RAM usage before dispatching `process_kill`.
+4. **Docs:** Synced `docs/features/process-manager.md`, `docs/security.md`, and removed `#38`/`#45` from `docs/limitations.md`.
+
+**Decisions & Rationales:**
+- Used `libc = "0.2"` (already resolved in `Cargo.lock`) for direct `sysconf(_SC_PAGESIZE)` and `kill(2)` syscalls instead of spawning subprocesses.
+- Explicitly rejected negative PIDs in `parse_target_pid()` so a malformed request like `-1` can never pass into `libc::kill(-1, sig)`.
+
+**Next Steps:**
+1. Commit Batch 11 locally (`Fixes #38`, `Fixes #45`, `Fixes #91`) when ready (keep unpushed until bulk push).
+2. Plan and implement **Tier 3, Batch 12 (`#42`, `#43`, `#46`)**: clipboard echo hash TTL + `wl-copy`/`xclip` timeout, stop persisting/broadcasting clipboard with 0 clients & bound `send_clip_hook`, and fix `apps.rs` hardcoded URL / inherited stdio.
+3. Optional hardware smoke test of `SystemMetricsSheet` `AlertDialog` on signed APK.
+
+**Known Issues & Blockers:**
+- Remaining 16 non-doc GitHub issues open across Batches 12–17.
 
 ## 🎥 Session 2026-12-26 (85) [22:02 IST] — Implemented Batch 10 (`#35`, `#47`, `#89`): Supervised OBS WebSocket v5 Client & Async Niri Focus
 

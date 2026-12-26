@@ -106,9 +106,12 @@ interpolation:
 ### Process Termination Protection
 
 `actions/processes.rs` validates every `process_kill` request before signalling:
+- Strictly parses `pid` in `1..=i32::MAX` (rejecting negative/zero/overflow values before calling `libc::kill()`).
 - Rejects PID ≤ 2 (`init`, `systemd`) and the daemon's own PID.
-- Rejects critical desktop infrastructure checked against `/proc/<pid>/comm` (e.g. `pipewire`, `pipewire-pulse`, `niri`,
-  `hyprland`).
+- Rejects critical desktop infrastructure checked case-insensitively against `/proc/<pid>/comm` (including `systemd`,
+  `mconnect`, `niri`, `sway`, `hyprland`, `kwin_wayland`, `gnome-shell`, `Xorg`, `Xwayland`, `waybar`, `dms`,
+  `quickshell`, `pipewire`, `pipewire-pulse`, `wireplumber`, `pulseaudio`, `dbus-daemon`, `dbus-broker`, `polkitd`,
+  `login`, `agetty`, `init`).
 
 ### Clipboard Privacy, Echo Suppression & Size Cap
 

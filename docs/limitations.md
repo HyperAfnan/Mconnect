@@ -78,7 +78,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 | D-Bus notification listener does not reconnect on bus restart; Mute App not persisted | Desktop mute rules reset on restart | Re-mute or configure `ignored_packages` in `config.toml` | [#39](https://github.com/HyperAfnan/Mconnect/issues/39), [#40](https://github.com/HyperAfnan/Mconnect/issues/40) |
 | Android clipboard echo hashes lack TTL; `set_clipboard` lacks utility timeout | Repeated identical copy may suppress until another copy | Copy a different value or re-paste | [#42](https://github.com/HyperAfnan/Mconnect/issues/42) |
 | `obs_toggle_window` requires Niri compositor | Returns error outside Niri | Use OBS directly on other compositors | — |
-| `process_kill` has no confirmation dialog & blocks Tokio briefly | Accidental tap kills process immediately | Choose rows carefully | [#38](https://github.com/HyperAfnan/Mconnect/issues/38), [#45](https://github.com/HyperAfnan/Mconnect/issues/45) |
 | `targetSdk` is still `34` | Behind current Android 15/16 targetSdk | Planned upgrade alongside decomposition | [#80](https://github.com/HyperAfnan/Mconnect/issues/80) |
 | Hardware audio test (`test_phone_mic_lifecycle`) is ignored by default | Requires live PipeWire session | Run explicitly with `--ignored` on desktop | — |
 

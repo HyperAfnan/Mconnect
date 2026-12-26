@@ -29,6 +29,7 @@ rustls-pki-types = "1.16"
 rustls-pemfile = "2.2"
 rcgen = { version = "0.14", features = ["pem", "ring"] }
 sha2 = "0.10"
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
