@@ -95,10 +95,15 @@ enum Commands {
         #[command(subcommand)]
         action: ScreenAction,
     },
-    /// Toggle phone mic, mic/VC recording, or virtual camera
+    /// Toggle phone mic, mic/VC recording, virtual camera, or audio bridge
     Toggle {
         #[command(subcommand)]
         target: ToggleTarget,
+    },
+    /// Control bidirectional wireless audio bridge (PC <-> Phone)
+    Audio {
+        #[command(subcommand)]
+        action: AudioBridgeAction,
     },
     /// Internal hook executed by wl-paste --watch to stream clipboard events to the daemon
     #[command(hide = true)]
@@ -117,6 +122,22 @@ enum ToggleTarget {
     Record,
     /// Toggle phone virtual camera streaming
     Camera,
+    /// Toggle wireless audio bridge (PC <-> Phone)
+    Audio,
+}
+
+#[derive(Subcommand, Debug)]
+enum AudioBridgeAction {
+    /// Toggle wireless audio bridge on/off
+    Toggle,
+    /// Stream PC audio to phone
+    PcToPhone,
+    /// Stream phone audio to PC
+    PhoneToPc,
+    /// Stop wireless audio bridge
+    Stop,
+    /// Toggle auto-bridge by headset presence
+    Auto,
 }
 
 #[derive(Subcommand, Debug)]
@@ -835,6 +856,7 @@ async fn main() -> ExitCode {
                     ToggleTarget::Mic => "mic_toggle",
                     ToggleTarget::Record => "record_toggle",
                     ToggleTarget::Camera => "camera_toggle",
+                    ToggleTarget::Audio => "audio_bridge_toggle",
                 };
                 match send_control_command(serde_json::json!({ "action": action })).await {
                     Ok(resp) => {
@@ -844,6 +866,32 @@ async fn main() -> ExitCode {
                                 println!("{msg}");
                             } else {
                                 eprintln!("Toggle error: {msg}");
+                            }
+                        }
+                        return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+                    }
+                    Err(e) => {
+                        eprintln!("Error querying daemon: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            Commands::Audio { action } => {
+                let req = match action {
+                    AudioBridgeAction::Toggle => serde_json::json!({ "action": "audio_bridge_toggle" }),
+                    AudioBridgeAction::PcToPhone => serde_json::json!({ "action": "audio_bridge_start", "direction": "pc_to_phone" }),
+                    AudioBridgeAction::PhoneToPc => serde_json::json!({ "action": "audio_bridge_start", "direction": "phone_to_pc" }),
+                    AudioBridgeAction::Stop => serde_json::json!({ "action": "audio_bridge_stop" }),
+                    AudioBridgeAction::Auto => serde_json::json!({ "action": "audio_bridge_auto_toggle" }),
+                };
+                match send_control_command(req).await {
+                    Ok(resp) => {
+                        let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("error");
+                        if let Some(msg) = resp.get("message").and_then(|v| v.as_str()) {
+                            if status == "ok" {
+                                println!("{msg}");
+                            } else {
+                                eprintln!("Audio bridge error: {msg}");
                             }
                         }
                         return if status == "ok" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
@@ -936,6 +984,7 @@ async fn main() -> ExitCode {
                     &config_arc.audio_bridge,
                     state_watch.clone(),
                     Arc::clone(&pw_mon),
+                    app.runtime.clone(),
                 )
                 .await;
             let ab_svc = Arc::clone(&app.audio_bridge);

@@ -47,6 +47,14 @@ Singleton {
     readonly property bool micActive: (stateData && stateData.audio && stateData.audio.mic_active) ? true : false
     readonly property bool recordingActive: (stateData && stateData.audio && stateData.audio.recording_active) ? true : false
     readonly property bool headphoneActive: (stateData && stateData.audio && stateData.audio.headphone_active) ? true : false
+    readonly property var audioBridge: (stateData && stateData.audio_bridge) ? stateData.audio_bridge : null
+    readonly property string audioBridgeDirection: (audioBridge && audioBridge.active_direction) ? audioBridge.active_direction : "off"
+    readonly property bool audioBridgeActive: audioBridgeDirection !== "off"
+    readonly property bool audioBridgeAutoEnabled: (audioBridge && audioBridge.auto_enabled !== undefined) ? audioBridge.auto_enabled : true
+    readonly property string audioBridgeStatus: (audioBridge && audioBridge.status) ? audioBridge.status : "idle"
+    readonly property string audioBridgePcHeadset: (audioBridge && audioBridge.pc_headset_name) ? audioBridge.pc_headset_name : ""
+    readonly property string audioBridgePhoneHeadset: (audioBridge && audioBridge.phone_headset_name) ? audioBridge.phone_headset_name : ""
+    readonly property bool audioBridgeProjectionReady: (audioBridge && audioBridge.projection_ready) ? true : false
     readonly property var wirelessAdb: (stateData && stateData.wireless_adb) ? stateData.wireless_adb : null
     readonly property bool adbEnabled: (wirelessAdb && wirelessAdb.enabled) ? true : false
     readonly property bool adbConnected: (wirelessAdb && wirelessAdb.connected) ? true : false
@@ -363,6 +371,19 @@ Singleton {
         }
     }
 
+    CliProcess {
+        id: audioBridgeProc
+        actionLabel: "Audio bridge"
+        onSucceeded: {
+            root.clearErrorIfAction(actionLabel);
+            Qt.callLater(root.reloadState);
+        }
+        onFailed: (label, err, code) => {
+            root.reportError(label, err, code);
+            Qt.callLater(root.reloadState);
+        }
+    }
+
     function reloadState() {
         if (root.runtimeDir.length === 0) return;
         try {
@@ -491,6 +512,26 @@ Singleton {
 
     function toggleRecord() {
         recordToggleProc.run(["mconnect", "toggle", "record"]);
+    }
+
+    function toggleAudioBridge() {
+        audioBridgeProc.run(["mconnect", "audio", "toggle"]);
+    }
+
+    function startAudioBridgePcToPhone() {
+        audioBridgeProc.run(["mconnect", "audio", "pc-to-phone"]);
+    }
+
+    function startAudioBridgePhoneToPc() {
+        audioBridgeProc.run(["mconnect", "audio", "phone-to-pc"]);
+    }
+
+    function stopAudioBridge() {
+        audioBridgeProc.run(["mconnect", "audio", "stop"]);
+    }
+
+    function toggleAudioBridgeAuto() {
+        audioBridgeProc.run(["mconnect", "audio", "auto"]);
     }
 
     function toggleCamera() {

@@ -1,11 +1,41 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 00:55:00 IST (Implemented and **live-verified both directions** of **Bidirectional Wireless Audio Bridge** `PC ↔ Phone` in 48 kHz stereo Opus over authenticated WSS `0x02`/`0x03`, auto-routing to whichever device alone has a headset connected; Rust **160/160 tests, 0 release warnings**, Android `testDebugUnitTest assembleRelease` **BUILD SUCCESSFUL**, live `PC → Phone` & `Phone → PC` verified on `realme RMX3868` at **`~15.3–15.6 MiB` RSS**)
+2026-12-27 01:03:00 IST (Added **Audio Bridge Quick Settings Tile** on Android + **DMS UI** bar toggle, popup row, `mconnect-state.json` state, and `mconnect audio` / `mconnect toggle audio` CLI/IPC; Rust **160/160 tests, 0 release warnings**, live daemon deployed at **`15.0 MiB` RSS**, DMS **`mconnect [loaded]`**, Android **`BUILD SUCCESSFUL`**)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + `408f9f5`), and Bidirectional Wireless Audio Bridge (committed locally on top of `09881bc`)**.
+> **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80` — `86c9ee8` + `e9791fd` + `4aabce2` + `408f9f5`), Bidirectional Wireless Audio Bridge (`269162d`), and Audio Bridge Quick Tile + DMS UI toggles (committed on top of `269162d`)**.
 > **Confirmed Open:** Remaining **2** post-`v0.1.0` architectural issues in Tier 4 Batch B17 (`#77` Tink/DataStore migration, `#78` breaking mTLS upgrade).
+
+## 🎛️ Session 2026-12-27 (92) [01:03 IST] — Added Audio Bridge Android Quick Tile & DMS UI Toggles
+
+**Current State:**
+- Exposed **Bidirectional Wireless Audio Bridge** controls in both **Android Quick Settings** and **DMS desktop UI** (committed locally on top of `269162d`):
+  - **Linux IPC/CLI (`linux/mconnect/src/`):**
+    - Added `AudioBridgeRuntimeInfo` to `DaemonRuntimeState` in `runtime_state.rs` (`active_direction`, `auto_enabled`, `status`, `pc_headset_name`, `phone_headset_name`, `projection_ready`) and updated `AudioBridgeService::publish_state()` to sync it to `mconnect-state.json`.
+    - Added `audio_bridge_toggle`, `audio_bridge_start`, `audio_bridge_stop`, `audio_bridge_auto_toggle` in `server/control.rs` and `toggle_from_desktop()` in `actions/audio_bridge.rs`.
+    - Added `mconnect toggle audio` and `mconnect audio {toggle|pc-to-phone|phone-to-pc|stop|auto}` in `main.rs`.
+  - **DMS UI (`dux-plugin/`):**
+    - `services/MConnectService.qml`: exposed `audioBridge*` reactive properties and `toggleAudioBridge()`, `startAudioBridgePcToPhone()`, `startAudioBridgePhoneToPc()`, `stopAudioBridge()`, `toggleAudioBridgeAuto()`.
+    - `MConnectWidget.qml`: added `BarToggleButton` (`headset`/`headphones`) on the horizontal bar pill with direction tooltip.
+    - `components/HardwareStatusCard.qml`: added **Audio Bridge** row with live badge (`PC → PHONE` / `PHONE → PC` / `NEEDS PERM` / `IDLE`), `Start`/`Stop`, `PC → Phone`, `Phone → PC`, and `Auto: ON/OFF` controls.
+  - **Android Quick Settings Tile (`android/app/src/`):**
+    - Added `AudioBridgeTileService.kt` (mirrors `PhoneMicTileService.kt`, clean coroutine scope cancellation in `onDestroy()`, `STATE_ACTIVE` while streaming, `Allow Phone Audio` collapse-launch into `MainActivity` when `awaiting_projection`, `STATE_UNAVAILABLE` when disconnected).
+    - Added `res/drawable/ic_tile_audio_bridge.xml`, `tile_audio_bridge` string in `res/values/strings.xml`, and registered the service in `AndroidManifest.xml`.
+- **Verified:**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **160 passed, 0 failed, 1 ignored** (`2.00s`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`35.96s`).
+  - Deployed `~/.local/bin/mconnect` (`MainPID=250778`, **`RSS=15,372 KiB` / `15.0 MiB`**); verified live `mconnect-state.json` `audio_bridge` JSON (`active_direction: "phone_to_pc"`, `projection_ready: true`), `mconnect audio --help`, and reloaded DMS plugin (**`PLUGIN_RELOAD_SUCCESS: mconnect`** / **`mconnect [loaded]`**).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 40s** (all unit tests, R8, `lintVitalRelease` passed).
+- **Commit/push status:** Committed locally on `main` right after `269162d` (not pushed to `origin/main`).
+
+**Next Steps:**
+1. Sign & install the updated release APK to add/test the new **Audio Bridge** Quick Settings tile on `realme RMX3868` (also picks up the `AudioBridgeCard.kt` toggle spacing tweak).
+2. Push `main` to `origin/main` when ready to auto-close `#79`, `#80`, and `#82`.
+3. Plan and implement final Tier 4 Batch **B17** (`#77` DataStore + Tink migration, `#78` breaking mTLS upgrade).
+
+**Known Issues & Blockers:**
+- B17 (`#77`, `#78`) remains open.
 
 ## 🔁 Session 2026-12-27 (91) [00:55 IST] — Implemented & Live-Verified Bidirectional Wireless Audio Bridge (`PC ↔ Phone`)
 

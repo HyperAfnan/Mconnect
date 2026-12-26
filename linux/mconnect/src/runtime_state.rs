@@ -41,6 +41,29 @@ pub struct AudioRuntimeInfo {
     pub recording_active: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioBridgeRuntimeInfo {
+    pub active_direction: String,
+    pub auto_enabled: bool,
+    pub status: String,
+    pub pc_headset_name: Option<String>,
+    pub phone_headset_name: Option<String>,
+    pub projection_ready: bool,
+}
+
+impl Default for AudioBridgeRuntimeInfo {
+    fn default() -> Self {
+        Self {
+            active_direction: "off".to_string(),
+            auto_enabled: true,
+            status: "idle".to_string(),
+            pc_headset_name: None,
+            phone_headset_name: None,
+            projection_ready: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirelessAdbRuntimeInfo {
     pub enabled: bool,
@@ -115,6 +138,8 @@ pub struct DaemonRuntimeState {
     pub wireless_adb: WirelessAdbRuntimeInfo,
     #[serde(default)]
     pub screen_share: ScreenShareRuntimeInfo,
+    #[serde(default)]
+    pub audio_bridge: AudioBridgeRuntimeInfo,
     pub last_updated: u64,
 }
 
@@ -137,6 +162,7 @@ impl Default for DaemonRuntimeState {
             pending_pairing: None,
             wireless_adb: WirelessAdbRuntimeInfo::default(),
             screen_share: ScreenShareRuntimeInfo::default(),
+            audio_bridge: AudioBridgeRuntimeInfo::default(),
             last_updated: now_secs(),
         }
     }
@@ -324,6 +350,16 @@ impl RuntimeState {
     pub fn set_screen_share_state(&self, info: ScreenShareRuntimeInfo) {
         let mut store = self.inner.lock().unwrap();
         store.snapshot.screen_share = info;
+        store.snapshot.last_updated = now_secs();
+        write_state_file_atomic(&store.snapshot);
+    }
+
+    pub fn set_audio_bridge_state(&self, info: AudioBridgeRuntimeInfo) {
+        let mut store = self.inner.lock().unwrap();
+        if store.snapshot.audio_bridge == info {
+            return;
+        }
+        store.snapshot.audio_bridge = info;
         store.snapshot.last_updated = now_secs();
         write_state_file_atomic(&store.snapshot);
     }

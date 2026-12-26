@@ -254,6 +254,20 @@ PluginComponent {
                 onClicked: MConnectService.toggleMic()
             }
 
+            // Wireless Audio Bridge Toggle Button on Bar
+            BarToggleButton {
+                visible: MConnectService.connected || MConnectService.audioBridgeActive
+                active: MConnectService.audioBridgeActive
+                iconName: MConnectService.audioBridgeActive ? "headset" : "headphones"
+                tooltipText: {
+                    if (MConnectService.audioBridgeDirection === "pc_to_phone") return "Stop Audio Bridge (PC → Phone)";
+                    if (MConnectService.audioBridgeDirection === "phone_to_pc") return "Stop Audio Bridge (Phone → PC)";
+                    return "Start Wireless Audio Bridge";
+                }
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: MConnectService.toggleAudioBridge()
+            }
+
             // Recording Toggle Button on Bar
             BarToggleButton {
                 visible: MConnectService.connected || MConnectService.recordingActive

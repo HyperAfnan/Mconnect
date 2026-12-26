@@ -184,6 +184,192 @@ Rectangle {
             }
         }
 
+        // Wireless Audio Bridge Row
+        Rectangle {
+            Layout.fillWidth: true
+            implicitHeight: abCol.implicitHeight + (Theme.spacingS * 2)
+            radius: Theme.cornerRadius
+            color: MConnectService.audioBridgeActive
+                ? Theme.withAlpha(Theme.success, 0.12)
+                : (MConnectService.audioBridgeStatus === "awaiting_projection"
+                    ? Theme.withAlpha(Theme.warning, 0.10)
+                    : Theme.withAlpha(Theme.surface, 0.4))
+            border.color: MConnectService.audioBridgeActive
+                ? Theme.withAlpha(Theme.success, 0.3)
+                : (MConnectService.audioBridgeStatus === "awaiting_projection"
+                    ? Theme.withAlpha(Theme.warning, 0.3)
+                    : "transparent")
+            border.width: 1
+
+            ColumnLayout {
+                id: abCol
+                anchors.fill: parent
+                anchors.margins: Theme.spacingS
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingS
+
+                    DIcon {
+                        name: MConnectService.audioBridgeActive ? "headset" : "headphones"
+                        size: 18
+                        color: MConnectService.audioBridgeActive
+                            ? Theme.success
+                            : (MConnectService.audioBridgeStatus === "awaiting_projection"
+                                ? Theme.warning
+                                : Theme.surfaceVariantText)
+                    }
+
+                    StyledText {
+                        text: "Audio Bridge"
+                        font.pixelSize: Theme.fontSizeSmall
+                        font.weight: Font.Medium
+                        color: Theme.surfaceText
+                        Layout.fillWidth: true
+                    }
+
+                    Rectangle {
+                        radius: 4
+                        color: MConnectService.audioBridgeActive
+                            ? Theme.success
+                            : (MConnectService.audioBridgeStatus === "awaiting_projection"
+                                ? Theme.warning
+                                : Theme.withAlpha(Theme.surfaceVariantText, 0.2))
+                        implicitWidth: abBadgeText.implicitWidth + 12
+                        implicitHeight: 20
+
+                        StyledText {
+                            id: abBadgeText
+                            anchors.centerIn: parent
+                            text: {
+                                if (MConnectService.audioBridgeDirection === "pc_to_phone") return "PC → PHONE";
+                                if (MConnectService.audioBridgeDirection === "phone_to_pc") return "PHONE → PC";
+                                if (MConnectService.audioBridgeStatus === "awaiting_projection") return "NEEDS PERM";
+                                return "IDLE";
+                            }
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Bold
+                            color: (MConnectService.audioBridgeActive || MConnectService.audioBridgeStatus === "awaiting_projection")
+                                ? Theme.surface
+                                : Theme.surfaceVariantText
+                        }
+                    }
+
+                    Rectangle {
+                        visible: MConnectService.connected || MConnectService.audioBridgeActive
+                        radius: 4
+                        color: MConnectService.audioBridgeActive
+                            ? Theme.withAlpha(Theme.error, 0.16)
+                            : Theme.withAlpha(Theme.primary, 0.18)
+                        implicitWidth: abActionText.implicitWidth + 14
+                        implicitHeight: 22
+
+                        StyledText {
+                            id: abActionText
+                            anchors.centerIn: parent
+                            text: MConnectService.audioBridgeActive ? "Stop" : "Start"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Bold
+                            color: MConnectService.audioBridgeActive ? Theme.error : Theme.primary
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: MConnectService.toggleAudioBridge()
+                        }
+                    }
+                }
+
+                RowLayout {
+                    visible: MConnectService.connected || MConnectService.audioBridgeActive
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    Rectangle {
+                        radius: 4
+                        color: MConnectService.audioBridgeDirection === "pc_to_phone"
+                            ? Theme.withAlpha(Theme.success, 0.22)
+                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
+                        implicitWidth: p2phText.implicitWidth + 12
+                        implicitHeight: 22
+
+                        StyledText {
+                            id: p2phText
+                            anchors.centerIn: parent
+                            text: "PC → Phone"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Medium
+                            color: MConnectService.audioBridgeDirection === "pc_to_phone" ? Theme.success : Theme.surfaceText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (MConnectService.audioBridgeDirection === "pc_to_phone") MConnectService.stopAudioBridge();
+                                else MConnectService.startAudioBridgePcToPhone();
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        radius: 4
+                        color: MConnectService.audioBridgeDirection === "phone_to_pc"
+                            ? Theme.withAlpha(Theme.success, 0.22)
+                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
+                        implicitWidth: ph2pText.implicitWidth + 12
+                        implicitHeight: 22
+
+                        StyledText {
+                            id: ph2pText
+                            anchors.centerIn: parent
+                            text: "Phone → PC"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Medium
+                            color: MConnectService.audioBridgeDirection === "phone_to_pc" ? Theme.success : Theme.surfaceText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (MConnectService.audioBridgeDirection === "phone_to_pc") MConnectService.stopAudioBridge();
+                                else MConnectService.startAudioBridgePhoneToPc();
+                            }
+                        }
+                    }
+
+                    Item { Layout.fillWidth: true }
+
+                    Rectangle {
+                        radius: 4
+                        color: MConnectService.audioBridgeAutoEnabled
+                            ? Theme.withAlpha(Theme.primary, 0.18)
+                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
+                        implicitWidth: abAutoText.implicitWidth + 12
+                        implicitHeight: 22
+
+                        StyledText {
+                            id: abAutoText
+                            anchors.centerIn: parent
+                            text: MConnectService.audioBridgeAutoEnabled ? "Auto: ON" : "Auto: OFF"
+                            font.pixelSize: Theme.fontSizeSmall - 2
+                            font.weight: Font.Medium
+                            color: MConnectService.audioBridgeAutoEnabled ? Theme.primary : Theme.surfaceVariantText
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: MConnectService.toggleAudioBridgeAuto()
+                        }
+                    }
+                }
+            }
+        }
+
         // Mic Recording Row
         Rectangle {
             Layout.fillWidth: true

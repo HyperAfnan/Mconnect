@@ -404,6 +404,49 @@ async fn dispatch_control_action(
             Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
             Err(err) => serde_json::json!({ "status": "error", "message": err }),
         },
+        "audio_bridge_toggle" => {
+            if state_ref.runtime.get_connected_client_ip().is_none() {
+                serde_json::json!({
+                    "status": "error",
+                    "message": "No Android device is currently connected",
+                })
+            } else {
+                match state_ref.audio_bridge.toggle_from_desktop().await {
+                    Ok(msg) => serde_json::json!({ "status": "ok", "message": msg }),
+                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                }
+            }
+        }
+        "audio_bridge_start" => {
+            if state_ref.runtime.get_connected_client_ip().is_none() {
+                serde_json::json!({
+                    "status": "error",
+                    "message": "No Android device is currently connected",
+                })
+            } else {
+                let params = parsed.get("params").unwrap_or(parsed);
+                match state_ref.audio_bridge.start_manual(params).await {
+                    Ok(_) => serde_json::json!({ "status": "ok", "message": "Audio bridge started" }),
+                    Err(err) => serde_json::json!({ "status": "error", "message": err }),
+                }
+            }
+        }
+        "audio_bridge_stop" => match state_ref.audio_bridge.stop_manual().await {
+            Ok(_) => serde_json::json!({ "status": "ok", "message": "Audio bridge stopped" }),
+            Err(err) => serde_json::json!({ "status": "error", "message": err }),
+        },
+        "audio_bridge_auto_toggle" => {
+            let cur = state_ref.audio_bridge.get_state().await.auto_enabled;
+            let next = parsed.get("enabled").and_then(|v| v.as_bool()).unwrap_or(!cur);
+            match state_ref.audio_bridge.set_mode(&serde_json::json!({ "auto_enabled": next })).await {
+                Ok(_) => serde_json::json!({
+                    "status": "ok",
+                    "enabled": next,
+                    "message": if next { "Auto audio bridge enabled" } else { "Auto audio bridge disabled" },
+                }),
+                Err(err) => serde_json::json!({ "status": "error", "message": err }),
+            }
+        }
         _ => serde_json::json!({ "status": "unknown_action" }),
     }
 }

@@ -13,6 +13,7 @@
     <string name="tile_screen_share">Screen Share</string>
     <string name="tile_wireless_adb">Wireless ADB</string>
     <string name="tile_phone_mic">Phone Mic</string>
+    <string name="tile_audio_bridge">Audio Bridge</string>
     <string name="tile_mic_record">Mic Record</string>
     <string name="tile_virtual_camera">Virtual Camera</string>
     <string name="notification_clip_toggle_on">Clip Sync: ON</string>

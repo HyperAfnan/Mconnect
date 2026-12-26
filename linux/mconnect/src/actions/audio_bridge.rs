@@ -16,6 +16,7 @@ use crate::actions::jitter_buffer::JitterBuffer;
 use crate::actions::pipewire_monitor::PipeWireMonitor;
 use crate::channels::StateWatchers;
 use crate::config::AudioBridgeConfig;
+use crate::runtime_state::{AudioBridgeRuntimeInfo, RuntimeState};
 
 pub const FRAME_PC_TO_PHONE: u8 = 0x02;
 pub const FRAME_PHONE_TO_PC: u8 = 0x03;
@@ -219,6 +220,7 @@ pub struct AudioBridgeService {
     outbound_clients: Arc<Mutex<HashMap<String, mpsc::Sender<Vec<u8>>>>>,
     pw_monitor: Mutex<Option<Arc<PipeWireMonitor>>>,
     state_watch: Mutex<Option<StateWatchers>>,
+    runtime: Mutex<Option<RuntimeState>>,
     config_path: Mutex<Option<std::path::PathBuf>>,
 }
 
@@ -241,6 +243,7 @@ impl AudioBridgeService {
             outbound_clients: Arc::new(Mutex::new(HashMap::new())),
             pw_monitor: Mutex::new(None),
             state_watch: Mutex::new(None),
+            runtime: Mutex::new(None),
             config_path: Mutex::new(None),
         }
     }
@@ -251,6 +254,7 @@ impl AudioBridgeService {
         cfg: &AudioBridgeConfig,
         state_watch: StateWatchers,
         pw_monitor: Arc<PipeWireMonitor>,
+        runtime: RuntimeState,
     ) {
         {
             let mut inner = self.inner.lock().await;
@@ -261,6 +265,7 @@ impl AudioBridgeService {
         *self.config_path.lock().await = Some(config_path);
         *self.state_watch.lock().await = Some(state_watch);
         *self.pw_monitor.lock().await = Some(pw_monitor);
+        *self.runtime.lock().await = Some(runtime);
         self.publish_state().await;
     }
 
@@ -334,9 +339,51 @@ impl AudioBridgeService {
 
     async fn publish_state(&self) {
         let snap = self.inner.lock().await.to_public();
+        if let Some(rt) = self.runtime.lock().await.as_ref() {
+            let dir = match snap.active_direction {
+                BridgeDirection::Off => "off",
+                BridgeDirection::PcToPhone => "pc_to_phone",
+                BridgeDirection::PhoneToPc => "phone_to_pc",
+            };
+            rt.set_audio_bridge_state(AudioBridgeRuntimeInfo {
+                active_direction: dir.to_string(),
+                auto_enabled: snap.auto_enabled,
+                status: snap.status.clone(),
+                pc_headset_name: snap.pc_headset.device_name.clone(),
+                phone_headset_name: snap.phone_headset.device_name.clone(),
+                projection_ready: snap.projection_ready,
+            });
+        }
         if let Some(watch) = self.state_watch.lock().await.as_ref() {
             watch.publish_audio_bridge(snap);
         }
+    }
+
+    pub async fn toggle_from_desktop(&self) -> Result<String, String> {
+        let (active, pc_conn, phone_conn, proj_ready) = {
+            let inner = self.inner.lock().await;
+            (
+                inner.active_direction,
+                inner.pc_headset.connected,
+                inner.phone_headset.connected,
+                inner.projection_ready,
+            )
+        };
+        if active != BridgeDirection::Off {
+            self.stop_manual().await?;
+            return Ok("Audio bridge stopped".to_string());
+        }
+        let target = if pc_conn && !phone_conn && proj_ready {
+            "phone_to_pc"
+        } else {
+            "pc_to_phone"
+        };
+        self.start_manual(&serde_json::json!({ "direction": target })).await?;
+        Ok(if target == "phone_to_pc" {
+            "Audio bridge started (Phone → PC)".to_string()
+        } else {
+            "Audio bridge started (PC → Phone)".to_string()
+        })
     }
 
     async fn persist_config(&self, enabled: bool, mute_pc_speakers: bool, bitrate_kbps: u32) {
