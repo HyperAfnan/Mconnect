@@ -19,6 +19,7 @@ const CAPABILITIES: &[&str] = &[
     "system_metrics",
     "adb_wireless",
     "screen_share",
+    "clipboard_images",
 ];
 
 pub(super) async fn reject_auth_and_close(

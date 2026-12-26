@@ -5,11 +5,9 @@
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
 | **Verified against** | `8d0bfe8`, 2026-12-26 |
-| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` |
+| **Source of truth** | `linux/mconnect/src/actions/clipboard.rs`, `linux/mconnect/src/actions/clipboard_image.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/clipboard/ClipboardSyncManager.kt`, `android/app/src/main/java/dev/desx/clipboard/ClipboardImageTransfer.kt`, `android/app/src/main/java/dev/desx/ui/ControlScreen.kt`, `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt` |
 
-MConnect provides bidirectional, low-latency clipboard synchronization between Arch Linux Wayland sessions and Android.
-Copying text on either device syncs it to the other, guarded by echo suppression hashes, sensitive MIME filtering, and
-a `1 MiB` UTF-8 payload cap.
+MConnect provides bidirectional, low-latency clipboard synchronization for both **text and images** between Arch Linux Wayland sessions and Android, guarded by echo suppression, sensitive MIME filtering, a `1 MiB` UTF-8 text cap, and chunked `0x04` binary image streaming (`<= 10 MiB` lossless, auto-compressed above `10 MiB`).
 
 ---
 
@@ -74,18 +72,31 @@ sequenceDiagram
 
 ---
 
-## 4. Configuration (`~/.config/deck/config.toml`)
+## 4. Image Sync (`0x04` Chunked Binary Streaming)
+
+- **Transport:** Images stream over the existing mTLS WebSocket in `32 KiB` binary frames prefixed with `[0x04][16B UUID][u32 BE seq]` (`clipboard_images` capability). The `1.25 MiB` text limit, `64 KiB` pre-auth limit, and `4,096` B audio frame cap stay unchanged; `tokio::select! { biased; ... }` keeps audio frames ahead of image chunks.
+- **FIFO MIME Selection:** Checks all offered MIME lines for sensitive hints (`x-kde-passwordManagerHint`, `text/x-moz-password`, `application/x-secret`, `CLIPBOARD_STATE=sensitive`, Android `EXTRA_IS_SENSITIVE`), then selects the first offered supported text or allowlisted image MIME (`image/png`, `image/jpeg`, `image/webp`, `image/gif`; `image/svg+xml` rejected) with no cross-type priority.
+- **Compression:** Images `<= 10 MiB` pass through verbatim (lossless). Images between `10 MiB` and `50 MiB` are auto-compressed into `<= 10 MiB` (`image::codecs::jpeg::JpegEncoder` inside short-lived `clip-hook` on Linux; `Bitmap.CompressFormat.WEBP_LOSSY`/`WEBP` on Android).
+- **Privacy:** Linux stores active temp files in `0700`/`0600` `$XDG_RUNTIME_DIR/mconnect-clipboard/` and Android uses a non-exported `FileProvider` over `cacheDir/clipboard_images/`. Both sides wipe cached/partial images immediately on disconnect.
+- **UI:** `ControlScreen`'s **Clipboard** card renders a downsampled thumbnail preview with MIME/size label and tap-to-copy; `Settings → Clipboard` includes a **Sync images** toggle.
+
+---
+
+## 5. Configuration (`~/.config/deck/config.toml`)
 
 ```toml
 [clipboard]
 enabled = true
 filter_sensitive = true
-max_size_bytes = 1048576     # 1 MiB default cap
+max_size_bytes = 1048576            # 1 MiB text cap
+sync_images = true                  # bidirectional chunked image sync
+max_image_size_bytes = 10485760     # 10 MiB lossless threshold & wire cap
+max_raw_image_size_bytes = 52428800 # 50 MiB outer raw safety cap before compression
 ```
 
 ---
 
-## 5. Failure Modes
+## 6. Failure Modes
 
 | Symptom | Cause | Solution |
 |---|---|---|

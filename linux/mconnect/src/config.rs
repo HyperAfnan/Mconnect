@@ -320,6 +320,12 @@ pub struct ClipboardConfig {
     pub filter_sensitive: bool,
     #[serde(default = "default_clipboard_max_size_bytes")]
     pub max_size_bytes: usize,
+    #[serde(default = "default_clipboard_sync_images")]
+    pub sync_images: bool,
+    #[serde(default = "default_clipboard_max_image_size_bytes")]
+    pub max_image_size_bytes: usize,
+    #[serde(default = "default_clipboard_max_raw_image_size_bytes")]
+    pub max_raw_image_size_bytes: usize,
 }
 
 fn default_clipboard_enabled() -> bool {
@@ -334,12 +340,27 @@ fn default_clipboard_max_size_bytes() -> usize {
     1_048_576 // 1MB
 }
 
+fn default_clipboard_sync_images() -> bool {
+    true
+}
+
+fn default_clipboard_max_image_size_bytes() -> usize {
+    10 * 1024 * 1024 // 10 MiB lossless threshold & wire cap
+}
+
+fn default_clipboard_max_raw_image_size_bytes() -> usize {
+    50 * 1024 * 1024 // 50 MiB outer raw safety cap before compression
+}
+
 impl Default for ClipboardConfig {
     fn default() -> Self {
         Self {
             enabled: default_clipboard_enabled(),
             filter_sensitive: default_clipboard_filter_sensitive(),
             max_size_bytes: default_clipboard_max_size_bytes(),
+            sync_images: default_clipboard_sync_images(),
+            max_image_size_bytes: default_clipboard_max_image_size_bytes(),
+            max_raw_image_size_bytes: default_clipboard_max_raw_image_size_bytes(),
         }
     }
 }

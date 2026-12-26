@@ -59,9 +59,11 @@ pub(super) async fn handle_connection(
     // Only tear down shared subsystems when the last active authenticated session disconnects.
     if authenticated_device_id.is_some() {
         state.audio_bridge.unregister_outbound_client(&session_id).await;
+        state.clipboard.unregister_outbound_client(&session_id).await;
         let was_last_client = state.runtime.set_client_disconnected(&session_id);
         if was_last_client {
             state.audio_bridge.reconcile_client_disconnect().await;
+            state.clipboard.reconcile_last_client_disconnect().await;
             state.discord.reconcile_client_disconnect(&state.runtime).await;
             state.camera.reconcile_client_disconnect(&state.runtime).await;
             state.notifications.reconcile_client_disconnect().await;
@@ -118,6 +120,12 @@ pub(super) async fn run_ws_session(
     } else {
         None
     };
+    let mut clipboard_rx: Option<tokio::sync::mpsc::Receiver<Vec<u8>>> =
+        if authenticated_device_id.is_some() {
+            Some(state.clipboard.register_outbound_client(session_id).await)
+        } else {
+            None
+        };
     if let Some(wrx) = watch_rx.as_mut() {
         flush_snapshots(&mut ws, wrx).await?;
     }
@@ -133,6 +141,7 @@ pub(super) async fn run_ws_session(
 
     loop {
         tokio::select! {
+            biased;
             _ = &mut idle_sleep => {
                 warn!(peer = %peer_addr, device_id = ?authenticated_device_id, "WebSocket idle timeout exceeded; closing stale connection");
                 let _ = ws.close(None).await;
@@ -269,6 +278,7 @@ pub(super) async fn run_ws_session(
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());
                                         audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
+                                        clipboard_rx = Some(state.clipboard.register_outbound_client(session_id).await);
                                         let mut new_watch_rx = state.state_watch().subscribe();
                                         flush_snapshots(&mut ws, &mut new_watch_rx).await?;
                                         watch_rx = Some(new_watch_rx);
@@ -283,6 +293,7 @@ pub(super) async fn run_ws_session(
                                         *authenticated_device_id = Some(dev_id);
                                         event_rx = Some(state.event_tx().subscribe());
                                         audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
+                                        clipboard_rx = Some(state.clipboard.register_outbound_client(session_id).await);
                                         let mut new_watch_rx = state.state_watch().subscribe();
                                         flush_snapshots(&mut ws, &mut new_watch_rx).await?;
                                         watch_rx = Some(new_watch_rx);
@@ -297,7 +308,7 @@ pub(super) async fn run_ws_session(
                                     ws.send(Message::Text(serde_json::to_string(&err)?.into())).await?;
                                     break;
                                 }
-                                handle_command(&mut ws, &state, peer_addr, wire).await?;
+                                handle_command(&mut ws, &state, session_id, peer_addr, wire).await?;
                             }
                             other => {
                                 warn!(msg_type = other, "Unhandled wire message type");
@@ -306,8 +317,25 @@ pub(super) async fn run_ws_session(
                     }
                     Message::Binary(bytes) => {
                         if authenticated_device_id.is_some() {
-                            if bytes.len() <= 4096 {
-                                if let Some(&prefix) = bytes.first() {
+                            match bytes.first().copied() {
+                                Some(crate::actions::clipboard_image::FRAME_CLIPBOARD_IMAGE) => {
+                                    if !state.config.clipboard.enabled || !state.config.clipboard.sync_images {
+                                        continue;
+                                    }
+                                    if bytes.len() <= crate::actions::clipboard_image::MAX_IMAGE_BINARY_FRAME_BYTES {
+                                        if let Some(reply) = state
+                                            .clipboard
+                                            .handle_image_chunk(session_id, &bytes, &state.runtime)
+                                            .await
+                                        {
+                                            ws.send(Message::Text(serde_json::to_string(&reply)?.into()))
+                                                .await?;
+                                        }
+                                    } else {
+                                        warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized clipboard image chunk rejected");
+                                    }
+                                }
+                                Some(prefix) if bytes.len() <= 4096 => {
                                     if prefix == crate::actions::audio_bridge::FRAME_PHONE_TO_PC
                                         || prefix == crate::actions::audio_bridge::FRAME_PC_TO_PHONE
                                     {
@@ -316,8 +344,10 @@ pub(super) async fn run_ws_session(
                                         state.discord.write_phone_mic_chunk(&bytes).await;
                                     }
                                 }
-                            } else {
-                                warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized binary audio chunk rejected (> 4KB)");
+                                Some(_) => {
+                                    warn!(peer = %peer_addr, bytes = bytes.len(), "Oversized binary audio chunk rejected (> 4KB)");
+                                }
+                                None => {}
                             }
                         }
                     }
@@ -333,6 +363,21 @@ pub(super) async fn run_ws_session(
                     _ => {}
                 }
             }
+            clip_opt = async {
+                match clipboard_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match clip_opt {
+                    Some(frame) => {
+                        ws.send(Message::Binary(frame.into())).await?;
+                    }
+                    None => {
+                        clipboard_rx = None;
+                    }
+                }
+            }
         }
     }
 
@@ -342,6 +387,7 @@ pub(super) async fn run_ws_session(
 async fn handle_command(
     ws: &mut tokio_tungstenite::WebSocketStream<MaybeTlsStream>,
     state: &Arc<AppState>,
+    session_id: &str,
     peer_addr: SocketAddr,
     wire: WireMessage,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -358,6 +404,7 @@ async fn handle_command(
         .and_then(|p| p.get("params"))
         .unwrap_or_else(|| wire.payload.as_ref().unwrap_or(&default_params));
 
+    let mut post_send_stream: Option<(uuid::Uuid, Arc<Vec<u8>>)> = None;
     let (success, message, data) = if action == "clipboard_set" {
         if !state.config.clipboard.enabled {
             (
@@ -379,6 +426,32 @@ async fn handle_command(
                 Err(err) => (false, err, None),
             }
         }
+    } else if action == "clipboard_image_offer" {
+        if !state.config.clipboard.enabled || !state.config.clipboard.sync_images {
+            (
+                false,
+                "Clipboard image sync is disabled on desktop".to_string(),
+                None,
+            )
+        } else {
+            match state
+                .clipboard
+                .handle_image_offer(
+                    session_id,
+                    params,
+                    state.config.clipboard.max_image_size_bytes,
+                )
+                .await
+            {
+                Ok(msg) => (true, msg, None),
+                Err(err) => (false, err, None),
+            }
+        }
+    } else if action == "clipboard_image_abort" {
+        let msg = state.clipboard.handle_image_abort(session_id, params).await;
+        (true, msg, None)
+    } else if action == "clipboard_image_ack" {
+        (true, "Acknowledged".to_string(), None)
     } else if action == "clipboard_get" {
         if !state.config.clipboard.enabled {
             (
@@ -387,8 +460,15 @@ async fn handle_command(
                 None,
             )
         } else {
-            match state.clipboard.get_clipboard_data().await {
-                Ok(val) => (true, "Clipboard retrieved".to_string(), Some(val)),
+            match state
+                .clipboard
+                .get_clipboard_data_for_session(session_id, &state.config.clipboard)
+                .await
+            {
+                Ok((val, stream_opt)) => {
+                    post_send_stream = stream_opt;
+                    (true, "Clipboard retrieved".to_string(), Some(val))
+                }
                 Err(err) => (false, err, None),
             }
         }
@@ -404,5 +484,11 @@ async fn handle_command(
     let result = WireMessage::command_result_with_data(wire.id, action, success, &message, data);
     ws.send(Message::Text(serde_json::to_string(&result)?.into()))
         .await?;
+    if let Some((transfer_id, bytes)) = post_send_stream {
+        state
+            .clipboard
+            .start_session_image_stream(session_id, transfer_id, bytes)
+            .await;
+    }
     Ok(())
 }

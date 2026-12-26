@@ -31,6 +31,9 @@ internal class ConnectionMessageRouter(
         fun onAudioBridgeState(bridge: AudioBridgeStateData)
         fun onCameraState(cam: CameraStateData)
         fun onClipboardUpdate(clip: ClipboardUpdateEventData)
+        fun onClipboardImageOffer(offer: ClipboardImageOfferData)
+        fun onClipboardImageAbort(abort: ClipboardImageAbortData)
+        fun onClipboardImageAck(ack: ClipboardImageAckData)
         fun onAdbWirelessState(state: AdbWirelessStateData)
         fun onAdbWirelessSetEnabled(enabled: Boolean)
         fun onScreenShareState(state: ScreenShareStateData)
@@ -118,6 +121,21 @@ internal class ConnectionMessageRouter(
                 runCatching {
                     callbacks.onClipboardUpdate(json.decodeFromJsonElement(data))
                 }.onFailure { Log.w(TAG, "Failed to parse clipboard_update event", it) }
+            }
+            "clipboard_image_offer" -> {
+                runCatching {
+                    callbacks.onClipboardImageOffer(json.decodeFromJsonElement(data))
+                }.onFailure { Log.w(TAG, "Failed to parse clipboard_image_offer event", it) }
+            }
+            "clipboard_image_abort" -> {
+                runCatching {
+                    callbacks.onClipboardImageAbort(json.decodeFromJsonElement(data))
+                }.onFailure { Log.w(TAG, "Failed to parse clipboard_image_abort event", it) }
+            }
+            "clipboard_image_ack" -> {
+                runCatching {
+                    callbacks.onClipboardImageAck(json.decodeFromJsonElement(data))
+                }.onFailure { Log.w(TAG, "Failed to parse clipboard_image_ack event", it) }
             }
             "adb_wireless_state" -> {
                 runCatching {

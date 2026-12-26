@@ -90,6 +90,18 @@ class DeckSession(context: Context) {
         connectionManager.onClipboardUpdateListener = { update ->
             clipboardSyncManager.onDesktopClipboardReceived(update.text, update.timestamp)
         }
+        connectionManager.onClipboardImageOfferListener = { offer ->
+            clipboardSyncManager.onDesktopImageOffer(offer)
+        }
+        connectionManager.onClipboardImageAbortListener = { abort ->
+            clipboardSyncManager.onDesktopImageAbort(abort)
+        }
+        connectionManager.onClipboardImageChunkListener = { frame ->
+            clipboardSyncManager.onDesktopImageChunk(frame)
+        }
+        connectionManager.onDisconnectCleanupListener = {
+            clipboardSyncManager.onDisconnect()
+        }
         connectionManager.onAdbWirelessSetEnabledListener = { enabled ->
             handleRemoteWirelessAdbToggle(enabled)
         }

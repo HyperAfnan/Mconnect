@@ -300,8 +300,50 @@ data class ClipboardUpdateEventData(
 
 @Serializable
 data class ClipboardGetResult(
+    val kind: String? = null,
     val text: String = "",
+    val mime: String? = null,
+    @SerialName("size_bytes")
+    val sizeBytes: Long = 0L,
+    val sha256: String? = null,
+    @SerialName("chunk_size")
+    val chunkSize: Int = 32_768,
+    @SerialName("total_chunks")
+    val totalChunks: Int = 0,
+    @SerialName("transfer_id")
+    val transferId: String? = null,
     val timestamp: Long = 0L
+)
+
+@Serializable
+data class ClipboardImageOfferData(
+    @SerialName("transfer_id")
+    val transferId: String,
+    val mime: String,
+    @SerialName("size_bytes")
+    val sizeBytes: Long,
+    val sha256: String,
+    @SerialName("chunk_size")
+    val chunkSize: Int = 32_768,
+    @SerialName("total_chunks")
+    val totalChunks: Int,
+    val timestamp: Long = 0L,
+    val source: String = "desktop"
+)
+
+@Serializable
+data class ClipboardImageAbortData(
+    @SerialName("transfer_id")
+    val transferId: String,
+    val reason: String = ""
+)
+
+@Serializable
+data class ClipboardImageAckData(
+    @SerialName("transfer_id")
+    val transferId: String,
+    val success: Boolean = false,
+    val reason: String? = null
 )
 
 @Serializable

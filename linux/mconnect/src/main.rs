@@ -111,6 +111,15 @@ enum Commands {
         /// Maximum UTF-8 payload size in bytes forwarded to the daemon
         #[arg(long)]
         max_bytes: Option<usize>,
+        /// Maximum image payload size in bytes after compression (lossless up to this limit)
+        #[arg(long)]
+        max_image_bytes: Option<usize>,
+        /// Maximum raw image bytes read before compression
+        #[arg(long)]
+        max_raw_image_bytes: Option<usize>,
+        /// Disable image syncing in the hook
+        #[arg(long)]
+        no_images: bool,
     },
 }
 
@@ -256,9 +265,26 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     // Fast-path for clipboard hook (invoked by wl-paste --watch)
-    if let Some(Commands::ClipHook { max_bytes }) = cli.command {
-        let limit = max_bytes.unwrap_or(actions::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
-        if let Err(e) = actions::clipboard::send_clip_hook_with_limit(limit).await {
+    if let Some(Commands::ClipHook {
+        max_bytes,
+        max_image_bytes,
+        max_raw_image_bytes,
+        no_images,
+    }) = cli.command
+    {
+        let text_limit = max_bytes.unwrap_or(actions::clipboard::DEFAULT_MAX_CLIPBOARD_BYTES);
+        let img_limit =
+            max_image_bytes.unwrap_or(actions::clipboard_image::DEFAULT_MAX_IMAGE_BYTES);
+        let raw_img_limit =
+            max_raw_image_bytes.unwrap_or(actions::clipboard_image::DEFAULT_MAX_RAW_IMAGE_BYTES);
+        if let Err(e) = actions::clipboard::send_clip_hook_with_limits(
+            text_limit,
+            img_limit,
+            raw_img_limit,
+            !no_images,
+        )
+        .await
+        {
             eprintln!("Clipboard hook error: {e}");
             return ExitCode::FAILURE;
         }
@@ -1006,6 +1032,9 @@ async fn main() -> ExitCode {
                     event_tx,
                     app.runtime.clone(),
                     config_arc.clipboard.max_size_bytes,
+                    config_arc.clipboard.sync_images,
+                    config_arc.clipboard.max_image_size_bytes,
+                    config_arc.clipboard.max_raw_image_size_bytes,
                 )))
             } else {
                 None

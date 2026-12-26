@@ -260,6 +260,18 @@ class DeckConnectionManager(
                 onClipboardUpdateListener?.invoke(clip)
             }
 
+            override fun onClipboardImageOffer(offer: ClipboardImageOfferData) {
+                onClipboardImageOfferListener?.invoke(offer)
+            }
+
+            override fun onClipboardImageAbort(abort: ClipboardImageAbortData) {
+                onClipboardImageAbortListener?.invoke(abort)
+            }
+
+            override fun onClipboardImageAck(ack: ClipboardImageAckData) {
+                onClipboardImageAckListener?.invoke(ack)
+            }
+
             override fun onAdbWirelessState(state: AdbWirelessStateData) {
                 _adbWirelessState.value = state
             }
@@ -517,7 +529,9 @@ class DeckConnectionManager(
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 if (webSocket !== activeWebSocket) return
-                if (bytes.size > 2 && bytes[0] == PcAudioPlayer.FRAME_PC_TO_PHONE) {
+                if (bytes.size > 0 && bytes[0] == dev.desx.clipboard.ClipboardImageTransfer.FRAME_CLIPBOARD_IMAGE) {
+                    onClipboardImageChunkListener?.invoke(bytes.toByteArray())
+                } else if (bytes.size > 2 && bytes[0] == PcAudioPlayer.FRAME_PC_TO_PHONE) {
                     pcAudioPlayer.enqueueWireFrame(bytes.toByteArray())
                 }
             }
@@ -626,6 +640,7 @@ class DeckConnectionManager(
         micGeneration.incrementAndGet()
 
         failPendingCallbacks("Connection lost")
+        onDisconnectCleanupListener?.invoke()
         _liveMetrics.value = null
         _obsState.value = null
         _discordState.value = null
@@ -738,6 +753,11 @@ class DeckConnectionManager(
     }
 
     var onClipboardUpdateListener: ((ClipboardUpdateEventData) -> Unit)? = null
+    var onClipboardImageOfferListener: ((ClipboardImageOfferData) -> Unit)? = null
+    var onClipboardImageAbortListener: ((ClipboardImageAbortData) -> Unit)? = null
+    var onClipboardImageAckListener: ((ClipboardImageAckData) -> Unit)? = null
+    var onClipboardImageChunkListener: ((ByteArray) -> Unit)? = null
+    var onDisconnectCleanupListener: (() -> Unit)? = null
     var onAdbWirelessSetEnabledListener: ((Boolean) -> Unit)? = null
     var onMicSetEnabledListener: ((Boolean) -> Unit)? = null
     var onCameraSetEnabledListener: ((Boolean) -> Unit)? = null
@@ -830,6 +850,33 @@ class DeckConnectionManager(
         sendCommand("clipboard_set", params) { onOutcome?.invoke(it.success, it.message) }
     }
 
+    fun sendClipboardImageOffer(offer: ClipboardImageOfferData, onOutcome: ((Boolean, String) -> Unit)? = null) {
+        if (_status.value != ConnectionStatus.CONNECTED) {
+            onOutcome?.invoke(false, "Not connected to desktop")
+            return
+        }
+        sendCommand("clipboard_image_offer", json.encodeToJsonElement(offer).jsonObject) {
+            onOutcome?.invoke(it.success, it.message)
+        }
+    }
+
+    fun sendClipboardImageAbort(transferId: String, reason: String) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        val params = json.encodeToJsonElement(ClipboardImageAbortData(transferId, reason)).jsonObject
+        sendCommand("clipboard_image_abort", params)
+    }
+
+    fun sendClipboardImageAck(transferId: String, success: Boolean, reason: String?) {
+        if (_status.value != ConnectionStatus.CONNECTED) return
+        val params = json.encodeToJsonElement(ClipboardImageAckData(transferId, success, reason)).jsonObject
+        sendCommand("clipboard_image_ack", params)
+    }
+
+    fun sendClipboardBinaryChunk(frame: ByteArray): Boolean {
+        val ws = activeWebSocket ?: return false
+        return ws.send(frame.toByteString(0, frame.size))
+    }
+
     fun queryDesktopClipboard(onOutcome: (Boolean, String) -> Unit) {
         if (_status.value != ConnectionStatus.CONNECTED) {
             onOutcome.invoke(false, "Not connected to desktop")
@@ -840,9 +887,26 @@ class DeckConnectionManager(
                 onOutcome.invoke(false, result.message)
                 return@sendCommand
             }
-            val text = result.data?.let {
-                runCatching { json.decodeFromJsonElement<ClipboardGetResult>(it).text }.getOrNull()
-            } ?: result.message
+            val parsed = result.data?.let {
+                runCatching { json.decodeFromJsonElement<ClipboardGetResult>(it) }.getOrNull()
+            }
+            if (parsed?.kind == "image" && parsed.transferId != null && parsed.mime != null && parsed.sha256 != null) {
+                onClipboardImageOfferListener?.invoke(
+                    ClipboardImageOfferData(
+                        transferId = parsed.transferId,
+                        mime = parsed.mime,
+                        sizeBytes = parsed.sizeBytes,
+                        sha256 = parsed.sha256,
+                        chunkSize = parsed.chunkSize,
+                        totalChunks = parsed.totalChunks,
+                        timestamp = parsed.timestamp,
+                        source = "desktop"
+                    )
+                )
+                onOutcome.invoke(true, "Receiving image…")
+                return@sendCommand
+            }
+            val text = parsed?.text ?: result.message
             onOutcome.invoke(true, text)
         }
     }

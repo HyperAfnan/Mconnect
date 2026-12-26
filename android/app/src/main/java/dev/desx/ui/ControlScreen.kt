@@ -3,8 +3,11 @@ package dev.desx.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -20,7 +23,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -33,11 +38,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.desx.clipboard.ClipboardImageTransfer
+import dev.desx.clipboard.SyncedClipboardImage
 import dev.desx.model.*
 import dev.desx.ui.components.MConnectTopBar
 import dev.desx.ui.components.TopBarTrailingAction
 import dev.desx.ui.theme.extendedColorScheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class ControlTileSpec(
     val label: String,
@@ -60,6 +69,7 @@ fun ControlScreen(
     audioBridgeState: AudioBridgeStateData,
     isProjectionActive: Boolean,
     lastSyncedClipboardText: String?,
+    lastSyncedClipboardImage: SyncedClipboardImage?,
     lastSyncedClipboardTimestamp: Long,
     lastSyncedClipboardDirection: String,
     onOpenMenu: () -> Unit,
@@ -219,9 +229,10 @@ fun ControlScreen(
             item(key = "clipboard") {
                 ClipboardSummaryCard(
                     text = lastSyncedClipboardText,
+                    image = lastSyncedClipboardImage,
                     timestampMs = lastSyncedClipboardTimestamp,
                     direction = lastSyncedClipboardDirection,
-                    onCopy = { clipText ->
+                    onCopyText = { clipText ->
                         val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         if (mgr != null) {
                             runCatching {
@@ -229,6 +240,17 @@ fun ControlScreen(
                                 showToast("Copied to clipboard")
                             }.onFailure {
                                 showToast("Failed to copy clipboard")
+                            }
+                        }
+                    },
+                    onCopyImage = { syncedImage ->
+                        val mgr = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        if (mgr != null) {
+                            runCatching {
+                                mgr.setPrimaryClip(ClipData.newUri(context.contentResolver, "MConnect", syncedImage.uri))
+                                showToast("Image copied to clipboard")
+                            }.onFailure {
+                                showToast("Failed to copy image")
                             }
                         }
                     }
@@ -421,10 +443,37 @@ private fun ControlTileButton(
 @Composable
 private fun ClipboardSummaryCard(
     text: String?,
+    image: SyncedClipboardImage?,
     timestampMs: Long,
     direction: String,
-    onCopy: (String) -> Unit
+    onCopyText: (String) -> Unit,
+    onCopyImage: (SyncedClipboardImage) -> Unit
 ) {
+    val context = LocalContext.current
+    var thumbnail by remember(image?.uri, image?.sha256) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(image?.uri, image?.sha256) {
+        thumbnail = if (image != null) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(image.uri)?.use {
+                        BitmapFactory.decodeStream(it, null, bounds)
+                    }
+                    var sample = 1
+                    while (bounds.outWidth / sample > 240 || bounds.outHeight / sample > 240) {
+                        sample *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(image.uri)?.use {
+                        BitmapFactory.decodeStream(it, null, opts)
+                    }
+                }.getOrNull()
+            }
+        } else {
+            null
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -443,9 +492,77 @@ private fun ClipboardSummaryCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
-            if (!text.isNullOrEmpty()) {
+            if (image != null) {
+                val label = ClipboardImageTransfer.formatImageLabel(image.mime, image.sizeBytes)
                 Surface(
-                    onClick = { onCopy(text) },
+                    onClick = { onCopyImage(image) },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 64.dp)
+                        .semantics { contentDescription = "Copy image $label" }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val bmp = thumbnail
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        } else {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = V2Formatters.formatClipboardSource(direction, timestampMs),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else if (!text.isNullOrEmpty()) {
+                Surface(
+                    onClick = { onCopyText(text) },
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier

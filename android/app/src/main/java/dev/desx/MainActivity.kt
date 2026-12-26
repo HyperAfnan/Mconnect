@@ -165,7 +165,9 @@ class MainActivity : ComponentActivity() {
 
                         val isClipboardSyncEnabled by session.clipboardSyncManager.isSyncEnabled.collectAsStateWithLifecycle()
                         val skipSensitiveClipboard by session.clipboardSyncManager.skipSensitive.collectAsStateWithLifecycle()
+                        val syncClipboardImages by session.clipboardSyncManager.syncImages.collectAsStateWithLifecycle()
                         val lastSyncedClipboardText by session.clipboardSyncManager.lastSyncedText.collectAsStateWithLifecycle()
+                        val lastSyncedClipboardImage by session.clipboardSyncManager.lastSyncedImage.collectAsStateWithLifecycle()
                         val lastSyncedClipboardTimestamp by session.clipboardSyncManager.lastSyncTimestamp.collectAsStateWithLifecycle()
                         val lastSyncedClipboardDirection by session.clipboardSyncManager.lastSyncDirection.collectAsStateWithLifecycle()
 
@@ -457,6 +459,7 @@ class MainActivity : ComponentActivity() {
                                             audioBridgeState = audioBridgeState,
                                             isProjectionActive = isProjectionActive,
                                             lastSyncedClipboardText = lastSyncedClipboardText,
+                                            lastSyncedClipboardImage = lastSyncedClipboardImage,
                                             lastSyncedClipboardTimestamp = lastSyncedClipboardTimestamp,
                                             lastSyncedClipboardDirection = lastSyncedClipboardDirection,
                                             onOpenMenu = openMenu,
@@ -669,6 +672,10 @@ class MainActivity : ComponentActivity() {
                                             skipSensitiveClipboard = skipSensitiveClipboard,
                                             onSetSkipSensitiveClipboard = { skip ->
                                                 session.clipboardSyncManager.setSkipSensitive(skip)
+                                            },
+                                            syncClipboardImages = syncClipboardImages,
+                                            onSetSyncClipboardImages = { enabled ->
+                                                session.clipboardSyncManager.setSyncImages(enabled)
                                             },
                                             onPushClipboard = { session.clipboardSyncManager.readAndSendCurrentClipboard() },
                                             onPullClipboard = { connectionManager.queryDesktopClipboard { _, _ -> } },

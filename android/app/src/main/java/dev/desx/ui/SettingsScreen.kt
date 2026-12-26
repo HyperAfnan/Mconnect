@@ -68,6 +68,8 @@ fun SettingsScreen(
     onSetClipboardSyncEnabled: (Boolean) -> Unit,
     skipSensitiveClipboard: Boolean,
     onSetSkipSensitiveClipboard: (Boolean) -> Unit,
+    syncClipboardImages: Boolean,
+    onSetSyncClipboardImages: (Boolean) -> Unit,
     onPushClipboard: () -> Unit,
     onPullClipboard: () -> Unit,
     isNotificationSyncEnabled: Boolean,
@@ -425,6 +427,12 @@ fun SettingsScreen(
                             subtitle = "Never sync passwords and similar",
                             checked = skipSensitiveClipboard,
                             onCheckedChange = onSetSkipSensitiveClipboard
+                        )
+                        SettingsToggleRow(
+                            label = "Sync images",
+                            subtitle = "Lossless up to 10 MB, compressed above",
+                            checked = syncClipboardImages,
+                            onCheckedChange = onSetSyncClipboardImages
                         )
                         SettingsActionRow(
                             label = "Push to desktop",

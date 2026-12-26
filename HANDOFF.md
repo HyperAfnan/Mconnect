@@ -1,11 +1,61 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 04:01:00 IST (Implemented Issue #97 Temporary Developer Mode with 30s disconnect debounce, USB debugging auto-restore, One UI `adb_wifi_enabled` settle polling, and Settings toggle; diagnosed `RMX3868` and `SM-X200`)
+2026-12-27 05:07:00 IST (Implemented & live smoke-tested Issue #96 clipboard image sync on `archlinux`, `realme RMX3868`, and `samsung SM-X200`; caught & fixed `wl-paste --watch` circular pipe deadlock on images `> 64 KiB`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
-> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#97` implemented locally pending device sign/install & commit.)
+> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🖼️ Session 2026-12-27 (98) [05:07 IST] — Implemented & Live Smoke-Tested Issue #96: Clipboard Image Sync
+
+**Current State:**
+- Implemented full end-to-end **bidirectional clipboard image synchronization** for [Issue #96](https://github.com/HyperAfnan/Mconnect/issues/96) per locked [clipboard_images_implementation_plan.md](file:///home/afnan/.gemini/antigravity/brain/1dc5c162-d266-4958-a5ca-d7f38351fff1/clipboard_images_implementation_plan.md):
+  - **Protocol (`protocol/v1.md` §8 & §12.4, `protocol/v2.md`):** Added `0x04` binary chunk frames (`[0x04][16B UUID][u32 BE seq][<= 32 KiB]`), `clipboard_image_offer` / `clipboard_image_abort` / `clipboard_image_ack`, `clipboard_get` image response, and `"clipboard_images"` capability. `1.25 MiB` text limit, `64 KiB` pre-auth limit, and `4,096` B audio binary cap remain intact.
+  - **Linux (`linux/mconnect/`):**
+    - `Cargo.toml`: enabled `["png", "jpeg", "webp", "gif"]` on existing `image = "0.25"` (zero new crates).
+    - `src/config.rs`: added `sync_images = true`, `max_image_size_bytes = 10 MiB`, `max_raw_image_size_bytes = 50 MiB` to `[clipboard]`.
+    - `src/actions/clipboard_image.rs` (new): MIME allowlist (`image/png`, `image/jpeg`, `image/webp`, `image/gif`; rejects SVG), magic-byte validation, FIFO MIME picker (sensitive check across all lines first), lossless pass-through `<= 10 MiB` & pure-Rust `JpegEncoder` compression ladder `> 10 MiB`, `0x04` encode/decode, `InboundImageTransfer` (`0700`/`0600` temp files, incremental SHA-256, `15 s` timeout, drop cleanup), and framed UDS IPC helpers (`[kind: u8][mime_len: u16 BE][mime][payload]`).
+    - `src/actions/clipboard.rs`: framed `mconnect-clipboard.sock`, `clip-hook` FIFO selection + `CLIPBOARD_STATE` check + compression in short-lived hook process, `kill_on_drop(true)` on `wl-paste --watch`, SHA-256 echo suppression, zero-copy `Stdio::from(file)` `wl-copy --type <mime>` setter, per-session bounded `clipboard_rx` (`8 * 32 KiB`), and `clipboard_get` image streaming solely to the requesting session.
+    - `src/server/{auth,session}.rs` & `src/main.rs`: advertised `"clipboard_images"`, routed `0x04` before `4,096` B audio cap, used `tokio::select! { biased; ... }` prioritizing `audio_rx` and `ws.next()` ahead of `clipboard_rx`, wired `clipboard_image_*` commands, and cleaned up partial/temp files on disconnect.
+  - **Android (`android/app/src/`):**
+    - `AndroidManifest.xml` & `res/xml/file_paths.xml`: registered non-exported `FileProvider` (`${applicationId}.fileprovider`) over `cacheDir/clipboard_images/`.
+    - `model/Protocol.kt`: added `ClipboardImageOfferData`, `ClipboardImageAbortData`, `ClipboardImageAckData`, and image fields on `ClipboardGetResult`.
+    - `clipboard/ClipboardImageTransfer.kt` (new): `0x04` codec, allowlist + magic bytes, `InboundImageSession` (SHA-256 verified, injectable clock for JVM tests), `BitmapFactory` + `WEBP_LOSSY`/`WEBP` compression `> 10 MiB` (`50 MiB` raw safety cap), and `clearCache()`.
+    - `clipboard/ClipboardSyncManager.kt`: `EchoDigestTracker` (SHA-256, `3000 ms` TTL), FIFO MIME reading with `item.uri` + `SecurityException` handling, capability guard, `onDisconnect()` wipe-on-disconnect, and `syncImages` preference.
+    - `connection/{ConnectionMessageRouter,DeckConnectionManager}.kt`, `session/DeckSession.kt`, `MainActivity.kt`: wired `0x04` binary frames, `clipboard_image_*` events/commands, `clipboard_get` image pull, and `onDisconnectCleanupListener`.
+    - `ui/{ControlScreen,SettingsScreen}.kt`: downsampled thumbnail preview (`inSampleSize`) + MIME/size label + tap-to-copy on `ClipboardSummaryCard`, and **Sync images** toggle under `Settings → Clipboard`.
+    - `test/java/dev/desx/clipboard/ClipboardImageTransferTest.kt` (new): 5 JVM unit tests.
+  - **Docs:** Updated `docs/features/clipboard.md`.
+- **Verified (builds & unit tests):**
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **171 passed, 0 failed, 1 ignored** (`3.20s`).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`39.81s`; rebuilt after `wl-paste --watch` deadlock fix in `29.36s`).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 47s** (69 tests passed, R8, `lintVitalRelease`, `app-release-unsigned.apk`).
+- **Live dual-device smoke test (`archlinux` `MainPID=346447`, `realme RMX3868` `lastUpdateTime=05:01:49`, `samsung SM-X200` `lastUpdateTime=05:01:50`, `targetSdk=36`):**
+  - **Bug caught & fixed during live test (`actions/clipboard.rs`):** `wl-paste --watch` deadlocked on images `> 64 KiB` (`3.76 MiB` PNG) because `wl-paste --watch` blocked writing the child's stdin pipe while `clip-hook` spawned `wl-paste --type <mime>`. Fixed with `release_watcher_stdin()` (`dup2(/dev/null, 0)`) and `read_wayland_text_bytes()`/`read_wayland_image_bytes()`, dropping hook latency to **4–11 ms**!
+  - **PC → Phone full stress sequence:** `text` (`10 B`) → `102 KB` lossless PNG (`4` chunks) → `3.76 MiB` lossless PNG (`121` chunks) → **`11.33 MiB` noisy PNG auto-compressed to `5.97 MiB` JPEG (`191` chunks)** → `text` (`12 B`). All 5 applied on Android with echo suppression and zero crashes/exceptions.
+  - **Phone → PC round-trip (`RMX3868` → `archlinux`):** Cleared desktop clipboard, tapped `Send clipboard` on `RMX3868` → daemon accepted `4` chunks, applied `wl-copy --type image/png` in **31 ms**, and `wl-paste --type image/png | sha256sum` matched byte-for-byte (`c00b7507f1acbc92abf86f702101657aa0f6fe6f76aa8b72cdd2eccb74543cf3`).
+  - **Isolated `Pull` (`clipboard_get`):** Verified on `RMX3868` (`Applied desktop clipboard image (image/png, 104739 bytes)` + echo suppressed).
+  - **Wipe on disconnect:** Stopping daemon logged `Cleared clipboard image cache on disconnect` on **both** devices and cleared `ControlScreen`'s card to `No synced clipboard items yet`.
+  - **UI screenshots verified:** `ControlScreen` lavender thumbnail preview (`PNG · 102 KB`, `From PC · just now`, Android 16 system clipboard chip) and `Settings → Clipboard` (**Sync images** toggle ON, `Lossless up to 10 MB, compressed above`).
+  - **Runtime hygiene:** `/run/user/1000/mconnect-clipboard/` is `0700` and completely empty; final daemon RSS **`16.4 MiB`** (`16,840 KiB`, `< 20 MB` target); zero `FATAL EXCEPTION` / `KeyStoreException` / `CorruptionException` / `SecurityException` in `logcat`.
+
+**Recent Changes:**
+- Modified: `protocol/{v1,v2}.md`, `linux/mconnect/Cargo.toml`, `linux/mconnect/src/{config,main}.rs`, `linux/mconnect/src/actions/{mod,clipboard}.rs`, `linux/mconnect/src/server/{auth,session}.rs`, `android/app/src/main/AndroidManifest.xml`, `android/app/src/main/java/dev/desx/{MainActivity.kt,model/Protocol.kt,clipboard/ClipboardSyncManager.kt,connection/ConnectionMessageRouter.kt,connection/DeckConnectionManager.kt,session/DeckSession.kt,ui/ControlScreen.kt,ui/SettingsScreen.kt}`, `docs/features/clipboard.md`.
+- Added: `linux/mconnect/src/actions/clipboard_image.rs`, `android/app/src/main/res/xml/file_paths.xml`, `android/app/src/main/java/dev/desx/clipboard/ClipboardImageTransfer.kt`, `android/app/src/test/java/dev/desx/clipboard/ClipboardImageTransferTest.kt`.
+
+**Next Steps:**
+1. Commit and push cleanly when ready (closes `#96`).
+2. Optional: test copying an image during live Audio Bridge streaming to confirm zero audible stutter in real-world listening.
+
+**Decisions & Rationales:**
+- Kept `1.25 MiB` text / `64 KiB` pre-auth / `4 KiB` audio limits intact by using chunked `0x04` binary frames (`32 KiB`).
+- Enforced FIFO MIME selection (no cross-type priority), wipe-on-disconnect image cache on Android, and lossless pass-through `<= 10 MiB` with auto-compression above `10 MiB` (`50 MiB` raw safety cap).
+- Used pure-Rust `JpegEncoder` inside short-lived `clip-hook` because `image 0.25.10`'s `WebPEncoder` is lossless-only.
+- Redirected `clip-hook` fd 0 to `/dev/null` on entry (`release_watcher_stdin()`) to eliminate the `wl-paste --watch` circular pipe deadlock on payloads `> 64 KiB`.
+
+**Known Issues & Blockers:**
+- None! All live smoke tests passed on `archlinux`, `realme RMX3868`, and `samsung SM-X200`.
 
 ## 🛡️ Session 2026-12-27 (97) [04:01 IST] — Implemented Issue #97: Temporary Developer Mode (`area:android`)
 

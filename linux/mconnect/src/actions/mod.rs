@@ -4,6 +4,7 @@ pub mod audio_bridge;
 pub mod audio_router;
 pub mod camera;
 pub mod clipboard;
+pub mod clipboard_image;
 pub mod context;
 pub mod discord;
 pub mod jitter_buffer;
