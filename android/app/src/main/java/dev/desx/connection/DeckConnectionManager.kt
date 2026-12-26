@@ -138,7 +138,16 @@ class DeckConnectionManager(
     val isNoiseGateEnabled: StateFlow<Boolean> = phoneMicStreamer.isNoiseGateEnabled
 
     fun setMicSourceMode(mode: MicSourceMode) {
-        phoneMicStreamer.setSourceMode(mode)
+        val changed = phoneMicStreamer.setSourceMode(mode)
+        if (changed && micWanted && phoneMicStreamer.isLive() && _status.value == ConnectionStatus.CONNECTED) {
+            val generation = micGeneration.incrementAndGet()
+            scope.launch {
+                if (micGeneration.get() != generation) return@launch
+                phoneMicStreamer.restartForSourceMode {
+                    micGeneration.get() == generation && micWanted
+                }
+            }
+        }
     }
 
     fun setMicGain(gain: Float) {
@@ -1017,10 +1026,15 @@ class DeckConnectionManager(
 
             scope.launch {
                 if (micGeneration.get() != generation) return@launch
-                if (phoneMicStreamer.startStreaming()) {
+                val started = phoneMicStreamer.startStreaming {
+                    micGeneration.get() == generation && micWanted
+                }
+                if (started && micGeneration.get() == generation) {
                     micStartedAtMs = SystemClock.elapsedRealtime()
                     _micError.value = null
                     onOutcome(true, result.message)
+                } else if (micGeneration.get() != generation) {
+                    phoneMicStreamer.stopStreaming()
                 } else {
                     sendCommand("discord_mic_stop")
                     fail("Microphone permission required or local capture failed")

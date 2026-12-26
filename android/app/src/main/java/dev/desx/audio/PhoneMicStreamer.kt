@@ -1,25 +1,31 @@
 package dev.desx.audio
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
-import android.util.Log
-import kotlinx.coroutines.*
-import java.util.concurrent.atomic.AtomicBoolean
-
-import android.content.Context
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.os.Build
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class MicSourceMode(val displayName: String, val audioSource: Int) {
     CAMCORDER("Far-Field (Desk/Room)", MediaRecorder.AudioSource.CAMCORDER),
@@ -37,8 +43,7 @@ class PhoneMicStreamer(
         { bytes, offset, length -> legacyOnAudioChunk(bytes.copyOfRange(offset, offset + length)) }
     )
 
-    // Pre-allocated packet buffers to eliminate 50 Hz GC allocations
-    private val opusPacketBuffer = ByteArray(1 + 2048).apply { this[0] = 0x01 }
+    // Pre-allocated PCM fallback buffer owned strictly by the capture IO coroutine.
     private val pcmPacketBuffer = ByteArray(1 + CHUNK_SIZE_BYTES).apply { this[0] = 0x00 }
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -47,9 +52,17 @@ class PhoneMicStreamer(
     private var echoCanceler: AcousticEchoCanceler? = null
     private var gainControl: AutomaticGainControl? = null
     private var opusEncoder: OpusEncoderWrapper? = null
-    private var streamingJob: Job? = null
-    private val isStreaming = AtomicBoolean(false)
+
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val lifecycleMutex = Mutex()
+    private val isStreaming = AtomicBoolean(false)
+    private val desiredGeneration = AtomicLong(0)
+
+    // Guarded by lifecycleMutex.
+    private var activeSessionGeneration: Long = 0L
+
+    @Volatile
+    private var streamingJob: Job? = null
 
     private val _micLevel = MutableStateFlow(0f)
     val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
@@ -78,14 +91,16 @@ class PhoneMicStreamer(
         Log.d(TAG, "Mic gain updated to ${String.format(java.util.Locale.US, "%.2f", clamped)}x")
     }
 
-    fun setSourceMode(mode: MicSourceMode) {
-        if (_currentSourceMode.value == mode) return
+    /**
+     * Updates the preferred audio source mode without restarting capture directly.
+     * Callers owning session state (e.g. `DeckConnectionManager`) must invoke
+     * [restartForSourceMode] under their generation guard when live.
+     */
+    fun setSourceMode(mode: MicSourceMode): Boolean {
+        if (_currentSourceMode.value == mode) return false
         _currentSourceMode.value = mode
-        Log.i(TAG, "Switched mic source mode to ${mode.displayName} (${mode.audioSource})")
-        if (isStreaming.get()) {
-            stopStreaming()
-            startStreaming()
-        }
+        Log.i(TAG, "Selected mic source mode ${mode.displayName} (${mode.audioSource})")
+        return true
     }
 
     fun setNoiseSuppression(enabled: Boolean) {
@@ -156,7 +171,10 @@ class PhoneMicStreamer(
                             val inputDevices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
                             for (dev in inputDevices) {
                                 if (dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
-                                    Log.d(TAG, "Available input builtin mic: id=${dev.id}, name=${dev.productName}")
+                                    Log.d(
+                                        TAG,
+                                        "Available input builtin mic: id=${dev.id}, name=${dev.productName}"
+                                    )
                                 }
                             }
                         } catch (e: Exception) {
@@ -175,15 +193,42 @@ class PhoneMicStreamer(
         return null
     }
 
+    suspend fun startStreaming(shouldContinue: () -> Boolean = { true }): Boolean {
+        val myGeneration = desiredGeneration.incrementAndGet()
+        return lifecycleMutex.withLock {
+            if (isStreaming.get() && activeSessionGeneration == myGeneration) return@withLock true
+            if (desiredGeneration.get() != myGeneration || !shouldContinue()) {
+                return@withLock false
+            }
+            startLocked(myGeneration, shouldContinue)
+        }
+    }
+
+    suspend fun restartForSourceMode(shouldContinue: () -> Boolean = { true }): Boolean {
+        val myGeneration = desiredGeneration.incrementAndGet()
+        return lifecycleMutex.withLock {
+            stopAndReleaseLocked()
+            if (desiredGeneration.get() != myGeneration || !shouldContinue()) {
+                return@withLock false
+            }
+            startLocked(myGeneration, shouldContinue)
+        }
+    }
+
     @SuppressLint("MissingPermission")
-    fun startStreaming(): Boolean {
-        if (isStreaming.get()) return true
+    private suspend fun startLocked(
+        myGeneration: Long,
+        shouldContinue: () -> Boolean
+    ): Boolean {
+        stopAndReleaseLocked()
+        if (desiredGeneration.get() != myGeneration || !shouldContinue()) {
+            return false
+        }
 
         try {
             val minBufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT)
             val bufferSize = minBufferSize.coerceAtLeast(CHUNK_SIZE_BYTES * 4)
 
-            // Primary source is CAMCORDER (desk/far-field pickup), fallback to VOICE_RECOGNITION, then MIC
             val record = createAudioRecord(_currentSourceMode.value.audioSource, bufferSize)
             if (record == null) {
                 Log.e(TAG, "Failed to initialize any AudioRecord source candidate")
@@ -191,10 +236,8 @@ class PhoneMicStreamer(
             }
             audioRecord = record
 
-            val activeRecord = audioRecord ?: return false
-            val sessionId = activeRecord.audioSessionId
+            val sessionId = record.audioSessionId
 
-            // Hardware Noise Suppression
             if (NoiseSuppressor.isAvailable()) {
                 try {
                     noiseSuppressor = NoiseSuppressor.create(sessionId)?.apply {
@@ -206,7 +249,6 @@ class PhoneMicStreamer(
                 }
             }
 
-            // Hardware Acoustic Echo Cancellation
             if (AcousticEchoCanceler.isAvailable()) {
                 try {
                     echoCanceler = AcousticEchoCanceler.create(sessionId)?.apply {
@@ -218,7 +260,6 @@ class PhoneMicStreamer(
                 }
             }
 
-            // Optional AGC for natural voice leveling
             if (AutomaticGainControl.isAvailable()) {
                 try {
                     gainControl = AutomaticGainControl.create(sessionId)?.apply { enabled = true }
@@ -228,24 +269,39 @@ class PhoneMicStreamer(
                 }
             }
 
-            // Initialize hardware Opus encoder wrapper (48kHz mono @ 48 kbps)
-            opusEncoder = OpusEncoderWrapper(SAMPLE_RATE, 1, 48000)
+            // Initialize async MediaCodec Opus encoder (48kHz mono @ 48 kbps).
+            val encoder = OpusEncoderWrapper(SAMPLE_RATE, 1, 48000) { bytes, offset, length ->
+                if (isStreaming.get() && desiredGeneration.get() == myGeneration) {
+                    onAudioChunk(bytes, offset, length)
+                }
+            }
+            opusEncoder = encoder
 
-            activeRecord.startRecording()
+            if (desiredGeneration.get() != myGeneration || !shouldContinue()) {
+                stopAndReleaseLocked()
+                return false
+            }
+
+            record.startRecording()
+            activeSessionGeneration = myGeneration
             isStreaming.set(true)
             _isStreamingFlow.value = true
 
             streamingJob = scope.launch {
                 val shortBuffer = ShortArray(CHUNK_SAMPLES)
-                val byteBuffer = ByteBuffer.allocate(CHUNK_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
                 var chunkCounter = 0
                 var captureStalled: String? = null
 
-                capture@ while (isActive && isStreaming.get()) {
+                capture@ while (isActive && isStreaming.get() && desiredGeneration.get() == myGeneration) {
                     var offset = 0
                     var zeroReads = 0
-                    while (offset < shortBuffer.size && isActive && isStreaming.get()) {
-                        val samplesRead = activeRecord.read(shortBuffer, offset, shortBuffer.size - offset)
+                    while (
+                        offset < shortBuffer.size &&
+                        isActive &&
+                        isStreaming.get() &&
+                        desiredGeneration.get() == myGeneration
+                    ) {
+                        val samplesRead = record.read(shortBuffer, offset, shortBuffer.size - offset)
                         when {
                             samplesRead > 0 -> {
                                 offset += samplesRead
@@ -266,12 +322,17 @@ class PhoneMicStreamer(
                             }
                         }
                     }
-                    if (offset == shortBuffer.size) {
+
+                    if (
+                        offset == shortBuffer.size &&
+                        isActive &&
+                        isStreaming.get() &&
+                        desiredGeneration.get() == myGeneration
+                    ) {
                         chunkCounter++
                         val currentGain = _gainFactor.value
                         val gateEnabled = _isNoiseGateEnabled.value
 
-                        // Compute raw RMS of the incoming chunk before gain to evaluate ambient noise floor
                         var rawSumSquares = 0.0
                         for (i in 0 until shortBuffer.size) {
                             val rawSample = shortBuffer[i]
@@ -279,7 +340,6 @@ class PhoneMicStreamer(
                         }
                         val rawRms = Math.sqrt(rawSumSquares / shortBuffer.size)
 
-                        // Soft noise gate: smoothly roll off silence/ambient noise floor below 35 RMS
                         val gateFactor = if (gateEnabled && rawRms < 35.0) {
                             val ratio = (rawRms / 35.0)
                             ratio * ratio
@@ -292,7 +352,6 @@ class PhoneMicStreamer(
                             val sample = shortBuffer[i]
                             val gated = (sample * gateFactor).toFloat()
                             val amplified = gated * currentGain
-                            // Soft-knee limiter: smooth analog saturation above +/- 28000 to prevent digital clipping
                             val processed = when {
                                 amplified > 28000f -> 28000.0 + 4767.0 * Math.tanh((amplified - 28000.0) / 4767.0)
                                 amplified < -28000f -> -28000.0 - 4768.0 * Math.tanh((-28000.0 - amplified) / 4768.0)
@@ -306,27 +365,24 @@ class PhoneMicStreamer(
                             _micLevel.value = (rms / 2500.0).toFloat().coerceIn(0f, 1f)
                         }
                         if (chunkCounter % 50 == 0) {
-                            val codecState = if (opusEncoder?.isAvailable() == true) "Opus (compressed)" else "PCM (fallback)"
-                            Log.d(TAG, "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)} (raw=${String.format("%.1f", rawRms)}), gain=${String.format(java.util.Locale.US, "%.2f", currentGain)}x, NS=${_isNoiseSuppressionEnabled.value}, AEC=${_isEchoCancellationEnabled.value}, gate=$gateEnabled, codec=$codecState")
+                            val codecState = if (encoder.isAvailable()) {
+                                "Opus (async)"
+                            } else {
+                                "PCM (fallback)"
+                            }
+                            Log.d(
+                                TAG,
+                                "Mic captured: chunk=$chunkCounter, RMS=${String.format("%.1f", rms)} (raw=${String.format("%.1f", rawRms)}), gain=${String.format(java.util.Locale.US, "%.2f", currentGain)}x, NS=${_isNoiseSuppressionEnabled.value}, AEC=${_isEchoCancellationEnabled.value}, gate=$gateEnabled, codec=$codecState"
+                            )
                         }
 
-                        val encoder = opusEncoder
-                        val encodedSize = if (encoder != null && encoder.isAvailable()) {
-                            encoder.encode(shortBuffer, opusPacketBuffer, 1)
-                        } else {
-                            -1
-                        }
-
-                        if (encodedSize > 0) {
-                            // Wire prefix 0x01: Opus compressed frame (~80-120 bytes)
-                            onAudioChunk(opusPacketBuffer, 0, 1 + encodedSize)
-                        } else {
-                            // Fallback wire prefix 0x00: Raw 16-bit PCM (1920 bytes)
-                            var offset = 1
+                        if (!encoder.submitFrame(shortBuffer)) {
+                            // Encoder unavailable or failed: emit raw 16-bit PCM (wire prefix 0x00).
+                            var outOffset = 1
                             for (i in 0 until shortBuffer.size) {
                                 val sample = shortBuffer[i].toInt()
-                                pcmPacketBuffer[offset++] = (sample and 0xFF).toByte()
-                                pcmPacketBuffer[offset++] = ((sample shr 8) and 0xFF).toByte()
+                                pcmPacketBuffer[outOffset++] = (sample and 0xFF).toByte()
+                                pcmPacketBuffer[outOffset++] = ((sample shr 8) and 0xFF).toByte()
                             }
                             onAudioChunk(pcmPacketBuffer, 0, 1 + CHUNK_SIZE_BYTES)
                         }
@@ -334,38 +390,73 @@ class PhoneMicStreamer(
                 }
 
                 val stallReason = captureStalled
-                if (stallReason != null && isStreaming.get()) {
+                if (stallReason != null && desiredGeneration.get() == myGeneration && isStreaming.get()) {
                     Log.w(TAG, "Capture stalled: $stallReason")
                     isStreaming.set(false)
                     _isStreamingFlow.value = false
                     _micLevel.value = 0f
-                    releaseResources()
+                    // Never acquire lifecycleMutex here; onCaptureStalled triggers serialized stopStreaming().
                     onCaptureStalled(stallReason)
                 }
             }
 
-            Log.i(TAG, "Started clean microphone streaming (48kHz mono, Opus/PCM adaptive)")
+            Log.i(TAG, "Started clean microphone streaming (48kHz mono, async Opus/PCM adaptive)")
             return true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start audio recording", e)
-            stopStreaming()
+            stopAndReleaseLocked()
             return false
         }
     }
 
+    /**
+     * Non-blocking stop request safe from UI/service/disconnect paths.
+     *
+     * Immediately flips streaming flags and invalidates the current generation,
+     * then serializes `AudioRecord.stop()`, `streamingJob.join()`, and native
+     * resource release under [lifecycleMutex]. A queued stop never cancels a
+     * newer session started after it.
+     */
     fun stopStreaming() {
+        val stopGeneration = desiredGeneration.incrementAndGet()
+        isStreaming.set(false)
+        _isStreamingFlow.value = false
+        _micLevel.value = 0f
+        streamingJob?.cancel()
+
+        scope.launch {
+            lifecycleMutex.withLock {
+                if (activeSessionGeneration <= stopGeneration) {
+                    stopAndReleaseLocked()
+                }
+            }
+        }
+    }
+
+    private suspend fun stopAndReleaseLocked() {
         isStreaming.set(false)
         _isStreamingFlow.value = false
         _micLevel.value = 0f
 
-        streamingJob?.cancel()
+        val job = streamingJob
         streamingJob = null
+        job?.cancel()
 
-        releaseResources()
+        // Unblock any pending blocking AudioRecord.read() before joining,
+        // and only release native handles strictly after the IO coroutine exits.
+        try {
+            audioRecord?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "Error stopping AudioRecord", e)
+        }
+
+        job?.join()
+        releaseResourcesLocked()
+        activeSessionGeneration = 0L
         Log.i(TAG, "Stopped microphone streaming and released DSP effects")
     }
 
-    private fun releaseResources() {
+    private fun releaseResourcesLocked() {
         try {
             opusEncoder?.release()
         } catch (e: Exception) {
@@ -394,11 +485,6 @@ class PhoneMicStreamer(
         }
         gainControl = null
 
-        try {
-            audioRecord?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Error stopping AudioRecord", e)
-        }
         try {
             audioRecord?.release()
         } catch (e: Exception) {

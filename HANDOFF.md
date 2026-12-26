@@ -1,11 +1,50 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 06:01:00 IST (Live smoke-tested Batch 5 & 6 end-to-end on signed `2.4M` R8 APK + restarted PipeWire — **all checks passed**, uncommitted in working tree)
+2026-12-26 21:27:29 IST (Implemented Batch 7 (`#20`, `#21`, `#34`, `#83`) — async `MediaCodec.Callback` Opus encoder, Mutex-serialized `PhoneMicStreamer`, generation-guarded source switching, all 6 `TileService` scopes fixed; uncommitted on top of `11cbdec`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`, uncommitted & live-verified), Batch 6 (`#22`, `#26`, `#27`, `#29`, uncommitted & live-verified)**.
-> **Confirmed Open:** Remaining 35 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 7–17 (next up: **B7**: `#20`, `#21`, `#34`, `#83`).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, uncommitted, unit-tested & R8-built)**.
+> **Confirmed Open:** Remaining 31 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 8–17.
+
+## 🎤 Session 2026-12-26 (81) [21:27 IST] — Implemented Batch 7 (`#20`, `#21`, `#34`, `#83`): Async `OpusEncoderWrapper`, Mutex-Guarded `PhoneMicStreamer` & `TileService` Cleanup
+
+**Current State:**
+- Implemented Batch 7 (`#20`, `#21`, `#34`, `#83`) across Android audio (`OpusEncoderWrapper.kt`, `PhoneMicStreamer.kt`), `DeckConnectionManager.kt`, all **6** `TileService` classes (`PhoneMicTileService`, `VirtualCameraTileService`, `ScreenShareTileService`, `MicRecordTileService`, `WirelessAdbTileService`, `ClipboardTileService`), unit tests (`OpusEncoderWrapperTest.kt`), and docs (`docs/audio.md`, `docs/limitations.md`).
+- **Verified:**
+  - `rg -n "CoroutineScope\(Dispatchers\.Main\.immediate\)" android/app/src/`: **CLEAN** (0 bare scopes remaining across all 6 `TileService` classes).
+  - `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon`: **BUILD SUCCESSFUL in 1m 13s** (`33` tests across `10` suites passed, `0` failures, `0` errors; `minifyReleaseWithR8` + `lintVitalRelease` passed; `app-release-unsigned.apk` = **`2.4M`**).
+- **Commit/push status:** Uncommitted in working tree on top of `11cbdec` (`origin/main`).
+
+**Recent Changes:**
+1. **`android/app/src/main/java/dev/desx/audio/OpusEncoderWrapper.kt` (`#21`, `#83`):**
+   - Migrated from synchronous `dequeueInputBuffer`/`dequeueOutputBuffer` to asynchronous `MediaCodec.Callback` on a dedicated `HandlerThread("OpusEncoderCallback")`, serializing all `MediaCodec` calls onto that single thread.
+   - Handled `onOutputFormatChanged` cleanly (log only; no PCM fallback or frame shift), skipped `BUFFER_FLAG_CODEC_CONFIG` and empty buffers via `shouldEmitOutputBuffer()`, moved `opusPacketBuffer` (`0x01` prefix) onto the callback thread, and switched `onError` cleanly to PCM fallback.
+   - Added bounded `PendingPcmQueue(maxFrames = 4)` (drops oldest on overflow instead of interleaving PCM mid-stream) and deadlock-free `release()` via `CountDownLatch(1)` (2 s timeout) + `quitSafely()`.
+   - Added `android/app/src/test/java/dev/desx/audio/OpusEncoderWrapperTest.kt` (3 tests covering FIFO/clear, drop-oldest, and codec-config filtering).
+2. **`android/app/src/main/java/dev/desx/audio/PhoneMicStreamer.kt` & `DeckConnectionManager.kt` (`#20`, `#34`):**
+   - Serialized `startStreaming()`, `restartForSourceMode()`, and non-blocking `stopStreaming()` behind `lifecycleMutex = Mutex()` + `desiredGeneration`/`activeSessionGeneration` guards so queued stale stops can never cancel a newer session and `release()` always runs strictly after `AudioRecord.stop()` + `streamingJob.join()`.
+   - Never acquires `lifecycleMutex` inside `streamingJob`; stall recovery invokes `onCaptureStalled` only when generation still matches.
+   - Changed `PhoneMicStreamer.setSourceMode()` to update `_currentSourceMode` only (returns `Boolean`) and routed live source restarts through `DeckConnectionManager.setMicSourceMode()` under `micGeneration`.
+   - Passed `{ micGeneration.get() == generation && micWanted }` into `startStreaming(...)` and double-checked generation before setting `micStartedAtMs`.
+   - Removed dead code (`val activeRecord = audioRecord ?: return false`, unused `byteBuffer`, unused `java.nio.ByteBuffer`/`ByteOrder` imports, and `opusPacketBuffer`).
+3. **All 6 `TileService` classes (`#34`):**
+   - Upgraded `PhoneMicTileService`, `VirtualCameraTileService`, `ScreenShareTileService`, `MicRecordTileService`, `WirelessAdbTileService`, and `ClipboardTileService` to `CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)` and added `listenJob = null` + `scope.cancel()` in `onDestroy()`.
+4. **Docs:** Synced `docs/audio.md` and `docs/limitations.md`.
+
+**Decisions & Rationales:**
+- Kept `READ_BLOCKING` for jitter-free 20 ms AudioFlinger wakeups; `stopAndReleaseLocked()` calls `audioRecord?.stop()` before `streamingJob?.join()` and releases native handles strictly after `join()`.
+- Extended `#34` scope fix to `MicRecordTileService`, `WirelessAdbTileService`, and `ClipboardTileService` (caught via repo-wide grep) so zero bare `Main.immediate` scopes remain anywhere in `android/app/src/`.
+- Pure-JVM `PendingPcmQueue` and `shouldEmitOutputBuffer()` keep unit tests dependency-free (JUnit 4 only, no Robolectric).
+
+**Next Steps:**
+1. Optional hardware smoke test: sign and install the `2.4M` R8 APK on `realme RMX3868`, test rapid Mic On/Off/On + `MIC` ↔ `CAMCORDER` switching while live, and verify continuous async Opus frames with no mid-stream PCM glitches.
+2. Commit and push Batch 7 (`Fixes #20`, `Fixes #21`, `Fixes #34`, `Fixes #83`) when ready.
+3. Proceed to **Batch 8** next.
+
+**Known Issues & Blockers:**
+- Hardware smoke test of the new async `OpusEncoderWrapper` and `Mutex`-guarded `PhoneMicStreamer` has not yet been run on `realme RMX3868` (release signing secrets are outside this shell).
+- Remaining 31 non-doc GitHub issues open across Batches 8–17.
 
 ## ✅ Session 2026-12-26 (80) [06:01 IST] — Live Smoke Test Passed (Signed R8 APK + Restarted PipeWire, Batches 5 & 6)
 

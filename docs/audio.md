@@ -57,9 +57,10 @@ flowchart LR
 
 ## Encoding and framing
 
-- `OpusEncoderWrapper` uses `MediaCodec` with `audio/opus`, 48 kbps, complexity 5.
-- Successful encode → binary frame `0x01 || opus_packet`.
-- Encoder unavailable or encode failure → `0x00 || 1920 bytes s16le`.
+- `OpusEncoderWrapper` uses `MediaCodec` in asynchronous `MediaCodec.Callback` mode (`audio/opus`, 48 kbps, complexity 5) on a dedicated `HandlerThread`, so output format changes never trigger mid-stream PCM fallback or shift frames. Codec-config buffers are skipped because the daemon decoder expects raw Opus packets.
+- A bounded 4-frame pending input queue absorbs startup frames and drops the oldest frame when saturated to keep latency bounded.
+- Successful encode → binary frame `0x01 || opus_packet` (emitted from the callback thread using its own packet buffer).
+- Encoder unavailable or `onError` failure → `0x00 || 1920 bytes s16le` (emitted from the capture IO coroutine using its own packet buffer).
 - The daemon classifies once (`classify_frame`) and never reinterprets an Opus payload as PCM. A decode failure
   pushes one 20 ms concealment-silence frame instead of a noise burst.
 - Legacy un-prefixed PCM is still accepted for compatibility, except when its first byte is `0x01`.
@@ -115,11 +116,13 @@ sequenceDiagram
 ```
 
 - A generation counter makes rapid On/Off/On taps converge: stale command results are ignored, and the newest intent
-  owns the state.
+  owns the state. `PhoneMicStreamer` serializes start, stop, and source-mode restarts behind a coroutine `Mutex`
+  (joining the capture coroutine after `AudioRecord.stop()` before releasing native handles), and `setMicSourceMode()`
+  routes live restarts through `DeckConnectionManager`'s `micGeneration` guard.
 - `stopPhoneMic` always sends `discord_mic_stop`, even if local capture is already stopped, so a desynced daemon is
   corrected.
-- A stall (100 consecutive zero-byte reads, or a negative read) releases the recorder, effects, and codec, then tells
-  the manager to stop the daemon side and surface an error.
+- A stall (100 consecutive zero-byte reads, or a negative read) notifies `DeckConnectionManager` to run the serialized
+  stop path, release native handles, stop the daemon side, and surface an error.
 - `onTaskRemoved` stops the microphone but keeps the connection.
 - Disconnect and socket loss release local capture and the daemon releases the virtual source.
 

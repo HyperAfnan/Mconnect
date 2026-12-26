@@ -16,6 +16,8 @@ import dev.desx.widget.DeckActionsWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -25,7 +27,7 @@ import kotlinx.coroutines.launch
 class VirtualCameraTileService : TileService() {
 
     private var listenJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onStartListening() {
         super.onStartListening()
@@ -111,6 +113,8 @@ class VirtualCameraTileService : TileService() {
 
     override fun onDestroy() {
         listenJob?.cancel()
+        listenJob = null
+        scope.cancel()
         super.onDestroy()
     }
 }
