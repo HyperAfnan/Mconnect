@@ -135,13 +135,26 @@ fun BluetoothAudioCard(
                         "usb" -> "USB Audio"
                         else -> "headphone device"
                     }
+                    val eventDriven = audioRoutingState.checkIntervalSecs <= 0
                     Text(
                         text = if (audioRoutingState.isActiveOutput) {
-                            "Output routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            if (eventDriven) {
+                                "Output routed to $devTypeLabel (event-driven)"
+                            } else {
+                                "Output routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            }
                         } else if (audioRoutingState.isConnected) {
-                            "Output not routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            if (eventDriven) {
+                                "Output not routed to $devTypeLabel (event-driven)"
+                            } else {
+                                "Output not routed to $devTypeLabel (checks every ${audioRoutingState.checkIntervalSecs}s)"
+                            }
                         } else {
-                            "Scans every ${audioRoutingState.checkIntervalSecs}s for Bluetooth or Wired headphones"
+                            if (eventDriven) {
+                                "Listens for Bluetooth or Wired headphones (event-driven)"
+                            } else {
+                                "Scans every ${audioRoutingState.checkIntervalSecs}s for Bluetooth or Wired headphones"
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
