@@ -24,6 +24,9 @@ class DeckNotificationListenerService : NotificationListenerService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::filterManager.isInitialized) {
+            filterManager.clearForwardedKeys()
+        }
         if (activeServiceInstance === this) {
             activeServiceInstance = null
         }
@@ -38,6 +41,9 @@ class DeckNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
+        if (::filterManager.isInitialized) {
+            filterManager.clearForwardedKeys()
+        }
         if (activeServiceInstance === this) {
             activeServiceInstance = null
         }
@@ -56,33 +62,36 @@ class DeckNotificationListenerService : NotificationListenerService() {
             val appName = packageManager.getApplicationLabel(appInfo).toString()
             val extras = sbn.notification.extras
 
-            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+            val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
             val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
             val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+            val rawSubText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
 
             val rawBody = if (!bigText.isNullOrBlank()) bigText else text
-            val body = if (filterManager.privacyMode.value) {
-                "New notification"
-            } else {
-                rawBody
-            }
+            val content = NotificationFilterManager.redactContent(
+                privacyMode = filterManager.privacyMode.value,
+                title = rawTitle,
+                body = rawBody,
+                subtext = rawSubText
+            )
 
             val payload = NotificationPostPayload(
                 key = sbn.key,
                 packageName = sbn.packageName,
                 appName = appName,
-                title = title,
-                body = body,
-                subtext = subText,
+                title = content.title,
+                body = content.body,
+                subtext = content.subtext,
                 isOngoing = sbn.isOngoing,
                 isClearable = sbn.isClearable,
                 category = sbn.notification.category,
                 timestamp = sbn.postTime
             )
 
-            // Forward to active connection
-            DesxApp.instance?.session?.connectionManager?.sendNotificationPost(payload)
+            // Forward to active connection and track key so removal only fires when mirrored
+            val conn = DesxApp.instance?.session?.connectionManager ?: return
+            conn.sendNotificationPost(payload)
+            filterManager.markForwarded(sbn.key)
         } catch (e: Exception) {
             Log.w(TAG, "Failed to extract/forward notification for ${sbn.packageName}", e)
         }
@@ -91,6 +100,7 @@ class DeckNotificationListenerService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         if (sbn == null) return
         if (sbn.packageName == "dev.desx") return
+        if (!filterManager.consumeForwarded(sbn.key)) return
 
         try {
             val payload = NotificationRemovePayload(key = sbn.key)

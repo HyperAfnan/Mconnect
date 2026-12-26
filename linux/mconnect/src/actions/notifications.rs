@@ -196,36 +196,70 @@ async fn run_dbus_signal_listener() -> Result<(), Box<dyn std::error::Error + Se
     Ok(())
 }
 
-/// Dispatches an incoming notification posted on Android
-pub async fn post_notification(params: &serde_json::Value) -> Result<String, String> {
+pub const MAX_NOTIF_KEY_BYTES: usize = 512;
+pub const MAX_NOTIF_PACKAGE_CHARS: usize = 128;
+pub const MAX_NOTIF_APP_NAME_CHARS: usize = 128;
+pub const MAX_NOTIF_TITLE_CHARS: usize = 256;
+pub const MAX_NOTIF_SUBTEXT_CHARS: usize = 256;
+pub const MAX_NOTIF_BODY_CHARS: usize = 2048;
+
+/// Truncates a string to at most `max_chars` Unicode scalar values without splitting UTF-8.
+pub fn truncate_utf8_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => &s[..byte_idx],
+        None => s,
+    }
+}
+
+fn validate_notification_key(params: &serde_json::Value) -> Result<&str, String> {
     let key = params
         .get("key")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing 'key' parameter".to_string())?;
+    if key.is_empty() || key.len() > MAX_NOTIF_KEY_BYTES {
+        return Err(format!(
+            "Invalid 'key' length ({} bytes; expected 1..={})",
+            key.len(),
+            MAX_NOTIF_KEY_BYTES
+        ));
+    }
+    Ok(key)
+}
 
-    let package_name = params
-        .get("package_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
+/// Dispatches an incoming notification posted on Android
+pub async fn post_notification(params: &serde_json::Value) -> Result<String, String> {
+    let key = validate_notification_key(params)?;
 
-    let app_name = params
-        .get("app_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(package_name);
+    let package_name = truncate_utf8_chars(
+        params
+            .get("package_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown"),
+        MAX_NOTIF_PACKAGE_CHARS,
+    );
 
-    let title = params
-        .get("title")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let app_name = truncate_utf8_chars(
+        params
+            .get("app_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(package_name),
+        MAX_NOTIF_APP_NAME_CHARS,
+    );
 
-    let body = params
-        .get("body")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let title = truncate_utf8_chars(
+        params.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+        MAX_NOTIF_TITLE_CHARS,
+    );
+
+    let body = truncate_utf8_chars(
+        params.get("body").and_then(|v| v.as_str()).unwrap_or(""),
+        MAX_NOTIF_BODY_CHARS,
+    );
 
     let subtext = params
         .get("subtext")
-        .and_then(|v| v.as_str());
+        .and_then(|v| v.as_str())
+        .map(|s| truncate_utf8_chars(s, MAX_NOTIF_SUBTEXT_CHARS));
 
     let (is_ignored, matched_app_ids, replaces_id, timeout_ms) = {
         let router = ROUTER.lock().await;
@@ -340,10 +374,7 @@ pub async fn post_notification(params: &serde_json::Value) -> Result<String, Str
 
 /// Closes a desktop notification when swiped away or cleared on Android
 pub async fn remove_notification(params: &serde_json::Value) -> Result<String, String> {
-    let key = params
-        .get("key")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| "Missing 'key' parameter".to_string())?;
+    let key = validate_notification_key(params)?;
 
     let maybe_desktop_id = {
         let mut router = ROUTER.lock().await;
@@ -583,5 +614,29 @@ mod tests {
             vec!["zapfast".to_string(), "whatsapp-desktop".to_string()]
         );
         assert!(matching_desktop_app_ids(&rules, "org.telegram.messenger").is_empty());
+    }
+
+    #[test]
+    fn test_truncate_utf8_chars_preserves_multibyte() {
+        assert_eq!(truncate_utf8_chars("hello", 10), "hello");
+        assert_eq!(truncate_utf8_chars("hello", 3), "hel");
+        assert_eq!(truncate_utf8_chars("a😀b🚀c", 3), "a😀b");
+        assert_eq!(truncate_utf8_chars("नमस्ते", 2), "नम");
+    }
+
+    #[tokio::test]
+    async fn test_post_and_remove_notification_reject_invalid_key() {
+        let oversized = "k".repeat(MAX_NOTIF_KEY_BYTES + 1);
+        for bad_key in ["", oversized.as_str()] {
+            let post_err = post_notification(&json!({ "key": bad_key }))
+                .await
+                .expect_err("invalid key must be rejected");
+            assert!(post_err.contains("Invalid 'key' length"));
+
+            let remove_err = remove_notification(&json!({ "key": bad_key }))
+                .await
+                .expect_err("invalid key must be rejected");
+            assert!(remove_err.contains("Invalid 'key' length"));
+        }
     }
 }

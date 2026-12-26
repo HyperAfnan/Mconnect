@@ -31,8 +31,15 @@ class NotificationFilterManager(context: Context) {
     )
     val blockedPackages: StateFlow<Set<String>> = _blockedPackages.asStateFlow()
 
-    // Key -> last forwarded monotonic timestamp in milliseconds
-    private val debounceCache = ConcurrentHashMap<String, Long>()
+    // Bounded anti-flood debounce cache (key -> last forwarded monotonic timestamp in ms)
+    private val debounceCache = NotificationDebounceCache(
+        windowMs = DEBOUNCE_WINDOW_MS,
+        maxEntries = MAX_DEBOUNCE_ENTRIES,
+        clockMs = { SystemClock.elapsedRealtime() }
+    )
+
+    // Tracks keys actually forwarded so redundant notification_remove frames are skipped
+    private val forwardedKeys = ForwardedNotificationTracker(MAX_FORWARDED_KEYS)
 
     /**
      * Determines whether an incoming StatusBarNotification satisfies all filtering criteria.
@@ -51,13 +58,19 @@ class NotificationFilterManager(context: Context) {
         if (_blockedPackages.value.contains(sbn.packageName)) return false
 
         // 5. Anti-flood / debounce rate limiter (drops rapid-fire duplicate key updates under 500ms)
-        val now = SystemClock.elapsedRealtime()
-        val prev = debounceCache.put(sbn.key, now)
-        if (prev != null && (now - prev) < DEBOUNCE_WINDOW_MS) {
-            return false
-        }
+        return debounceCache.shouldAllow(sbn.key)
+    }
 
-        return true
+    fun markForwarded(key: String) {
+        forwardedKeys.markForwarded(key)
+    }
+
+    fun consumeForwarded(key: String): Boolean {
+        return forwardedKeys.consume(key)
+    }
+
+    fun clearForwardedKeys() {
+        forwardedKeys.clear()
     }
 
     fun setMasterEnabled(enabled: Boolean) {
@@ -116,7 +129,110 @@ class NotificationFilterManager(context: Context) {
         private const val KEY_IGNORE_ONGOING = "notif_ignore_ongoing"
         private const val KEY_PRIVACY_MODE = "notif_privacy_mode"
         private const val KEY_BLOCKED_PACKAGES = "notif_blocked_packages"
-        private const val DEBOUNCE_WINDOW_MS = 500L
+        const val DEBOUNCE_WINDOW_MS = 500L
+        const val MAX_DEBOUNCE_ENTRIES = 256
+        const val MAX_FORWARDED_KEYS = 512
+
+        /**
+         * Bounded monotonic debounce cache that prunes expired entries and evicts
+         * the oldest key when saturated to prevent unbounded memory growth.
+         */
+        internal class NotificationDebounceCache(
+            private val windowMs: Long = DEBOUNCE_WINDOW_MS,
+            private val maxEntries: Int = MAX_DEBOUNCE_ENTRIES,
+            private val clockMs: () -> Long
+        ) {
+            private val entries = ConcurrentHashMap<String, Long>()
+
+            @Synchronized
+            fun shouldAllow(key: String): Boolean {
+                val now = clockMs()
+                val expiryCutoff = now - (windowMs * 2L)
+
+                if (entries.size > maxEntries / 2) {
+                    entries.entries.removeIf { it.value < expiryCutoff }
+                }
+
+                val prev = entries[key]
+                if (prev != null && (now - prev) < windowMs) {
+                    return false
+                }
+
+                if (!entries.containsKey(key) && entries.size >= maxEntries) {
+                    val oldest = entries.entries.minByOrNull { it.value }?.key
+                    if (oldest != null) {
+                        entries.remove(oldest)
+                    }
+                }
+
+                entries[key] = now
+                return true
+            }
+
+            fun size(): Int = entries.size
+        }
+
+        /**
+         * Bounded set of forwarded notification keys so removals are sent only
+         * for notifications that were actually mirrored to the desktop.
+         */
+        internal class ForwardedNotificationTracker(
+            private val maxEntries: Int = MAX_FORWARDED_KEYS
+        ) {
+            private val keys = LinkedHashMap<String, Boolean>(64, 0.75f, true)
+
+            @Synchronized
+            fun markForwarded(key: String) {
+                keys[key] = true
+                while (keys.size > maxEntries) {
+                    val it = keys.entries.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+
+            @Synchronized
+            fun consume(key: String): Boolean {
+                return keys.remove(key) != null
+            }
+
+            @Synchronized
+            fun clear() {
+                keys.clear()
+            }
+
+            @Synchronized
+            fun size(): Int = keys.size
+        }
+
+        internal data class RedactedNotificationContent(
+            val title: String,
+            val body: String,
+            val subtext: String?
+        )
+
+        internal fun redactContent(
+            privacyMode: Boolean,
+            title: String,
+            body: String,
+            subtext: String?
+        ): RedactedNotificationContent {
+            return if (privacyMode) {
+                RedactedNotificationContent(
+                    title = "",
+                    body = "New notification",
+                    subtext = null
+                )
+            } else {
+                RedactedNotificationContent(
+                    title = title,
+                    body = body,
+                    subtext = subtext
+                )
+            }
+        }
 
         @Volatile
         private var instance: NotificationFilterManager? = null
