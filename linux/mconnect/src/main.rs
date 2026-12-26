@@ -147,7 +147,7 @@ enum ScreenAction {
     },
     /// Stop the active wireless screen-sharing session and disable wireless debugging
     Stop,
-    /// Stop screen sharing, send keyevent 26 (power), and disable wireless debugging
+    /// Stop screen sharing, send keyevent 223 (sleep), and disable wireless debugging
     Off,
     /// Show wireless screen-sharing status
     Status {

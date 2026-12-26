@@ -1,11 +1,49 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-26 21:36:46 IST (Implemented Batch 8 (`#18`, `#19`, `#30`, `#84`) — hardened `camera.rs` validation/TLS/ingest loop, Mutex-serialized `PhoneCameraStreamer`, migrated `DeckService` to `LifecycleService`; uncommitted on top of `3ecd007`, daemon redeployed & live)
+2026-12-26 21:40:27 IST (Implemented Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`) — Wireless ADB & Screen Sharing hardening; uncommitted on top of `aa704d6`, daemon redeployed & live)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
-> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, uncommitted, tested & daemon redeployed)**.
-> **Confirmed Open:** Remaining 27 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 9–17 (next up: **B9**: Wireless ADB & Screen Share `#24`, `#25`, `#31`, `#32`, `#33`).
+> **Audit Status:** Confirmed fixed: **AUD-01, AUD-02, AUD-03, AUD-04, AUD-05, AUD-06, AUD-07, AUD-08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01 (`#48`), W4-B02 (`#49`), W4-B03 (`#50`), W4-B04 (`#51`), W4-B05 (`#52`), W4-B06 (`#53`), W4-B09 (`#56`), W4-B10 (`#57`), W4-B11 (`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batch 1 (`#8`, `#3`, `#10`, `#37`), Batch 2 (`#4`, `#9`, `#11`, `#13`), Batch 3 (`#5`, `#14`, `#7`, `#16`), Batch 4 (`#2`, `#6`, `#12`, `#81`), R8 `WorkDatabase_Impl` ProGuard fix, Batch 5 (`#23`, `#28`, `#85`), Batch 6 (`#22`, `#26`, `#27`, `#29`), Batch 7 (`#20`, `#21`, `#34`, `#83`, local `3ecd007`), Batch 8 (`#18`, `#19`, `#30`, `#84`, local `aa704d6`), Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, uncommitted, tested & daemon redeployed)**.
+> **Confirmed Open:** Remaining 22 non-doc GitHub issues on `HyperAfnan/Mconnect` across Batches 10–17 (all `wave:2` bugs done except `#82` PipeWire native arch enhancement!).
+
+## 📡 Session 2026-12-26 (83) [21:40 IST] — Implemented Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`): Wireless ADB & Screen Sharing Hardening
+
+**Current State:**
+- Implemented Batch 9 (`#24`, `#25`, `#31`, `#32`, `#33`, Linux-only) across `screen_share.rs`, `wireless_adb.rs`, `main.rs`, `protocol/v1.md`, and `docs/limitations.md`.
+- **Verified:**
+  - Confirmed `adb 37.0.1` `adb pair 127.0.0.1:1` reads pairing code from piped stdin (`Enter pairing code:`).
+  - `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **125 passed, 0 failed, 1 ignored** (`1.01s`).
+  - `cargo clippy --manifest-path linux/mconnect/Cargo.toml --all-targets --locked`: exit `0` (`44` bin warnings, unchanged count).
+  - `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: **0 warnings** (`21.16s`).
+  - Redeployed `~/.local/bin/mconnect` and restarted `mconnect.service` (`active`, `MainPID=153476`, `MemoryCurrent=11,386,880` B / `10.9 MiB`); verified `mconnect screen --help` displays `keyevent 223 (sleep)`.
+- **Commit/push status:** Batches 7 (`3ecd007`) and 8 (`aa704d6`) committed locally (not pushed). Batch 9 is uncommitted on top of `aa704d6`.
+
+**Recent Changes:**
+1. **`linux/mconnect/src/actions/screen_share.rs` (`#24`, `#25`, `#31`, `#33`):**
+   - Added atomic `try_begin_start()` transitioning `ctrl.state` to `"connecting"` while holding `CONTROLLER.lock()`, plus `broadcast_state_snapshot()` after releasing the lock.
+   - Updated `disable_wireless_adb(peer_ip, fallback_endpoint, fallback_serial)` to check `peer_ip`, then `fallback_endpoint` (`SocketAddr`), then `fallback_serial` (`SocketAddr` or `request_remote_disable_by_serial()` for mDNS `_adb-tls-connect._tcp` serials).
+   - Switched `stop_and_power_off()` to `wireless_adb::send_sleep_key()` (`KEYCODE_SLEEP`, `223`) and updated docs/messages.
+   - Awaited stderr reader `JoinHandle` with a `500ms` bounded timeout on unexpected exit instead of sleeping `50ms`, and aborted it on user stop.
+   - Replaced `std::fs::metadata()` with `std::fs::symlink_metadata()` in `is_unix_socket()`.
+   - Added `test_try_begin_start_prevents_concurrent_double_spawn` and `test_is_unix_socket_rejects_symlink`.
+2. **`linux/mconnect/src/actions/wireless_adb.rs` (`#25`, `#31`, `#32`, `#33`):**
+   - Added `run_adb_command_with_stdin()` and `build_pair_args()`; `pair_for_peer()` now pipes the pairing code over stdin (never in argv).
+   - Added `try_begin_pair()` guarding against racing `active_remote_wait` or concurrent pairing attempts.
+   - Restricted `resolve_connected_device(Some(ip))` strictly to devices matching `ip` (cached serial fallback applies only when `peer_ip` is `None`).
+   - Added `request_remote_disable_by_serial()` and renamed/updated `send_power_key()` → `send_sleep_key()` (keyevent `223`).
+   - Replaced `err.to_string().contains("timed out")` with typed `!receiver.is_disconnected()` check on `mdns_sd::Receiver`.
+   - Added `test_build_pair_args_omits_pairing_code`, `test_try_begin_pair_blocks_during_active_remote_wait_and_pairing`, and `test_resolve_connected_device_does_not_leak_cached_serial_for_other_peer`.
+3. **`linux/mconnect/src/main.rs` (`#31`):** Updated `ScreenAction::Off` help text to `keyevent 223 (sleep)`.
+4. **Protocol & Docs:** Synced `protocol/v1.md` (§13.2) and `docs/limitations.md`.
+
+**Next Steps:**
+1. Commit Batch 9 locally (`Fixes #24`, `Fixes #25`, `Fixes #31`, `Fixes #32`, `Fixes #33`) when ready.
+2. Start **Wave 3** (`#35`, `#36`, `#38`–`#47`, plus `#15` from Wave 1 and remaining arch issues `#77`–`#80`, `#82`, `#89`–`#91`).
+
+**Known Issues & Blockers:**
+- Remaining 22 non-doc GitHub issues open (mostly Wave 3 bugs + architecture issues).
+- Android changes in Batches 7 & 8 remain unit-tested and R8-built, awaiting optional signed smoke test on `realme RMX3868`.
 
 ## 📷 Session 2026-12-26 (82) [21:36 IST] — Implemented Batch 8 (`#18`, `#19`, `#30`, `#84`): Hardened Virtual Camera, Mutex-Guarded `PhoneCameraStreamer` & `LifecycleService`
 

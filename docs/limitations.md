@@ -33,8 +33,11 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 > `OpusEncoderWrapper` fixing `INFO_OUTPUT_FORMAT_CHANGED` frame shifts (`#21`, `#83`), `PhoneMicStreamer` dead code
 > removal + supervised/cancelled `TileService` coroutine scopes (`#34`), validated `camera_start` params &
 > `bind_address` (`#18`), resilient fail-closed TLS camera ingest loop without `session_token` broadcasts (`#19`),
-> Mutex-serialized `PhoneCameraStreamer` preserving resolution across lens switch (`#30`), and `DeckService` migrated
-> to `LifecycleService` (`#84`).
+> Mutex-serialized `PhoneCameraStreamer` preserving resolution across lens switch (`#30`), `DeckService` migrated
+> to `LifecycleService` (`#84`), atomic `screen_share::start_for_peer()` guard (`#24`), mDNS-safe `disable_wireless_adb()`
+> (`#25`), `KEYCODE_SLEEP` (`223`) in `stop_and_power_off()` (`#31`), stdin `adb pair` + concurrency guard + strict
+> `peer_ip` matching in `wireless_adb.rs` (`#32`), and typed mDNS timeout check / stderr `JoinHandle` await /
+> `symlink_metadata` socket check (`#33`).
 
 ---
 
@@ -63,10 +66,7 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| TOCTOU race in `screen_share::start_for_peer()` | Rapid double-start can spawn two `scrcpy` processes | Wait for state transition before tapping again | [#24](https://github.com/HyperAfnan/Mconnect/issues/24) |
-| `disable_wireless_adb()` fails for mDNS serials when `peer_ip` is `None` | Disconnect while phone is offline may leave ADB connected | Disconnect before dropping Wi-Fi | [#25](https://github.com/HyperAfnan/Mconnect/issues/25) |
-| `screen_share::stop_and_power_off()` sends `KEYCODE_POWER` (26) | Can wake screen instead of sleeping if already off | Use `screen stop` if screen is already dark | [#31](https://github.com/HyperAfnan/Mconnect/issues/31) |
-| `wireless_adb::pair_for_peer()` passes pairing code in argv | Visible briefly in local process list (CLI `--stdin` already protects Dux) | Run on single-user desktop | [#32](https://github.com/HyperAfnan/Mconnect/issues/32) |
+| None currently open in this subsystem | — | — | — |
 
 ## Android UI, Notifications, Clipboard & Integrations
 

@@ -255,7 +255,7 @@ pub fn parse_systemd_env(output: &str) -> Vec<(String, String)> {
 #[cfg(unix)]
 fn is_unix_socket(path: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    std::fs::metadata(path)
+    std::fs::symlink_metadata(path)
         .map(|m| m.file_type().is_socket())
         .unwrap_or(false)
 }
@@ -514,36 +514,65 @@ pub async fn get_state() -> ScreenShareState {
     ctrl.state.clone()
 }
 
-pub async fn start_for_peer(
-    peer_ip: IpAddr,
+fn try_begin_start(
+    ctrl: &mut ScreenShareController,
     params: &serde_json::Value,
-    allow_remote_enable: bool,
-) -> Result<String, String> {
-    let cfg = {
-        let ctrl = CONTROLLER.lock().await;
-        if !ctrl.config.enabled {
-            return Err("Screen sharing is disabled in config.toml ([screen_share].enabled = false)".to_string());
-        }
-        if ctrl.state.active || matches!(ctrl.state.state.as_str(), "connecting" | "stopping") {
-            return Err(match ctrl.state.endpoint.as_deref() {
-                Some(ep) => format!("Screen sharing is already active ({ep})"),
-                None => "Screen sharing is already starting or stopping".to_string(),
-            });
-        }
-        ctrl.config.clone()
-    };
-
-    let opts = ScreenShareOptions::from_config_and_params(&cfg, params)?;
-
-    publish_state(ScreenShareState {
+) -> Result<(ScreenShareOptions, Option<broadcast::Sender<WireMessage>>, ScreenShareState), String> {
+    if !ctrl.config.enabled {
+        return Err("Screen sharing is disabled in config.toml ([screen_share].enabled = false)".to_string());
+    }
+    if ctrl.state.active || matches!(ctrl.state.state.as_str(), "connecting" | "stopping") {
+        return Err(match ctrl.state.endpoint.as_deref() {
+            Some(ep) => format!("Screen sharing is already active ({ep})"),
+            None => "Screen sharing is already starting or stopping".to_string(),
+        });
+    }
+    let opts = ScreenShareOptions::from_config_and_params(&ctrl.config, params)?;
+    let next = ScreenShareState {
         active: false,
         serial: None,
         endpoint: None,
         pid: None,
         state: "connecting".to_string(),
         message: Some("Preparing wireless ADB connection...".to_string()),
-    })
-    .await;
+    };
+    ctrl.state = next.clone();
+    Ok((opts, ctrl.event_tx.clone(), next))
+}
+
+fn broadcast_state_snapshot(event_tx: Option<broadcast::Sender<WireMessage>>, next: &ScreenShareState) {
+    runtime_state::set_screen_share_state(runtime_state::ScreenShareRuntimeInfo {
+        active: next.active,
+        serial: next.serial.clone(),
+        endpoint: next.endpoint.clone(),
+        pid: next.pid,
+        state: next.state.clone(),
+        message: next.message.clone(),
+    });
+
+    if let Some(tx) = event_tx {
+        let msg = WireMessage {
+            msg_type: "event".to_string(),
+            id: None,
+            payload: Some(json!({
+                "event_type": "screen_share_state",
+                "data": next,
+            })),
+        };
+        let _ = tx.send(msg);
+    }
+}
+
+pub async fn start_for_peer(
+    peer_ip: IpAddr,
+    params: &serde_json::Value,
+    allow_remote_enable: bool,
+) -> Result<String, String> {
+    let (opts, connecting_tx, connecting_state) = {
+        let mut ctrl = CONTROLLER.lock().await;
+        try_begin_start(&mut ctrl, params)?
+    };
+    broadcast_state_snapshot(connecting_tx, &connecting_state);
 
     let matched = match wireless_adb::ensure_connected_serial(peer_ip, allow_remote_enable).await {
         Ok(m) => m,
@@ -621,7 +650,7 @@ pub async fn start_for_peer(
 
     let pid = child.id();
     let stderr_tail = Arc::new(Mutex::new(Vec::<String>::new()));
-    if let Some(stderr) = child.stderr.take() {
+    let stderr_task = child.stderr.take().map(|stderr| {
         let tail_clone = Arc::clone(&stderr_tail);
         tokio::spawn(async move {
             let mut lines = BufReader::new(stderr).lines();
@@ -636,8 +665,8 @@ pub async fn start_for_peer(
                 }
                 tail.push(trimmed.to_string());
             }
-        });
-    }
+        })
+    });
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let (done_tx, done_rx) = oneshot::channel::<()>();
@@ -692,9 +721,13 @@ pub async fn start_for_peer(
             }
         };
 
-        // Brief yield so stderr reader drains final lines on unexpected exit
-        if !stopped_by_user {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        // Wait for the stderr reader task to finish draining final lines on unexpected exit.
+        if let Some(handle) = stderr_task {
+            if !stopped_by_user {
+                let _ = tokio::time::timeout(Duration::from_millis(500), handle).await;
+            } else {
+                handle.abort();
+            }
         }
 
         let (err_snippet, full_stderr) = if !stopped_by_user && !exit_status.map(|s| s.success()).unwrap_or(false) {
@@ -774,30 +807,44 @@ pub async fn stop() -> Result<String, String> {
     Ok("Screen sharing stopped".to_string())
 }
 
-async fn disable_wireless_adb(peer_ip: Option<IpAddr>, fallback_serial: Option<&str>) -> Option<String> {
+async fn disable_wireless_adb(
+    peer_ip: Option<IpAddr>,
+    fallback_endpoint: Option<&str>,
+    fallback_serial: Option<&str>,
+) -> Option<String> {
     if let Some(ip) = peer_ip {
         return wireless_adb::request_remote_disable(ip).await.ok();
+    }
+    if let Some(ep) = fallback_endpoint {
+        if let Ok(addr) = ep.parse::<std::net::SocketAddr>() {
+            return wireless_adb::request_remote_disable(addr.ip()).await.ok();
+        }
     }
     if let Some(serial) = fallback_serial {
         if let Ok(addr) = serial.parse::<std::net::SocketAddr>() {
             return wireless_adb::request_remote_disable(addr.ip()).await.ok();
         }
+        return wireless_adb::request_remote_disable_by_serial(serial).await.ok();
     }
     None
 }
 
 /// Stops any active `scrcpy` session and disables wireless ADB for `peer_ip`.
 pub async fn stop_and_disable_adb(peer_ip: Option<IpAddr>) -> Result<String, String> {
-    let (was_active, active_serial) = {
+    let (was_active, active_endpoint, active_serial) = {
         let ctrl = CONTROLLER.lock().await;
-        (ctrl.state.active || ctrl.stop_tx.is_some(), ctrl.state.serial.clone())
+        (
+            ctrl.state.active || ctrl.stop_tx.is_some(),
+            ctrl.state.endpoint.clone(),
+            ctrl.state.serial.clone(),
+        )
     };
 
     if was_active {
         let _ = stop().await;
     }
 
-    let adb_msg = disable_wireless_adb(peer_ip, active_serial.as_deref()).await;
+    let adb_msg = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), active_serial.as_deref()).await;
     match (was_active, adb_msg) {
         (true, Some(_)) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
         (true, None) => Ok("Screen sharing stopped".to_string()),
@@ -806,8 +853,8 @@ pub async fn stop_and_disable_adb(peer_ip: Option<IpAddr>) -> Result<String, Str
     }
 }
 
-/// Stops any active `scrcpy` session, sends `adb -s <serial> shell input keyevent 26`,
-/// and disables wireless ADB.
+/// Stops any active `scrcpy` session, sends `adb -s <serial> shell input keyevent 223`
+/// (`KEYCODE_SLEEP`), and disables wireless ADB.
 pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, String> {
     let (was_active, active_serial, active_endpoint) = {
         let ctrl = CONTROLLER.lock().await;
@@ -826,11 +873,11 @@ pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, Strin
         Ok(matched) => (matched.serial, matched.endpoint),
         Err(err) => match active_serial.clone() {
             Some(s) => {
-                let lbl = active_endpoint.unwrap_or_else(|| s.clone());
+                let lbl = active_endpoint.clone().unwrap_or_else(|| s.clone());
                 (s, lbl)
             }
             None => {
-                let _ = disable_wireless_adb(peer_ip, active_serial.as_deref()).await;
+                let _ = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), active_serial.as_deref()).await;
                 return Err(if was_active {
                     format!("Screen sharing stopped and wireless debugging disabled, but failed to turn off screen: {err}")
                 } else {
@@ -840,14 +887,14 @@ pub async fn stop_and_power_off(peer_ip: Option<IpAddr>) -> Result<String, Strin
         },
     };
 
-    let power_res = wireless_adb::send_power_key(&serial).await;
-    let _ = disable_wireless_adb(peer_ip, Some(&serial)).await;
-    power_res?;
+    let sleep_res = wireless_adb::send_sleep_key(&serial).await;
+    let _ = disable_wireless_adb(peer_ip, active_endpoint.as_deref(), Some(&serial)).await;
+    sleep_res?;
 
     if was_active {
-        Ok(format!("Screen sharing stopped, keyevent 26 sent to {label}, and wireless debugging disabled"))
+        Ok(format!("Screen sharing stopped, keyevent 223 sent to {label}, and wireless debugging disabled"))
     } else {
-        Ok(format!("Screen sharing was not active; keyevent 26 sent to {label} and wireless debugging disabled"))
+        Ok(format!("Screen sharing was not active; keyevent 223 sent to {label} and wireless debugging disabled"))
     }
 }
 
@@ -1067,5 +1114,36 @@ XDF_CURRENT_DESKTOP=COSMIC
             select_scrcpy_error(&[], Some("exit status: 2")),
             "scrcpy exited unexpectedly (exit status: 2)"
         );
+    }
+
+    #[test]
+    fn test_try_begin_start_prevents_concurrent_double_spawn() {
+        let mut ctrl = ScreenShareController::default();
+        let first = try_begin_start(&mut ctrl, &serde_json::Value::Null);
+        assert!(first.is_ok());
+        assert_eq!(ctrl.state.state, "connecting");
+
+        let second = try_begin_start(&mut ctrl, &serde_json::Value::Null);
+        assert!(second.is_err());
+        assert!(second.unwrap_err().contains("already starting or stopping"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_is_unix_socket_rejects_symlink() {
+        use std::os::unix::fs::symlink;
+        use std::os::unix::net::UnixListener;
+
+        let base = std::env::temp_dir().join(format!("mconnect-sock-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let real_sock = base.join("real.sock");
+        let link_sock = base.join("link.sock");
+        let _listener = UnixListener::bind(&real_sock).unwrap();
+        symlink(&real_sock, &link_sock).unwrap();
+
+        assert!(is_unix_socket(&real_sock));
+        assert!(!is_unix_socket(&link_sock));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

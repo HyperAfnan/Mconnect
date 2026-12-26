@@ -373,6 +373,82 @@ pub fn classify_adb_connect_error(output: &str) -> (&'static str, String) {
     }
 }
 
+async fn run_adb_command_with_stdin(
+    args: &[&str],
+    stdin_data: &str,
+) -> Result<String, (&'static str, String)> {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+
+    let mut cmd = Command::new("adb");
+    cmd.args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(("error", "adb binary not found on host PATH".to_string()));
+        }
+        Err(e) => {
+            return Err(("error", format!("Failed to invoke adb: {e}")));
+        }
+    };
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = tokio::time::timeout(ADB_CMD_TIMEOUT, async {
+            let _ = stdin.write_all(stdin_data.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        })
+        .await;
+    }
+
+    let output = match tokio::time::timeout(ADB_CMD_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) => out,
+        Ok(Err(e)) => return Err(("error", format!("Failed waiting for adb: {e}"))),
+        Err(_) => return Err(("error", format!("adb {} timed out", args.join(" ")))),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let combined = match (stdout.trim().is_empty(), stderr.trim().is_empty()) {
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (true, true) => String::new(),
+    };
+
+    if output.status.success() {
+        Ok(combined)
+    } else {
+        Err(("error", combined))
+    }
+}
+
+fn build_pair_args(pair_endpoint: &str) -> [&str; 2] {
+    ["pair", pair_endpoint]
+}
+
+fn try_begin_pair(ctrl: &mut WirelessAdbController) -> Result<WirelessAdbState, String> {
+    if ctrl.active_remote_wait {
+        return Err("Wireless ADB enable request is already in progress".to_string());
+    }
+    if ctrl.state.state == "pairing" {
+        return Err("Wireless ADB pairing is already in progress".to_string());
+    }
+    let next = WirelessAdbState {
+        enabled: true,
+        connected: false,
+        endpoint: None,
+        state: "pairing".to_string(),
+        message: Some("Searching for Wireless Debugging pairing dialog...".to_string()),
+    };
+    ctrl.state = next.clone();
+    Ok(next)
+}
+
 async fn run_adb_command(args: &[&str]) -> Result<String, (&'static str, String)> {
     let mut cmd = Command::new("adb");
     cmd.args(args);
@@ -511,12 +587,8 @@ async fn discover_mdns_service_ports(
                     }
                 }
                 Ok(_) => {}
-                Err(err) => {
-                    if err.to_string().contains("timed out") {
-                        continue;
-                    }
-                    break;
-                }
+                Err(_) if !receiver.is_disconnected() => continue,
+                Err(_) => break,
             }
         }
 
@@ -570,14 +642,11 @@ pub async fn pair_for_peer(peer_ip: IpAddr, raw_code: &str) -> Result<String, St
     }
     let code = validate_pairing_code(raw_code)?.to_string();
 
-    publish_state(WirelessAdbState {
-        enabled: true,
-        connected: false,
-        endpoint: None,
-        state: "pairing".to_string(),
-        message: Some("Searching for Wireless Debugging pairing dialog...".to_string()),
-    })
-    .await;
+    let pair_state = {
+        let mut ctrl = CONTROLLER.lock().await;
+        try_begin_pair(&mut ctrl)?
+    };
+    publish_state(pair_state).await;
 
     let port = match discover_adb_pairing_port(normalized, MDNS_PAIRING_TIMEOUT).await {
         Ok(p) => p,
@@ -597,7 +666,9 @@ pub async fn pair_for_peer(peer_ip: IpAddr, raw_code: &str) -> Result<String, St
     let pair_endpoint = validate_endpoint(normalized, port)?.to_string();
     info!(endpoint = %pair_endpoint, "Attempting wireless ADB pairing (code redacted)");
 
-    let pair_output = match run_adb_command(&["pair", &pair_endpoint, &code]).await {
+    let pair_args = build_pair_args(&pair_endpoint);
+    let pair_stdin = format!("{code}\n");
+    let pair_output = match run_adb_command_with_stdin(&pair_args, &pair_stdin).await {
         Ok(out) => redact_pairing_code(&out, &code),
         Err((_, out)) => {
             let safe_err = redact_pairing_code(&out, &code);
@@ -1163,7 +1234,9 @@ pub fn validate_adb_serial(serial: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-/// Returns a currently connected wireless ADB device for `peer_ip` (or the cached wireless serial).
+/// Returns a currently connected wireless ADB device for `peer_ip` (strictly requiring
+/// an IP match when `peer_ip` is `Some`), or falls back to the cached wireless serial
+/// only when `peer_ip` is `None`.
 pub async fn resolve_connected_device(peer_ip: Option<IpAddr>) -> Result<MatchedAdbDevice, String> {
     if let Some(ip) = peer_ip {
         let normalized = normalize_ip(ip);
@@ -1171,6 +1244,9 @@ pub async fn resolve_connected_device(peer_ip: Option<IpAddr>) -> Result<Matched
             set_connected_serial(Some(matched.serial.clone())).await;
             return Ok(matched);
         }
+        return Err(format!(
+            "No connected wireless ADB device found for {normalized}"
+        ));
     }
 
     let (cached_serial, cached_endpoint) = {
@@ -1192,20 +1268,47 @@ pub async fn resolve_connected_device(peer_ip: Option<IpAddr>) -> Result<Matched
     Err("No connected wireless ADB device found".to_string())
 }
 
-/// Sends `input keyevent 26` (KEYCODE_POWER) to the specified connected ADB serial.
-pub async fn send_power_key(serial: &str) -> Result<(), String> {
+/// Sends `input keyevent 223` (`KEYCODE_SLEEP`) to the specified connected ADB serial.
+pub async fn send_sleep_key(serial: &str) -> Result<(), String> {
     let valid_serial = validate_adb_serial(serial)?;
-    run_adb_command(&["-s", valid_serial, "shell", "input", "keyevent", "26"])
+    run_adb_command(&["-s", valid_serial, "shell", "input", "keyevent", "223"])
         .await
         .map(|_| {
-            info!(serial = %valid_serial, "Sent power keyevent (26) to device");
+            info!(serial = %valid_serial, "Sent sleep keyevent (223) to device");
         })
-        .map_err(|(_, e)| format!("Failed to send power keyevent to {valid_serial}: {}", e.trim()))
+        .map_err(|(_, e)| format!("Failed to send sleep keyevent to {valid_serial}: {}", e.trim()))
 }
 
 /// Disconnects host `adb` entry for `peer_ip` and asks the phone to turn off Wireless Debugging.
 pub async fn request_remote_disable(peer_ip: IpAddr) -> Result<String, String> {
     let msg = disconnect_for_peer(peer_ip).await?;
+    let _ = send_set_enabled_event(false).await;
+    Ok(msg)
+}
+
+/// Disconnects a specific validated ADB serial (including mDNS `_adb-tls-connect._tcp` serials)
+/// and asks the phone to turn off Wireless Debugging when `peer_ip` is unavailable.
+pub async fn request_remote_disable_by_serial(serial: &str) -> Result<String, String> {
+    let valid_serial = validate_adb_serial(serial)?;
+    let _ = run_adb_command(&["disconnect", valid_serial]).await;
+    info!(serial = %valid_serial, "Wireless ADB disconnected by serial");
+
+    {
+        let mut ctrl = CONTROLLER.lock().await;
+        if ctrl.connected_serial.as_deref() == Some(valid_serial) {
+            ctrl.connected_serial = None;
+        }
+    }
+
+    let msg = format!("Disconnected {valid_serial}");
+    publish_state(WirelessAdbState {
+        enabled: false,
+        connected: false,
+        endpoint: None,
+        state: "disconnected".to_string(),
+        message: Some(msg.clone()),
+    })
+    .await;
     let _ = send_set_enabled_event(false).await;
     Ok(msg)
 }
@@ -1448,5 +1551,35 @@ adb-LBN75TE6ZXMFDAYD-j5EzQt (2)._adb-tls-connect._tcp\tdevice
         assert!(redundant_only_mdns.is_empty());
 
         assert!(select_primary_and_redundant_serials(&[]).is_none());
+    }
+
+    #[test]
+    fn test_build_pair_args_omits_pairing_code() {
+        let args = build_pair_args("192.168.1.10:37001");
+        assert_eq!(args, ["pair", "192.168.1.10:37001"]);
+    }
+
+    #[test]
+    fn test_try_begin_pair_blocks_during_active_remote_wait_and_pairing() {
+        let mut ctrl = WirelessAdbController {
+            active_remote_wait: true,
+            ..Default::default()
+        };
+        assert!(try_begin_pair(&mut ctrl).is_err());
+
+        ctrl.active_remote_wait = false;
+        let first = try_begin_pair(&mut ctrl);
+        assert!(first.is_ok());
+        assert_eq!(ctrl.state.state, "pairing");
+        assert!(try_begin_pair(&mut ctrl).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_resolve_connected_device_does_not_leak_cached_serial_for_other_peer() {
+        // Point peer_ip at an unroutable TEST-NET-3 address that cannot match any real adb device.
+        let unmatched_ip: IpAddr = "203.0.113.250".parse().unwrap();
+        let res = resolve_connected_device(Some(unmatched_ip)).await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("203.0.113.250"));
     }
 }
