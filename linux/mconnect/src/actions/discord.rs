@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex;
-use tracing::{debug, info, warn};
+use tracing::{debug, error, info, warn};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct DiscordState {
@@ -43,6 +43,12 @@ pub struct DiscordService {
     event_tx: Mutex<Option<tokio::sync::broadcast::Sender<crate::protocol::WireMessage>>>,
     recording_sessions: std::sync::Mutex<HashMap<String, RecordingSessionState>>,
     dispatcher_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Serializes recording lifecycle transitions (`start_vc_record`,
+    /// `stop_vc_record_internal`, `switch_recording_stream`) so a stop can never
+    /// finalize a session started after the stop began, and a switch can never
+    /// interleave with a stop. Lock order: `recording_lifecycle` -> any other
+    /// DiscordService mutex.
+    recording_lifecycle: Mutex<()>,
 }
 
 impl Default for DiscordService {
@@ -72,6 +78,7 @@ impl DiscordService {
             event_tx: Mutex::new(None),
             recording_sessions: std::sync::Mutex::new(HashMap::new()),
             dispatcher_task: Mutex::new(None),
+            recording_lifecycle: Mutex::new(()),
         }
     }
 }
@@ -326,6 +333,18 @@ fn record_sent_chunk_if_unsent(&self, session_id: &str, chunk_index: usize, sha2
     false
 }
 
+/// Rolls back a `record_sent_chunk_if_unsent` claim when the chunk could not be
+/// delivered to any receiver, so it is offered again on the next dispatch/flush.
+fn rollback_sent_chunk_claim(&self, session_id: &str, chunk_index: usize, sha256_hex: &str) {
+    if let Ok(mut map) = self.recording_sessions.lock() {
+        if let Some(session) = map.get_mut(session_id) {
+            if session.sent_chunks.get(&chunk_index).map(String::as_str) == Some(sha256_hex) {
+                session.sent_chunks.remove(&chunk_index);
+            }
+        }
+    }
+}
+
 fn remove_owned_session_if_complete(&self, session_id: &str) {
     if let Ok(mut map) = self.recording_sessions.lock() {
         if map
@@ -482,6 +501,41 @@ async fn get_default_source() -> Option<String> {
         .filter(|src| !src.is_empty())
 }
 
+/// Outcome of deciding whether the saved default source should be restored
+/// when the phone microphone stops.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DefaultSourceRestore {
+    /// Write `set-default-source` back to the saved device (the current default
+    /// was still `desx_mic`, or its current value could not be read).
+    Restore(String),
+    /// Nothing to restore: nothing was saved, or the saved value was `desx_mic`,
+    /// or the saved device is already the current default.
+    Nothing,
+    /// The user selected a different default source while the phone mic was
+    /// active; keep their newer choice instead of clobbering it.
+    KeepUserChoice { saved: String, current: String },
+}
+
+/// Pure restore-decision helper for `stop_phone_mic()` / feeder-failure teardown.
+/// `saved` is the source captured by `start_phone_mic()` (if any), `current` is
+/// the live result of `pactl get-default-source` (`None` when unknown).
+fn decide_default_source_restore(saved: Option<String>, current: Option<&str>) -> DefaultSourceRestore {
+    let Some(saved) = saved else {
+        return DefaultSourceRestore::Nothing;
+    };
+    if saved == "desx_mic" {
+        return DefaultSourceRestore::Nothing;
+    }
+    match current {
+        Some(cur) if cur == saved => DefaultSourceRestore::Nothing,
+        Some(cur) if cur != "desx_mic" => DefaultSourceRestore::KeepUserChoice {
+            saved,
+            current: cur.to_string(),
+        },
+        _ => DefaultSourceRestore::Restore(saved),
+    }
+}
+
 async fn ensure_audio_devices() {
     // Check if default source is missing or pointing to idle virtual sink
     if let Ok(out) = Command::new("pactl").arg("get-default-source").output().await {
@@ -558,6 +612,7 @@ fn spawn_vc_ffmpeg(
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .kill_on_drop(true)
             .spawn();
 
         match spawn_res {
@@ -583,6 +638,7 @@ fn spawn_vc_ffmpeg(
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))
 }
@@ -915,38 +971,47 @@ pub async fn set_event_broadcaster(&self, tx: tokio::sync::broadcast::Sender<cra
     *lock = Some(tx);
 }
 
+/// Broadcasts one recording chunk event. Returns `true` only when at least one
+/// subscriber accepted the message; `false` when no broadcaster is registered,
+/// nobody is listening, or the broadcast ring rejected the message.
 async fn emit_recording_chunk_event(&self, 
     session_id: &str,
     chunk_index: usize,
     is_last: bool,
     data_b64: &str,
     sha256: Option<&str>,
-) {
+) -> bool {
     let lock = self.event_tx.lock().await;
-    if let Some(tx) = lock.as_ref() {
-        let mut data = serde_json::json!({
-            "session_id": session_id,
-            "chunk_index": chunk_index,
-            "is_last": is_last,
-            "data_b64": data_b64,
-        });
-        if let Some(digest) = sha256 {
-            data["sha256"] = serde_json::Value::String(digest.to_string());
-        }
-        let msg = crate::protocol::WireMessage {
-            msg_type: "event".to_string(),
-            id: None,
-            payload: Some(serde_json::json!({
-                "event_type": "discord_recording_chunk",
-                "data": data,
-            })),
-        };
-        let _ = tx.send(msg);
+    let Some(tx) = lock.as_ref() else {
+        return false;
+    };
+    if tx.receiver_count() == 0 {
+        return false;
     }
+    let mut data = serde_json::json!({
+        "session_id": session_id,
+        "chunk_index": chunk_index,
+        "is_last": is_last,
+        "data_b64": data_b64,
+    });
+    if let Some(digest) = sha256 {
+        data["sha256"] = serde_json::Value::String(digest.to_string());
+    }
+    let msg = crate::protocol::WireMessage {
+        msg_type: "event".to_string(),
+        id: None,
+        payload: Some(serde_json::json!({
+            "event_type": "discord_recording_chunk",
+            "data": data,
+        })),
+    };
+    matches!(tx.send(msg), Ok(receivers) if receivers > 0)
 }
 
-/// Reads a chunk file, computes its SHA-256 digest, marks it sent if not already
-/// sent/acked, and broadcasts it to the connected client.
+/// Reads a chunk file, computes its SHA-256 digest, broadcasts it to connected
+/// clients, and only keeps it marked as sent when at least one receiver accepted
+/// the event. On delivery failure the claim is rolled back so the dispatcher or
+/// the stop-time flush retries it.
 async fn broadcast_chunk_if_unsent(&self, 
     session_id: &str,
     chunk_path: &Path,
@@ -957,6 +1022,9 @@ async fn broadcast_chunk_if_unsent(&self,
         return false;
     };
     let sha256 = compute_sha256_hex(&bytes);
+    // Claim the chunk before broadcasting so concurrent dispatchers/flushes never
+    // send it twice and an in-flight ack can validate the digest. The claim is
+    // rolled back below if delivery fails.
     if !self.record_sent_chunk_if_unsent(session_id, chunk_index, &sha256) {
         return false;
     }
@@ -968,11 +1036,22 @@ async fn broadcast_chunk_if_unsent(&self,
         bytes = bytes.len(),
         "Broadcasting recording segment to phone"
     );
-    self.emit_recording_chunk_event(session_id, chunk_index, is_last, &b64, Some(&sha256)).await;
+    if !self.emit_recording_chunk_event(session_id, chunk_index, is_last, &b64, Some(&sha256)).await {
+        self.rollback_sent_chunk_claim(session_id, chunk_index, &sha256);
+        warn!(
+            chunk = chunk_index,
+            session = %session_id,
+            "Recording segment not accepted by any client; leaving it unsent for retry"
+        );
+        return false;
+    }
     true
 }
 
 async fn switch_recording_stream(&self, is_phone_mic_active: bool) {
+    // Serialize with start/stop: the stream switch takes/restarts ffmpeg and must
+    // not interleave with a stop finalizing the same session.
+    let _lifecycle = self.recording_lifecycle.lock().await;
     if !self.is_recording.load(Ordering::SeqCst) {
         return;
     }
@@ -1028,6 +1107,9 @@ async fn switch_recording_stream(&self, is_phone_mic_active: bool) {
 
 /// Starts recording of Discord VC (segmented 10s chunks synced to phone)
 pub async fn start_vc_record(self: &Arc<Self>, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    // Serialize the whole start against stop/switch so a racing stop can never
+    // steal or finalize this session (AUDIO-05).
+    let _lifecycle = self.recording_lifecycle.lock().await;
     let mut lock = self.record_child.lock().await;
     if lock.is_some() {
         return Ok("VC recording is already active".to_string());
@@ -1128,6 +1210,13 @@ pub async fn stop_vc_record(&self, runtime: &crate::runtime_state::RuntimeState)
 /// Stops VC recording. With `sync_to_phone = false` the remaining segments are
 /// kept on the desktop instead of being broadcast to a client that is gone.
 async fn stop_vc_record_internal(&self, sync_to_phone: bool, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    // Serialize the stop with start/switch. The session to finalize is captured
+    // before any await so a session started afterwards can never be stolen.
+    let _lifecycle = self.recording_lifecycle.lock().await;
+    let captured_session_id = {
+        let sess_lock = self.active_session_id.lock().await;
+        sess_lock.clone()
+    };
     let child = {
         let mut lock = self.record_child.lock().await;
         lock.take()
@@ -1156,11 +1245,22 @@ async fn stop_vc_record_internal(&self, sync_to_phone: bool, runtime: &crate::ru
         }
     }
 
-    let session_id = {
+    // Clear active_session_id only when it still points at the session we
+    // captured at the start of this stop; any newer session is left untouched.
+    {
         let mut sess_lock = self.active_session_id.lock().await;
-        sess_lock.take()
-    };
+        if sess_lock.as_deref() == captured_session_id.as_deref() {
+            *sess_lock = None;
+        } else if let Some(current) = sess_lock.as_deref() {
+            warn!(
+                finalized_session = ?captured_session_id,
+                active_session = %current,
+                "Active recording session changed during stop; leaving newer session active"
+            );
+        }
+    }
 
+    let session_id = captured_session_id;
     let kept_dir = session_id.as_deref().and_then(|id| self.lookup_session_dir(id));
 
     if sync_to_phone {
@@ -1280,6 +1380,25 @@ pub async fn reconcile_client_disconnect(&self, runtime: &crate::runtime_state::
         }
     }
     self.clear_vc_tracking();
+}
+
+/// Graceful daemon shutdown (SIGINT/SIGTERM): finalize any active recording
+/// without trying to sync to a departing client (segments stay on desktop),
+/// then stop the phone microphone so the previous default source is restored
+/// and the `pacat` child / PID file are cleaned up. `stop_phone_mic` is gated on
+/// active state or a saved default source, so calling it unconditionally is
+/// idempotent and also recovers a saved source left by a failed start.
+pub async fn shutdown(&self, runtime: &crate::runtime_state::RuntimeState) {
+    if self.is_recording.load(Ordering::SeqCst) {
+        if let Err(err) = self.stop_vc_record_internal(false, runtime).await {
+            warn!(error = %err, "Failed to stop VC recording during daemon shutdown");
+        }
+    }
+    if let Err(err) = self.stop_phone_mic(runtime).await {
+        warn!(error = %err, "Failed to stop phone mic during daemon shutdown");
+    }
+    self.clear_vc_tracking();
+    info!("Discord capture state finalized for daemon shutdown");
 }
 
 pub async fn handle_chunk_ack(&self, params: &serde_json::Value) -> Result<String, String> {
@@ -1452,6 +1571,7 @@ pub async fn start_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::R
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .map_err(|e| format!("Failed to spawn pacat: {}", e))?;
 
@@ -1480,6 +1600,7 @@ pub async fn start_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::R
         // Spawn high-cadence feeder task running at exact 20ms interval with bounded async writes
         let feeder_jb = Arc::clone(&self.jitter_buffer);
         let svc = Arc::clone(self);
+        let feeder_runtime = runtime.clone();
         let feeder_task = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(20));
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1499,17 +1620,43 @@ pub async fn start_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::R
                     stdin.flush().await
                 })
                 .await;
-                let Ok(Ok(())) = write_res else {
-                    break;
-                };
-                if !svc.is_mic_active.load(Ordering::SeqCst) {
-                    break;
-                }
-                let mut lock = svc.mic_stdin.lock().await;
-                if lock.is_none() {
-                    *lock = Some(stdin);
-                } else {
-                    break;
+                match write_res {
+                    Ok(Ok(())) => {
+                        if !svc.is_mic_active.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let mut lock = svc.mic_stdin.lock().await;
+                        if lock.is_none() {
+                            *lock = Some(stdin);
+                        } else {
+                            break;
+                        }
+                    }
+                    Err(_elapsed) => {
+                        // Recoverable backpressure: pacat/PipeWire is momentarily
+                        // stalled. Drop this frame, keep the pipe and active state,
+                        // and continue on the next 20 ms tick (AUDIO-03).
+                        debug!(
+                            queued_chunks = feeder_jb.len(),
+                            "Phone mic stdin write timed out (backpressure); dropping frame and keeping capture active"
+                        );
+                        let mut lock = svc.mic_stdin.lock().await;
+                        if lock.is_none() {
+                            *lock = Some(stdin);
+                        } else {
+                            break;
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        // Hard pipe error (EPIPE, closed descriptor, ...): the
+                        // feeder cannot recover. Drop stdin and tear down the
+                        // capture state, reap pacat, remove the PID file and
+                        // surface the error, then exit this task (AUDIO-03).
+                        error!(error = %err, "Phone mic feeder write failed; tearing down capture");
+                        drop(stdin);
+                        svc.handle_feeder_write_failure(&feeder_runtime, &err.to_string()).await;
+                        break;
+                    }
                 }
             }
         });
@@ -1593,8 +1740,121 @@ pub async fn write_phone_mic_chunk(&self, chunk: &[u8]) {
     }
 }
 
-/// Stops phone microphone and cleans up PipeWire modules
+/// Feeder hard-error teardown: clear active state, abort/stop the feeder, reap
+/// pacat, drop stdin, remove the owned PID file, restore the saved default sound
+/// source and surface the failure. Runs inside the feeder task itself, so the
+/// task exits by breaking its loop rather than aborting itself mid-cleanup.
+async fn handle_feeder_write_failure(
+    &self,
+    runtime: &crate::runtime_state::RuntimeState,
+    reason: &str,
+) {
+    self.is_mic_active.store(false, Ordering::SeqCst);
+    runtime.set_mic_active(false);
+
+    {
+        let mut abort_lock = self.feeder_abort.lock().await;
+        *abort_lock = None;
+    }
+    {
+        let mut dec_lock = self.opus_decoder.lock().await;
+        *dec_lock = None;
+    }
+    self.jitter_buffer.reset();
+    {
+        let mut stdin_lock = self.mic_stdin.lock().await;
+        *stdin_lock = None;
+    }
+    let child = {
+        let mut child_lock = self.pacat_child.lock().await;
+        child_lock.take()
+    };
+    if let Some(mut child) = child {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+    }
+    remove_owned_pacat_pid();
+    let restored = self.restore_default_source_after_mic_stop().await;
+
+    let _ = Command::new("notify-send")
+        .arg("-i").arg("dialog-error")
+        .arg("MConnect Phone Microphone")
+        .arg(format!("Phone microphone stopped: {reason}"))
+        .spawn();
+
+    error!(
+        reason = %reason,
+        restored_source = ?restored,
+        "Phone microphone capture torn down after feeder write error"
+    );
+}
+
+/// Restores the default source captured by `start_phone_mic()` when the phone
+/// mic stops, without guessing a physical microphone and without overwriting a
+/// newer default source the user picked while the mic was active.
+async fn restore_default_source_after_mic_stop(&self) -> Option<String> {
+    let saved_source = {
+        let mut saved = self.previous_default_source.lock().await;
+        saved.take()
+    };
+    let Some(saved_source) = saved_source else {
+        info!("No previous audio default source recorded for this phone mic session; leaving default source unchanged");
+        return None;
+    };
+    if saved_source == "desx_mic" {
+        info!("Saved default source was desx_mic; nothing to restore after phone mic stop");
+        return None;
+    }
+    let current = get_default_source().await;
+    match decide_default_source_restore(Some(saved_source), current.as_deref()) {
+        DefaultSourceRestore::Restore(source) => {
+            let ok = Command::new("pactl")
+                .args(["set-default-source", &source])
+                .status()
+                .await
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if ok {
+                redirect_discord_capture(&source).await;
+                info!(source = %source, "Restored previous audio default source after phone mic stop");
+                Some(source)
+            } else {
+                warn!(source = %source, "Failed to restore previous audio default source after phone mic stop; keeping it for a later retry");
+                let mut saved = self.previous_default_source.lock().await;
+                *saved = Some(source);
+                None
+            }
+        }
+        DefaultSourceRestore::Nothing => {
+            info!("Audio default source already matches the saved device; nothing to restore");
+            None
+        }
+        DefaultSourceRestore::KeepUserChoice { saved, current } => {
+            info!(
+                saved = %saved,
+                current = %current,
+                "Default audio source changed while the phone mic was active; keeping the user's newer choice"
+            );
+            None
+        }
+    }
+}
+
+/// Stops phone microphone and cleans up PipeWire modules. Idempotent and gated
+/// on actual capture state: when the mic is not active and no default source was
+/// saved by a previous start, this returns immediately without running `pactl`
+/// or touching Discord's capture stream (AUDIO-01).
 pub async fn stop_phone_mic(&self, runtime: &crate::runtime_state::RuntimeState) -> Result<String, String> {
+    let mic_active = self.is_mic_active.load(Ordering::SeqCst);
+    let has_saved_source = {
+        let saved = self.previous_default_source.lock().await;
+        saved.is_some()
+    };
+    if !mic_active && !has_saved_source {
+        debug!("stop_phone_mic ignored: phone microphone is not active and no default source is saved");
+        return Ok("Phone microphone is not active".to_string());
+    }
+
     self.switch_recording_stream(false).await;
     self.is_mic_active.store(false, Ordering::SeqCst);
     runtime.set_mic_active(false);
@@ -1640,35 +1900,10 @@ pub async fn stop_phone_mic(&self, runtime: &crate::runtime_state::RuntimeState)
             .await;
     }
 
-    // Restore the default source that was active before the phone mic started,
-    // falling back to a detected physical microphone.
-    let saved_source = {
-        let mut saved = self.previous_default_source.lock().await;
-        saved.take()
-    };
-    let mut restored_source = None;
-    if let Some(source) = saved_source {
-        if source != "desx_mic" {
-            let ok = Command::new("pactl")
-                .args(["set-default-source", &source])
-                .status()
-                .await
-                .map(|status| status.success())
-                .unwrap_or(false);
-            if ok {
-                restored_source = Some(source);
-            }
-        }
-    }
-    if restored_source.is_none() {
-        if let Some(phys_mic) = get_physical_microphone().await {
-            let _ = Command::new("pactl").args(["set-default-source", &phys_mic]).status().await;
-            restored_source = Some(phys_mic);
-        }
-    }
-    if let Some(source) = restored_source {
-        redirect_discord_capture(&source).await;
-    }
+    // Restore the default source that was active before the phone mic started.
+    // Only a source actually captured by start_phone_mic is restored; there is
+    // no guessing fallback to the first physical microphone.
+    self.restore_default_source_after_mic_stop().await;
 
     let _ = Command::new("notify-send")
         .arg("-i").arg("audio-input-microphone-muted")
@@ -2122,6 +2357,224 @@ Card #43
         .await;
         assert!(dup.is_err(), "duplicate ack must return Err");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_decide_default_source_restore() {
+        // Nothing saved / saved was the virtual mic itself: never touch the default.
+        assert_eq!(
+            decide_default_source_restore(None, Some("bluez_input.1")),
+            DefaultSourceRestore::Nothing
+        );
+        assert_eq!(
+            decide_default_source_restore(Some("desx_mic".to_string()), Some("desx_mic")),
+            DefaultSourceRestore::Nothing
+        );
+
+        // Still on desx_mic (or unreadable): restore the saved source.
+        assert_eq!(
+            decide_default_source_restore(Some("bluez_input.1".to_string()), Some("desx_mic")),
+            DefaultSourceRestore::Restore("bluez_input.1".to_string())
+        );
+        assert_eq!(
+            decide_default_source_restore(Some("bluez_input.1".to_string()), None),
+            DefaultSourceRestore::Restore("bluez_input.1".to_string())
+        );
+
+        // Already the current default: no write needed.
+        assert_eq!(
+            decide_default_source_restore(Some("bluez_input.1".to_string()), Some("bluez_input.1")),
+            DefaultSourceRestore::Nothing
+        );
+
+        // The user chose a different source while the mic was active: keep it.
+        assert_eq!(
+            decide_default_source_restore(
+                Some("bluez_input.1".to_string()),
+                Some("alsa_input.pci-0000_00_1f.3.analog-stereo")
+            ),
+            DefaultSourceRestore::KeepUserChoice {
+                saved: "bluez_input.1".to_string(),
+                current: "alsa_input.pci-0000_00_1f.3.analog-stereo".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn test_stop_phone_mic_inactive_is_noop() {
+        let svc = DiscordService::new();
+        let rt = crate::runtime_state::RuntimeState::new();
+        assert!(!svc.is_mic_active.load(Ordering::SeqCst));
+        assert!(svc.previous_default_source.lock().await.is_none());
+
+        // Neither active nor any saved source: must early-return without running
+        // pactl or moving Discord's capture stream.
+        let res = svc.stop_phone_mic(&rt).await.unwrap();
+        assert_eq!(res, "Phone microphone is not active");
+        assert!(!svc.is_mic_active.load(Ordering::SeqCst));
+        assert!(svc.previous_default_source.lock().await.is_none());
+        assert!(!rt.is_mic_active());
+    }
+
+    #[tokio::test]
+    async fn test_broadcast_chunk_marks_sent_only_when_delivered() {
+        use tokio::sync::broadcast;
+
+        let svc = DiscordService::new();
+        let root = std::env::temp_dir().join(format!("mconnect-chunk-deliver-{}", uuid::Uuid::new_v4()));
+        let session_id = generate_session_id();
+        let session_dir = root.join(&session_id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let chunk0 = session_dir.join("chunk_0000.opus");
+        std::fs::write(&chunk0, b"chunk-0-payload").unwrap();
+        svc.register_owned_session(&session_id, session_dir.clone());
+
+        let sent_snapshot = |svc: &DiscordService| {
+            svc.recording_sessions
+                .lock()
+                .unwrap()
+                .get(&session_id)
+                .map(|s| s.sent_chunks.clone())
+                .unwrap_or_default()
+        };
+
+        // 1. No broadcaster registered at all: not delivered, not marked sent.
+        assert!(!svc.broadcast_chunk_if_unsent(&session_id, &chunk0, 0, false).await);
+        assert!(sent_snapshot(&svc).is_empty(), "chunk must stay unsent with no broadcaster");
+
+        // 2. Broadcaster registered, but zero receivers: not delivered, not marked.
+        let (tx, rx) = broadcast::channel(8);
+        svc.set_event_broadcaster(tx.clone()).await;
+        drop(rx);
+        assert_eq!(tx.receiver_count(), 0);
+        assert!(!svc.broadcast_chunk_if_unsent(&session_id, &chunk0, 0, false).await);
+        assert!(sent_snapshot(&svc).is_empty(), "chunk must stay unsent with zero receivers");
+
+        // 3. A receiver is listening: delivered and only then marked sent.
+        let mut rx2 = tx.subscribe();
+        assert!(svc.broadcast_chunk_if_unsent(&session_id, &chunk0, 0, false).await);
+        let msg = rx2.try_recv().expect("chunk event must be delivered");
+        let payload = msg.payload.expect("payload present");
+        assert_eq!(payload["event_type"], "discord_recording_chunk");
+        assert_eq!(payload["data"]["session_id"], session_id);
+        assert_eq!(payload["data"]["chunk_index"], 0);
+        assert_eq!(payload["data"]["is_last"], false);
+        let expected_sha = compute_sha256_hex(b"chunk-0-payload");
+        assert_eq!(payload["data"]["sha256"], expected_sha);
+        assert_eq!(
+            sent_snapshot(&svc).get(&0),
+            Some(&expected_sha),
+            "sent_chunks records the digest only after delivery"
+        );
+
+        // Already marked sent: re-broadcast is suppressed (no duplicate chunk).
+        assert!(!svc.broadcast_chunk_if_unsent(&session_id, &chunk0, 0, false).await);
+        assert!(rx2.try_recv().is_err());
+
+        if let Ok(mut map) = svc.recording_sessions.lock() {
+            map.remove(&session_id);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn test_recording_lifecycle_mutex_blocks_stop_and_switch() {
+        let svc = Arc::new(DiscordService::new());
+        let rt = crate::runtime_state::RuntimeState::new();
+
+        // Simulate an in-flight lifecycle operation holding the lock.
+        let guard = svc.recording_lifecycle.lock().await;
+
+        let svc_stop = Arc::clone(&svc);
+        let rt_stop = rt.clone();
+        let stop_task = tokio::spawn(async move {
+            svc_stop.stop_vc_record_internal(false, &rt_stop).await
+        });
+        let svc_switch = Arc::clone(&svc);
+        let switch_task = tokio::spawn(async move {
+            svc_switch.switch_recording_stream(true).await;
+        });
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(!stop_task.is_finished(), "stop must wait for recording_lifecycle");
+        assert!(!switch_task.is_finished(), "switch must wait for recording_lifecycle");
+
+        drop(guard);
+
+        let stop_res = tokio::time::timeout(Duration::from_secs(2), stop_task)
+            .await
+            .expect("stop must finish after lock release")
+            .unwrap();
+        assert_eq!(stop_res.as_deref(), Ok("No active recording to stop"));
+        tokio::time::timeout(Duration::from_secs(2), switch_task)
+            .await
+            .expect("switch must finish after lock release")
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_stop_finalizes_only_captured_session_not_newer_session() {
+        let svc = Arc::new(DiscordService::new());
+        let rt = crate::runtime_state::RuntimeState::new();
+        let root = std::env::temp_dir().join(format!("mconnect-stop-capture-{}", uuid::Uuid::new_v4()));
+        let session_a = generate_session_id();
+        let session_b = generate_session_id();
+        let dir_a = root.join(&session_a);
+        let dir_b = root.join(&session_b);
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        svc.register_owned_session(&session_a, dir_a.clone());
+        svc.register_owned_session(&session_b, dir_b.clone());
+        *svc.active_session_id.lock().await = Some(session_a.clone());
+        svc.is_recording.store(true, Ordering::SeqCst);
+        rt.set_recording_active(true);
+
+        // Fake ffmpeg child that exits on its own after ~1 s so the stop spends
+        // time inside stop_ffmpeg_child while holding recording_lifecycle.
+        let child = tokio::process::Command::new("sleep")
+            .arg("1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleep as fake ffmpeg");
+        *svc.record_child.lock().await = Some(child);
+
+        let svc_stop = Arc::clone(&svc);
+        let rt_stop = rt.clone();
+        let stop_task = tokio::spawn(async move {
+            svc_stop.stop_vc_record_internal(false, &rt_stop).await
+        });
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!stop_task.is_finished(), "stop should still be finalizing ffmpeg");
+
+        // Simulate a newer session installed while the stop is waiting. A real
+        // start cannot do this (it blocks on recording_lifecycle), this proves
+        // the captured-session guard as well.
+        *svc.active_session_id.lock().await = Some(session_b.clone());
+        svc.is_recording.store(true, Ordering::SeqCst);
+
+        let res = tokio::time::timeout(Duration::from_secs(3), stop_task)
+            .await
+            .expect("stop must complete")
+            .unwrap();
+        assert_eq!(res.as_deref(), Ok("Recording stopped; segments kept on desktop"));
+        assert_eq!(
+            svc.active_session_id.lock().await.as_deref(),
+            Some(session_b.as_str()),
+            "the newer session must not be stolen/cleared by the older stop"
+        );
+        assert!(svc.is_recording.load(Ordering::SeqCst), "newer session stays active");
+        assert!(dir_a.exists(), "sync_to_phone=false keeps desktop segments");
+
+        if let Ok(mut map) = svc.recording_sessions.lock() {
+            map.remove(&session_a);
+            map.remove(&session_b);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

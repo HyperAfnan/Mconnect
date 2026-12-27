@@ -982,7 +982,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, audio_bridge_task, audio_bridge_svc, clipboard_task, pw_monitor, screen_share_svc) = match server {
+    let (server_task, metrics_task, obs_task, notif_task, audio_router_task, audio_bridge_task, audio_bridge_svc, clipboard_task, pw_monitor, screen_share_svc, discord_svc) = match server {
         Some(s) => {
             let app = s.state();
             let event_tx = s.event_sender();
@@ -1040,11 +1040,12 @@ async fn main() -> ExitCode {
                 None
             };
             let ss_svc = Arc::clone(&app.screen_share);
+            let discord_svc = Arc::clone(&app.discord);
 
             let s_task = tokio::spawn(s.run());
-            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), Some(ab_task), Some(ab_svc), clip_task, Some(pw_mon), Some(ss_svc))
+            (Some(s_task), Some(m_task), obs_t, n_task, Some(ar_task), Some(ab_task), Some(ab_svc), clip_task, Some(pw_mon), Some(ss_svc), Some(discord_svc))
         }
-        None => (None, None, None, None, None, None, None, None, None, None),
+        None => (None, None, None, None, None, None, None, None, None, None, None),
     };
 
     // Phase 2: Start mDNS discovery advertisement & UDP discovery responder
@@ -1092,6 +1093,13 @@ async fn main() -> ExitCode {
     // Stop active scrcpy session cleanly so no orphan window lingers
     if let Some(ss) = screen_share_svc {
         ss.shutdown().await;
+    }
+
+    // Stop active Discord capture cleanly before aborting tasks: finalize any
+    // recording without syncing to a departing client, stop the phone mic,
+    // restore the previous default source, and reap ffmpeg/pacat children.
+    if let Some(discord) = discord_svc {
+        discord.shutdown(&runtime).await;
     }
 
     // Abort background tasks on shutdown

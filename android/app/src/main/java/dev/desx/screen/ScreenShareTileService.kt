@@ -6,6 +6,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import dev.desx.DesxApp
 import dev.desx.connection.ConnectionStatus
+import dev.desx.connection.ScreenShareAdbPolicy
 import dev.desx.model.ScreenShareStateData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,16 @@ class ScreenShareTileService : TileService() {
                 }
             }
         } else {
+            // ACONN-04 / AFEAT-01 / AUI-03: a tile has no dialog surface, so it must never
+            // enable Android Developer Options / Wireless Debugging on its own.
+            if (!ScreenShareAdbPolicy.unconfirmedStartAllowed(
+                    isConnected = true,
+                    requiresConfirmation = session.screenShareRequiresWirelessDebugging()
+                )
+            ) {
+                Toast.makeText(this, session.screenShareConfirmationMessage(), Toast.LENGTH_LONG).show()
+                return
+            }
             Toast.makeText(this, "Starting wireless screen share…", Toast.LENGTH_SHORT).show()
             session.startScreenShare(session.screenSharePrefs.currentParams()) { ok, msg ->
                 if (!ok) {

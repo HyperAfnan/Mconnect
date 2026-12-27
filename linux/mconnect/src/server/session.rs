@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, OwnedSemaphorePermit};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -13,10 +13,13 @@ use crate::channels::StateWatchReceivers;
 use crate::protocol::WireMessage;
 
 use super::auth::{handle_hello, handle_pair_request, reject_auth_and_close};
-use super::MaybeTlsStream;
+use super::{is_handshake_timeout, MaybeTlsStream};
 
 const WS_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(50);
+/// Upper bound for the WebSocket HTTP upgrade handshake. Prevents an idle unauthenticated TCP/TLS
+/// connection from holding a socket/fd indefinitely.
+pub(crate) const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MIN_CONTROL_FRAME_BYTES: usize = 64 * 1024;
 pub(super) const PRE_AUTH_MAX_TEXT_BYTES: usize = 64 * 1024;
 const WS_CLIPBOARD_HEADROOM_BYTES: usize = 256 * 1024;
@@ -43,16 +46,18 @@ pub(super) async fn handle_connection(
     peer_addr: SocketAddr,
     state: Arc<AppState>,
     peer_cert_fingerprint: Option<String>,
+    preauth_permit: Option<OwnedSemaphorePermit>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let session_id = Uuid::new_v4().to_string();
     let mut authenticated_device_id: Option<String> = None;
-    let res = run_ws_session(
+    let res = run_ws_session_with_permit(
         stream,
         peer_addr,
         Arc::clone(&state),
         &session_id,
         &mut authenticated_device_id,
         peer_cert_fingerprint.as_deref(),
+        preauth_permit,
     )
     .await;
 
@@ -86,6 +91,9 @@ async fn flush_snapshots(
     Ok(())
 }
 
+/// Session entry point without a pre-auth admission permit. Used by session-level tests; the
+/// server always goes through `handle_connection` / `run_ws_session_with_permit`.
+#[cfg(test)]
 pub(super) async fn run_ws_session(
     stream: MaybeTlsStream,
     peer_addr: SocketAddr,
@@ -94,6 +102,52 @@ pub(super) async fn run_ws_session(
     authenticated_device_id: &mut Option<String>,
     peer_cert_fingerprint: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_ws_session_with_permit(
+        stream,
+        peer_addr,
+        state,
+        session_id,
+        authenticated_device_id,
+        peer_cert_fingerprint,
+        None,
+    )
+    .await
+}
+
+/// Bounded WebSocket upgrade handshake. On timeout the accept future (and its underlying stream)
+/// is dropped, closing the socket.
+pub(crate) async fn accept_ws_with_timeout(
+    stream: MaybeTlsStream,
+    ws_config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+    timeout: Duration,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<MaybeTlsStream>,
+    Box<dyn std::error::Error + Send + Sync>,
+> {
+    match tokio::time::timeout(
+        timeout,
+        tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)),
+    )
+    .await
+    {
+        Ok(Ok(ws)) => Ok(ws),
+        Ok(Err(e)) => Err(Box::new(e)),
+        Err(_) => Err(Box::new(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "WebSocket handshake timed out",
+        ))),
+    }
+}
+
+pub(super) async fn run_ws_session_with_permit(
+    stream: MaybeTlsStream,
+    peer_addr: SocketAddr,
+    state: Arc<AppState>,
+    session_id: &str,
+    authenticated_device_id: &mut Option<String>,
+    peer_cert_fingerprint: Option<&str>,
+    mut preauth_permit: Option<OwnedSemaphorePermit>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (max_frame_size, max_message_size) = ws_limits_for_clipboard(
         state.config.clipboard.enabled,
         state.config.clipboard.max_size_bytes,
@@ -101,7 +155,21 @@ pub(super) async fn run_ws_session(
     let mut ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     ws_config.max_message_size = Some(max_message_size);
     ws_config.max_frame_size = Some(max_frame_size);
-    let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)).await?;
+    let mut ws = match accept_ws_with_timeout(stream, ws_config, WS_HANDSHAKE_TIMEOUT).await {
+        Ok(ws) => ws,
+        Err(e) => {
+            if is_handshake_timeout(e.as_ref()) {
+                warn!(
+                    peer = %peer_addr,
+                    timeout_secs = WS_HANDSHAKE_TIMEOUT.as_secs(),
+                    "WebSocket handshake timed out; closing connection"
+                );
+            } else {
+                warn!(peer = %peer_addr, error = %e, "WebSocket handshake failed");
+            }
+            return Err(e);
+        }
+    };
     info!(
         peer = %peer_addr,
         max_frame_size,
@@ -276,6 +344,9 @@ pub(super) async fn run_ws_session(
                                 match handle_pair_request(&mut ws, &state, peer_addr, session_id, peer_cert_fingerprint, wire).await? {
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
+                                        // Authentication completed: release the pre-auth admission permit so
+                                        // only unauthenticated handshakes count against the cap.
+                                        drop(preauth_permit.take());
                                         event_rx = Some(state.event_tx().subscribe());
                                         audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
                                         clipboard_rx = Some(state.clipboard.register_outbound_client(session_id).await);
@@ -291,6 +362,9 @@ pub(super) async fn run_ws_session(
                                 match handle_hello(&mut ws, &state, peer_addr, session_id, peer_cert_fingerprint, wire).await? {
                                     Some(dev_id) => {
                                         *authenticated_device_id = Some(dev_id);
+                                        // Authentication completed: release the pre-auth admission permit so
+                                        // only unauthenticated handshakes count against the cap.
+                                        drop(preauth_permit.take());
                                         event_rx = Some(state.event_tx().subscribe());
                                         audio_rx = Some(state.audio_bridge.register_outbound_client(session_id).await);
                                         clipboard_rx = Some(state.clipboard.register_outbound_client(session_id).await);

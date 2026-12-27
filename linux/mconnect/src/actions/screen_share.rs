@@ -557,6 +557,29 @@ fn broadcast_state_snapshot(
     }
 }
 
+/// Decision for a `screen_share_stop` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScreenShareStopPlan {
+    /// Nothing is being shared: reply "not active" without touching ADB, Wireless
+    /// Debugging, or client events.
+    InactiveNoOp,
+    /// An active session must be torn down, then wireless ADB disabled for its endpoint.
+    StopAndDisableAdb,
+}
+
+/// Gates the collateral wireless-ADB disable behind an actual screen-share session.
+///
+/// A stale stop request (for example a tile tap after the scrcpy window was closed
+/// manually) has no session to tear down, so it must not run `adb disconnect`, broadcast
+/// `adb_wireless_set_enabled { enabled: false }`, or mutate wireless-ADB state.
+fn plan_screen_share_stop(state_active: bool, has_stop_handle: bool) -> ScreenShareStopPlan {
+    if state_active || has_stop_handle {
+        ScreenShareStopPlan::StopAndDisableAdb
+    } else {
+        ScreenShareStopPlan::InactiveNoOp
+    }
+}
+
 impl ScreenShareService {
     pub async fn start_for_peer(
         self: &Arc<Self>,
@@ -837,19 +860,24 @@ impl ScreenShareService {
         adb: &wireless_adb::WirelessAdbService,
         runtime: &crate::runtime_state::RuntimeState,
     ) -> Result<String, String> {
-        let (was_active, active_endpoint, active_serial) = {
+        let (plan, active_endpoint, active_serial) = {
             let ctrl = self.controller.lock().await;
             (
-                ctrl.state.active || ctrl.stop_tx.is_some(),
+                plan_screen_share_stop(ctrl.state.active, ctrl.stop_tx.is_some()),
                 ctrl.state.endpoint.clone(),
                 ctrl.state.serial.clone(),
             )
         };
 
-        if was_active {
-            let _ = self.stop().await;
+        if plan == ScreenShareStopPlan::InactiveNoOp {
+            debug!(peer = ?peer_ip, "Ignoring screen_share_stop: no active screen share session");
+            return Ok("Screen sharing is not active".to_string());
         }
 
+        let _ = self.stop().await;
+
+        // Only reached for an active session: disable wireless ADB for the endpoint/serial
+        // (and peer, when known) that belonged to that session.
         let adb_msg = disable_wireless_adb(
             adb,
             runtime,
@@ -858,11 +886,9 @@ impl ScreenShareService {
             active_serial.as_deref(),
         )
         .await;
-        match (was_active, adb_msg) {
-            (true, Some(_)) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
-            (true, None) => Ok("Screen sharing stopped".to_string()),
-            (false, Some(_)) => Ok("Screen sharing was not active; wireless debugging disabled".to_string()),
-            (false, None) => Ok("Screen sharing is not active".to_string()),
+        match adb_msg {
+            Some(_) => Ok("Screen sharing stopped and wireless debugging disabled".to_string()),
+            None => Ok("Screen sharing stopped".to_string()),
         }
     }
 
@@ -1186,6 +1212,55 @@ XDF_CURRENT_DESKTOP=COSMIC
         let second = try_begin_start(&mut ctrl, &serde_json::Value::Null);
         assert!(second.is_err());
         assert!(second.unwrap_err().contains("already starting or stopping"));
+    }
+
+    #[test]
+    fn test_plan_screen_share_stop_gates_adb_disable_on_active_session() {
+        assert_eq!(
+            plan_screen_share_stop(false, false),
+            ScreenShareStopPlan::InactiveNoOp
+        );
+        assert_eq!(
+            plan_screen_share_stop(true, false),
+            ScreenShareStopPlan::StopAndDisableAdb
+        );
+        assert_eq!(
+            plan_screen_share_stop(false, true),
+            ScreenShareStopPlan::StopAndDisableAdb
+        );
+        assert_eq!(
+            plan_screen_share_stop(true, true),
+            ScreenShareStopPlan::StopAndDisableAdb
+        );
+    }
+
+    #[tokio::test]
+    async fn test_stop_and_disable_adb_inactive_stop_leaves_adb_and_clients_untouched() {
+        use crate::actions::wireless_adb::WirelessAdbService;
+        use crate::channels::StateWatchers;
+        use crate::runtime_state::RuntimeState;
+
+        let (tx, mut rx) = tokio::sync::broadcast::channel(8);
+        let watchers = StateWatchers::new();
+        let adb = WirelessAdbService::new();
+        adb.init(tx, watchers.clone()).await;
+        let ss = ScreenShareService::new();
+        ss.init(watchers, ScreenShareConfig::default()).await;
+        let runtime = RuntimeState::new();
+        // TEST-NET-3 address so no real adb device could ever match this peer.
+        let peer: IpAddr = "203.0.113.250".parse().unwrap();
+
+        assert!(!ss.get_state().await.active);
+        let res = ss.stop_and_disable_adb(Some(peer), &adb, &runtime).await;
+        assert_eq!(res, Ok("Screen sharing is not active".to_string()));
+
+        assert!(
+            rx.try_recv().is_err(),
+            "inactive screen_share_stop must not broadcast adb_wireless_set_enabled"
+        );
+        let snap = runtime.snapshot();
+        assert!(!snap.wireless_adb.enabled, "wireless ADB state must not be mutated");
+        assert!(!snap.screen_share.active);
     }
 
     #[cfg(unix)]

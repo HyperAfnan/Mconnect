@@ -114,6 +114,24 @@ sessions for that device receive `auth_error("REVOKED", ...)` and are closed imm
 
 ## Handshake
 
+### Connection admission & handshake bounds
+
+- **Pre-auth connection cap:** `MAX_PREAUTH_CONNECTIONS = 64` concurrent connections that have not authenticated yet.
+  The daemon takes a permit from a semaphore when it accepts a TCP connection and holds it across the TLS handshake,
+  the WebSocket upgrade, and the pre-auth `hello` / `pair_request` phase. Excess connections are closed immediately
+  (no queueing) and the permit is released as soon as authentication succeeds or the connection ends (including every
+  early error/disconnect path). Idle or no-ClientHello sockets therefore consume a permit only until their handshake
+  timeout.
+- **Handshake timeouts:** `TLS_HANDSHAKE_TIMEOUT = 10 s` bounds the TLS handshake (`ClientHello` + client-certificate
+  exchange) and `WS_HANDSHAKE_TIMEOUT = 10 s` bounds the WebSocket HTTP upgrade. A client that connects but sends
+  nothing is disconnected and its socket closed once the bound elapses (the pre-auth session idle timer then applies
+  `WS_AUTH_TIMEOUT = 10 s` while awaiting `hello` / `pair_request`).
+- **Accept-loop resilience:** transient `accept()` errors (`EINTR`, `EWOULDBLOCK`, `ECONNABORTED`, `ECONNRESET`, …)
+  are logged and the listener keeps serving. File-descriptor/memory exhaustion (`EMFILE`, `ENFILE`, `ENOMEM`,
+  `ENOBUFS`) is logged and retried after a short bounded backoff (`25 ms`, doubling, capped at `500 ms`) instead of
+  terminating the server task; once the peer stops flooding, new connections are accepted again without restarting the
+  daemon. Only unrecoverable listener errors (`EBADF`, `ENOTSOCK`, `EINVAL`, `EOPNOTSUPP`) stop the accept loop.
+
 After the TLS and WebSocket handshakes complete:
 
 - Incoming text messages before authentication are capped at `64 KiB` (`PRE_AUTH_MAX_TEXT_BYTES`). Oversized pre-auth
@@ -150,6 +168,11 @@ stateDiagram-v2
   ignored.
 - **Heartbeat & idle timeout:** OkHttp sends WebSocket pings every `10 s` (`.pingInterval(10, TimeUnit.SECONDS)`), and
   the daemon also responds to JSON `ping` messages. Connections idle for `45 s` (`WS_IDLE_TIMEOUT`) are closed.
+  Pre-auth sockets are closed after `10 s` idle (`WS_AUTH_TIMEOUT`), and TLS/WebSocket handshakes that do not complete
+  within `10 s` are dropped (`TLS_HANDSHAKE_TIMEOUT`, `WS_HANDSHAKE_TIMEOUT`).
+- **Concurrent connection limit:** At most `64` unauthenticated connections are admitted at once
+  (`MAX_PREAUTH_CONNECTIONS`); additional connection attempts are closed immediately. If a LAN peer floods the
+  listener into `EMFILE`, the accept loop backs off briefly and resumes accepting as soon as descriptors are free.
 
 ## Failure modes
 

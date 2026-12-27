@@ -77,6 +77,18 @@ flowchart LR
   against consumer and wedge the entire WebSocket task (see [`decisions/0003`](./decisions/0003-single-mutex-jitter-buffer.md)).
 - A Tokio task pops one frame every 20 ms and writes it to `pacat` stdin at 100 ms latency, 40 ms process time.
 
+### Feeder recovery
+
+The 20 ms feeder distinguishes a write timeout from a hard pipe error:
+
+- **Timeout (> 50 ms)** — recoverable backpressure (a stalled `pacat`/PipeWire, a CPU pause, a suspended
+  laptop). That frame is dropped, the `ChildStdin` stays owned by the service, and `is_mic_active` stays true;
+  feeding resumes on the next 20 ms tick once the pipe drains.
+- **Hard write error (e.g. `EPIPE`)** — capture is torn down: `is_mic_active` and the runtime mic flag are
+  cleared, the feeder task exits, `mic_stdin` is cleared, `pacat` is killed and reaped, `mconnect-pacat.pid` is
+  removed, the saved default source is restored (same decision rules as `stop_phone_mic`), and an error
+  notification is emitted. A later `discord_mic_stop` is then an idempotent no-op.
+
 ## PipeWire graph
 
 `start_phone_mic` (`linux/mconnect/src/actions/discord.rs`):
@@ -87,7 +99,22 @@ flowchart LR
 4. Spawn `pacat --playback --device=desx_mic_sink --format=s16le --rate=48000 --channels=1 --latency-msec=100 --process-time-msec=40`.
 5. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
 
-`stop_phone_mic` stops the feeder, resets the decoder and jitter buffer, closes stdin, kills `pacat`, and restores the default source saved at start, falling back to the detected physical microphone if it is unavailable (redirecting Discord capture back either way). Static virtual audio nodes are **preserved**; only modules loaded dynamically by `ensure_virtual_mic()` are unloaded.
+`stop_phone_mic` is **idempotent and gated on actual capture state**: when the phone mic is not active and no
+default source was saved by a start, it returns immediately without running `pactl` or moving Discord's capture
+stream. Otherwise it aborts the feeder, resets the decoder and jitter buffer, closes stdin, kills and reaps
+`pacat`, removes `mconnect-pacat.pid`, and unloads only modules loaded dynamically by `ensure_virtual_mic()`. It
+restores **only** the default source that `start_phone_mic` actually saved — there is no `alsa_input*` guessing
+fallback. Before writing the saved source back it re-reads the current default; if the user changed the default
+away from `desx_mic` while the mic was active, the newer choice is kept (and logged) instead of being overwritten.
+Static virtual audio nodes are **preserved**.
+
+### Daemon shutdown
+
+On `SIGINT`/`SIGTERM`, `main.rs` calls `DiscordService::shutdown()` **before** aborting background tasks and
+cleaning up the runtime: an active recording is finalized with desktop sync disabled (segments stay under
+`$XDG_STATE_HOME/mconnect/recordings/<session>/`), the phone mic is stopped (restoring the saved default source
+and removing the PID file), and the `ffmpeg`/`pacat` children are killed and reaped. Both children are also
+spawned with `kill_on_drop(true)`, so a task/runtime teardown cannot leave an orphaned recorder or feeder behind.
 
 ## Start and stop contract
 
@@ -120,7 +147,8 @@ sequenceDiagram
   (joining the capture coroutine after `AudioRecord.stop()` before releasing native handles), and `setMicSourceMode()`
   routes live restarts through `DeckConnectionManager`'s `micGeneration` guard.
 - `stopPhoneMic` always sends `discord_mic_stop`, even if local capture is already stopped, so a desynced daemon is
-  corrected.
+  corrected. The daemon treats a stop when the mic is inactive and no saved default source exists as a no-op, so
+  the extra command never rewrites the system default source.
 - A stall (100 consecutive zero-byte reads, or a negative read) notifies `DeckConnectionManager` to run the serialized
   stop path, release native handles, stop the daemon side, and surface an error.
 - `onTaskRemoved` stops the microphone but keeps the connection.
@@ -139,12 +167,19 @@ Recording:
 - Recording setup never changes the mute state of the default sink or source; muted devices record silence until the user unmutes them.
 - Toggling the mic mid-recording finalizes the current ffmpeg process and restarts it with the next segment number, so
   the segment sequence stays contiguous.
+- Recording lifecycle transitions (`start_vc_record`, `stop_vc_record_internal`, `switch_recording_stream`) are
+  serialized by a dedicated `recording_lifecycle` mutex. A stop captures the active session ID before any await and
+  only finalizes that session; a concurrent start waits for the stop to finish, so a new session can never be stolen
+  or finalized by the older stop.
 - A dispatcher (1 s poll) base64-encodes completed segments with a SHA-256 digest and broadcasts `discord_recording_chunk`.
-  The phone verifies `sha256`, saves them to `context.cacheDir/recording_chunks/<sessionId>/`, and acks with its computed
-  digest; the daemon validates server-side session state, digest match, and non-symlink containment before deleting the
-  desktop copy.
+  A chunk is marked sent only when at least one subscriber accepted the broadcast; when no client is listening the
+  claim is rolled back so the next dispatcher tick or the stop-time flush retries it. The phone verifies `sha256`,
+  saves them to `context.cacheDir/recording_chunks/<sessionId>/`, and acks with its computed digest; the daemon
+  validates server-side session state, digest match, and non-symlink containment before deleting the desktop copy.
 - Stopping waits for the dispatcher to exit, sends only unsent segments numerically with `is_last`, and the phone stitches
   them (retaining source chunks if raw concatenation fallback was needed).
+- On daemon `SIGINT`/`SIGTERM`, active recordings are finalized with sync disabled (segments kept on desktop), the
+  phone mic is stopped and the previous default source restored, and `ffmpeg`/`pacat` children are reaped.
 
 Stitching (`OggOpusStitcher`): keeps the first `OpusHead`/`OpusTags`, strips headers from later chunks, unifies the
 stream serial and page sequence numbers, offsets granule positions, clears intermediate EOS flags, recomputes CRCs,
@@ -166,6 +201,8 @@ mirrors this and releases local capture. See [`decisions/0004`](./decisions/0004
 | Recording empty | Wrong ffmpeg input or a muted sink | `journalctl` "Spawning ffmpeg …" lines |
 | Recording missing on phone | Stitch or MediaStore failure | logcat `OggOpusStitcher` |
 | Mic left on after leaving VC | Daemon reconciliation broken | `journalctl` "VC absent past grace period" |
+| Mic silently dead after a brief audio stall | Old bug: one 50 ms write timeout killed the feeder | Fixed; stall drops one frame and keeps capture active, hard errors emit `Phone microphone stopped: …` |
+| Default source stuck on `desx_mic` after restart | Old bug: shutdown never tore down Discord capture | Graceful stop/shutdown restores the saved source; check `pactl get-default-source` and `journalctl` "Restored previous audio default source" |
 
 ## Operations
 
@@ -191,6 +228,12 @@ These shape the current design and are why the code looks the way it does:
 - Monitor-only sources were ducked by Discord; `module-remap-source` fixed the node class.
 - The three-mutex jitter buffer could deadlock; it is now one mutex.
 - Undecodable Opus frames were replayed as PCM; the Opus branch is now terminal and emits silence.
+- A duplicate `discord_mic_stop` used to rewrite the system default source; stopping is now gated on active state or a
+  saved source and only restores a captured device (never a guessed `alsa_input*`).
+- One 50 ms stdin write timeout used to kill the feeder silently; timeouts now drop a frame and keep capture active,
+  while hard pipe errors tear down visibly and reap `pacat`.
+- Daemon exit used to leave `desx_mic` as the default source and orphan `ffmpeg`; shutdown now finalizes Discord
+  capture and both children use `kill_on_drop`. Chunks are only marked sent after a receiver accepted them.
 
 ## Related
 

@@ -23,6 +23,13 @@ allowlisted desktop actions:
 | Vol down | Action | `audio_volume_down` (default sink −5%) |
 | Mute | Action | `audio_mute_toggle` (momentary until daemon syncs mute state) |
 
+**Screen tile stop semantics:** `screen_share_stop` only tears down an active share. When a
+share is active it stops `scrcpy` and then disables wireless ADB for that session; when nothing
+is being shared (e.g. a stale tile tap after the `scrcpy` window was closed manually) the daemon
+replies `Screen sharing is not active` without running `adb disconnect`, broadcasting
+`adb_wireless_set_enabled { enabled: false }`, or changing wireless ADB state. Use the explicit
+Wireless debug tile (`adb_wireless_disconnect`) to disconnect ADB when no share is active.
+
 > Legacy v1 launcher/lock tiles (`app_launch_browser`, `app_launch_terminal`, `system_lock`) remain supported by the
 > Linux daemon allowlist and in the unused `DeckLayoutManager` / `MacroDeckTab.kt` files, but are not shown in the v2 UI.
 

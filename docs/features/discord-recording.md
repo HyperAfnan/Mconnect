@@ -55,7 +55,13 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 - `ffmpeg -f segment -segment_time 10 -segment_start_number <n> -reset_timestamps 1`.
 - Toggling the phone mic during a recording finalizes ffmpeg and restarts it on the next segment number, preserving
   contiguity.
-- The dispatcher polls once per second and sends segment N once segment N+1 exists (N is complete), recording its SHA-256 digest in `sent_chunks`.
+- The dispatcher polls once per second and sends segment N once segment N+1 exists (N is complete). A segment is
+  marked sent with its SHA-256 digest in `sent_chunks` **only after at least one subscriber accepted the
+  `discord_recording_chunk` broadcast**; if no client is listening the claim is rolled back so the same chunk is
+  retried by the next dispatcher tick or the stop-time flush.
+- Recording lifecycle transitions (start, stop, stream switch) are serialized by a dedicated lifecycle mutex. A
+  stop captures the active session ID before any await and finalizes only that session; a start racing the stop
+  waits for the stop to finish, so the newer session is never stolen, marked `is_last`, or finalized early.
 - Stopping waits for the dispatcher to exit and sends only **unsent** chunks sorted numerically by index; the highest index is marked `is_last` (or emits a lightweight empty completion marker if every file was already sent).
 - The phone verifies `sha256` and acknowledges each segment with its computed digest; the daemon validates session state, digest match, and non-symlink containment before deleting it immediately. If the phone is disconnected, the remaining segments stay in `$XDG_STATE_HOME/mconnect/recordings/<session>/` (`0700`) and the notification prints that path.
 
@@ -76,6 +82,11 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
   state event carries `is_recording:false` and `is_mic_active:false`.
 - **Phone disconnects:** the daemon stops the recording without trying to sync, keeps the segments on disk, and stops
   the mic.
+- **Daemon shutdown (`SIGINT`/`SIGTERM`):** `main.rs` calls `DiscordService::shutdown()` before aborting background
+  tasks. Any active recording is finalized with desktop sync disabled (segments stay under
+  `$XDG_STATE_HOME/mconnect/recordings/<session>/` and the notification prints the path), the phone mic is stopped
+  and the previous default source restored, and the `ffmpeg`/`pacat` children are killed and reaped (`kill_on_drop`
+  is also set on both children).
 - **Explicit stop** is always available from the card while a recording is active.
 
 ## Failure modes
@@ -85,6 +96,7 @@ If the dual-input spawn fails, the daemon falls back to sink-monitor only.
 | Card missing in a call | `recStream` not detected | `pactl list source-outputs \| grep -A2 Discord` |
 | Silent recording | Sink muted or wrong ffmpeg input | journal `Spawning ffmpeg …`; `pactl list sinks` |
 | Missing segments | Broadcast lag or phone Doze | journal `Broadcasting`; phone logcat `Saved recording chunk` |
+| Missing segments after late connect | Chunks completed while no client was listening stay unsent and are retried on the next tick / stop flush | journal `Recording segment not accepted by any client` |
 | No final file | Stitch failure | logcat `OggOpusStitcher` |
 | Recording continues after leaving | Reconciliation broken | journal `VC absent past grace period` |
 | Segments accumulate on desktop | Phone never acked or SHA-256 mismatch | `ls ~/.local/state/mconnect/recordings` |

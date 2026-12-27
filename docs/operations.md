@@ -152,14 +152,33 @@ To restore, extract the archive to `~/.config/deck/` and restart `mconnect.servi
 
 ## 7. Recovery Playbooks
 
+### Graceful Shutdown Verification
+
+`Ctrl-C` (`SIGINT`) or `systemctl --user stop mconnect.service` (`SIGTERM`) now tears down Discord capture before
+background tasks are aborted: an active call recording is finalized with desktop sync disabled (segments kept under
+`~/.local/state/mconnect/recordings/<session>/`), the phone microphone is stopped, the previously saved default
+audio source is restored, `$XDG_RUNTIME_DIR/mconnect-pacat.pid` is removed, and the `ffmpeg`/`pacat` children are
+killed and reaped instead of lingering as orphans. Verify with:
+
+```bash
+pactl get-default-source          # should be your physical/Bluetooth source again, not desx_mic
+ls "$XDG_RUNTIME_DIR/mconnect-pacat.pid" 2>/dev/null || echo "pid file cleaned"
+pgrep -af 'pacat|ffmpeg.*mconnect/recordings' || echo "no orphan capture children"
+journalctl --user -u mconnect -n 20 --no-pager | grep -E "Discord capture|Recording stopped"
+```
+
 ### Orphaned Virtual Microphone / PipeWire Source
 
-If an abnormal crash leaves the virtual microphone source dangling:
+Graceful stop/shutdown restores the default source and reaps the capture children. This playbook is only needed
+after an abnormal crash (`kill -9`, power loss) or a failed restore:
 
 ```bash
 pkill -9 -f 'pacat.*desx_mic'
 pactl list short modules | grep desx_mic
 pactl unload-module <module-id>
+# Restore your real default microphone explicitly if it is still stuck:
+pactl get-default-source
+pactl set-default-source <your-source>
 ```
 
 ### Port 8765 Conflict

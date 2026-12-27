@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixStream};
+use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
@@ -19,8 +20,15 @@ use crate::protocol::{WireMessage, CURRENT_PROTOCOL_VERSION};
 use crate::runtime_state::RuntimeState;
 
 use super::control::handle_control_client;
-use super::session::{run_ws_session, ws_limits_for_clipboard, PRE_AUTH_MAX_TEXT_BYTES};
-use super::{is_trusted_peer_ip, DeckServer, MaybeTlsStream, ServerError};
+use super::session::{
+    accept_ws_with_timeout, run_ws_session, run_ws_session_with_permit, ws_limits_for_clipboard,
+    PRE_AUTH_MAX_TEXT_BYTES, WS_HANDSHAKE_TIMEOUT,
+};
+use super::{
+    accept_backoff_delay, accept_tls_with_timeout, classify_accept_error, is_handshake_timeout,
+    is_trusted_peer_ip, try_acquire_preauth_permit, AcceptErrorAction, DeckServer, MaybeTlsStream,
+    ServerError, MAX_PREAUTH_CONNECTIONS, TLS_HANDSHAKE_TIMEOUT,
+};
 
 fn make_test_state(config: Config, config_dir: PathBuf, trusted: TrustedDevices) -> Arc<AppState> {
     Arc::new(AppState::new(
@@ -1060,4 +1068,275 @@ async fn test_pair_request_pins_cert_without_storing_bearer_tokens() {
     ctrl_task.await.unwrap();
     server_task.await.unwrap();
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn test_accept_error_classification_and_bounded_backoff() {
+    // Resource exhaustion: back off, never fatal.
+    for code in [libc::EMFILE, libc::ENFILE, libc::ENOMEM, libc::ENOBUFS] {
+        assert_eq!(
+            classify_accept_error(&std::io::Error::from_raw_os_error(code)),
+            AcceptErrorAction::Backoff,
+            "os error {code} must back off and continue"
+        );
+    }
+
+    // Transient per-connection errors: continue immediately.
+    for kind in [
+        std::io::ErrorKind::Interrupted,
+        std::io::ErrorKind::WouldBlock,
+        std::io::ErrorKind::ConnectionAborted,
+        std::io::ErrorKind::ConnectionReset,
+        std::io::ErrorKind::TimedOut,
+        std::io::ErrorKind::BrokenPipe,
+        std::io::ErrorKind::NotConnected,
+    ] {
+        assert_eq!(
+            classify_accept_error(&std::io::Error::new(kind, "transient")),
+            AcceptErrorAction::Continue,
+            "kind {kind:?} must continue serving"
+        );
+    }
+
+    // Unknown/unclassified errors keep the listener alive (conservative).
+    assert_eq!(
+        classify_accept_error(&std::io::Error::new(std::io::ErrorKind::Other, "unknown")),
+        AcceptErrorAction::Continue
+    );
+
+    // Only listener-level failures are fatal.
+    for code in [libc::EBADF, libc::ENOTSOCK, libc::EINVAL, libc::EOPNOTSUPP] {
+        assert_eq!(
+            classify_accept_error(&std::io::Error::from_raw_os_error(code)),
+            AcceptErrorAction::Fatal,
+            "os error {code} must be fatal"
+        );
+    }
+
+    // Backoff grows monotonically and is bounded.
+    let d1 = accept_backoff_delay(1);
+    let d2 = accept_backoff_delay(2);
+    let d3 = accept_backoff_delay(3);
+    assert_eq!(d1, Duration::from_millis(25));
+    assert!(d2 > d1);
+    assert!(d3 > d2);
+    for n in 1..=100u32 {
+        assert!(accept_backoff_delay(n) <= Duration::from_millis(500));
+    }
+    assert!(accept_backoff_delay(u32::MAX) <= Duration::from_millis(500));
+
+    // Handshake bounds and the pre-auth cap are the documented values.
+    assert_eq!(TLS_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(WS_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+    assert_eq!(MAX_PREAUTH_CONNECTIONS, 64);
+}
+
+#[tokio::test]
+async fn test_tls_handshake_timeout_drops_idle_client() {
+    let temp_dir = std::env::temp_dir().join(format!("mconnect-tls-timeout-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let ident = crate::tls::load_or_generate_tls_identity(&temp_dir, "timeout-test").unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(ident.server_config);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let started = std::time::Instant::now();
+        let res = accept_tls_with_timeout(acceptor, stream, Duration::from_millis(150)).await;
+        let elapsed = started.elapsed();
+        let timed_out = res
+            .map(|_| false)
+            .unwrap_or_else(|e| is_handshake_timeout(e.as_ref()));
+        (timed_out, elapsed)
+    });
+
+    // Idle client: TCP connect succeeds, but it never sends a TLS ClientHello.
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (timed_out, elapsed) = server.await.unwrap();
+    assert!(timed_out, "expected TLS handshake timeout error");
+    assert!(
+        elapsed >= Duration::from_millis(140) && elapsed < Duration::from_secs(3),
+        "handshake timeout took {elapsed:?}"
+    );
+
+    // The server dropped the stream on timeout, so the idle client observes a closed socket.
+    let mut buf = [0u8; 1];
+    match tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf)).await {
+        Ok(Ok(0)) | Ok(Err(_)) => {}
+        other => panic!("expected idle client to see closed connection, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn test_ws_handshake_timeout_drops_idle_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut ws_config =
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        ws_config.max_message_size = Some(65_536);
+        ws_config.max_frame_size = Some(65_536);
+        let started = std::time::Instant::now();
+        let res = accept_ws_with_timeout(
+            MaybeTlsStream::Plain(stream),
+            ws_config,
+            Duration::from_millis(150),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        let timed_out = res
+            .map(|_| false)
+            .unwrap_or_else(|e| is_handshake_timeout(e.as_ref()));
+        (timed_out, elapsed)
+    });
+
+    // Idle client: TCP connect succeeds, but it never sends the HTTP Upgrade request.
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (timed_out, elapsed) = server.await.unwrap();
+    assert!(timed_out, "expected WebSocket handshake timeout error");
+    assert!(
+        elapsed >= Duration::from_millis(140) && elapsed < Duration::from_secs(3),
+        "handshake timeout took {elapsed:?}"
+    );
+
+    let mut buf = [0u8; 1];
+    match tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf)).await {
+        Ok(Ok(0)) | Ok(Err(_)) => {}
+        other => panic!("expected idle client to see closed connection, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn test_preauth_cap_rejects_excess_and_releases_permit_on_disconnect() {
+    let state = make_test_state(
+        Config::default(),
+        PathBuf::from("/tmp"),
+        TrustedDevices::default(),
+    );
+    let limiter = Arc::new(Semaphore::new(1));
+
+    let permit = try_acquire_preauth_permit(&limiter).expect("first pre-auth permit");
+    assert!(
+        try_acquire_preauth_permit(&limiter).is_none(),
+        "excess connection must be rejected while the cap is exhausted"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session_with_permit(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "sess-cap-unauth",
+            &mut auth_id,
+            None,
+            Some(permit),
+        )
+        .await;
+    });
+
+    let (client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        try_acquire_preauth_permit(&limiter).is_none(),
+        "permit must stay held while the connection is unauthenticated"
+    );
+
+    // Abrupt disconnect before authentication: the permit is released on the early-return path.
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("session task must exit when the unauthenticated client disconnects")
+        .unwrap();
+    assert!(
+        try_acquire_preauth_permit(&limiter).is_some(),
+        "permit must be released when an unauthenticated connection disconnects"
+    );
+}
+
+#[tokio::test]
+async fn test_preauth_permit_is_released_once_authenticated() {
+    let mut trusted = TrustedDevices::default();
+    trusted.add_or_update(PairedDevice {
+        device_id: "dev-cap".to_string(),
+        device_name: "Cap Phone".to_string(),
+        client_cert_fingerprint_sha256: "AA:BB:CC:DD".to_string(),
+        paired_at_unix_secs: 1000,
+    });
+    let state = make_test_state(Config::default(), PathBuf::from("/tmp"), trusted);
+    let limiter = Arc::new(Semaphore::new(1));
+    let permit = try_acquire_preauth_permit(&limiter).expect("first pre-auth permit");
+    assert!(try_acquire_preauth_permit(&limiter).is_none());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        let (stream, peer) = listener.accept().await.unwrap();
+        let mut auth_id = None;
+        let _ = run_ws_session_with_permit(
+            MaybeTlsStream::Plain(stream),
+            peer,
+            server_state,
+            "sess-cap-auth",
+            &mut auth_id,
+            Some("AA:BB:CC:DD"),
+            Some(permit),
+        )
+        .await;
+        auth_id
+    });
+
+    let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(try_acquire_preauth_permit(&limiter).is_none());
+
+    let hello = serde_json::json!({
+        "type": "hello",
+        "id": "h-cap",
+        "payload": {
+            "protocol_version": CURRENT_PROTOCOL_VERSION,
+            "device_id": "dev-cap",
+            "client_name": "Cap Phone"
+        }
+    });
+    client
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    let welcome = client
+        .next()
+        .await
+        .expect("expected welcome")
+        .expect("valid ws frame");
+    let welcome_json: serde_json::Value =
+        serde_json::from_str(welcome.to_text().unwrap()).unwrap();
+    assert_eq!(welcome_json["type"], "welcome");
+
+    // Authenticated: the permit is released while the session stays connected.
+    assert!(
+        try_acquire_preauth_permit(&limiter).is_some(),
+        "permit must be released once authentication completes"
+    );
+
+    let _ = client.close(None).await;
+    let auth_id = tokio::time::timeout(Duration::from_secs(2), server_task)
+        .await
+        .expect("authenticated session must end on close")
+        .unwrap();
+    assert_eq!(auth_id.as_deref(), Some("dev-cap"));
 }

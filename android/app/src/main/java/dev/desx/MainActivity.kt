@@ -35,6 +35,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.desx.audio.MicSourceMode
 import dev.desx.connection.ConnectionStatus
 import dev.desx.connection.DeckConnectionManager
+import dev.desx.connection.LaunchPolicy
+import dev.desx.connection.PairingExitPolicy
+import dev.desx.connection.ScreenShareAdbPolicy
 import dev.desx.discovery.DeckDiscoveryService
 import dev.desx.notifications.NotificationFilterManager
 import dev.desx.pairing.PairedDeck
@@ -176,6 +179,7 @@ class MainActivity : ComponentActivity() {
                         val screenShareParams by session.screenSharePrefs.params.collectAsStateWithLifecycle()
                         val tempDevModeEnabled by session.tempDevModeController.isEnabled.collectAsStateWithLifecycle()
                         val hasWriteSecureSettings by session.wirelessAdbManager.hasPermission.collectAsStateWithLifecycle()
+                        val isWirelessDebuggingEnabled by session.wirelessAdbManager.isEnabledOnDevice.collectAsStateWithLifecycle()
                         val isPermissionMonitoringDisabled by session.wirelessAdbManager.isPermissionMonitoringDisabled.collectAsStateWithLifecycle()
                         val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
 
@@ -183,6 +187,9 @@ class MainActivity : ComponentActivity() {
                         var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
                         var previousRoot by rememberSaveable { mutableStateOf(initialScreen) }
                         var isBlackoutMode by rememberSaveable { mutableStateOf(false) }
+                        // AUI-02: whether this SCAN visit actually started a pairing connect. Only
+                        // then may Back / Cancel tear the connection down.
+                        var pairingConnectionInitiated by rememberSaveable { mutableStateOf(false) }
 
                         val settingsListState = rememberLazyListState()
                         var installedApps by remember { mutableStateOf<List<NotificationAppEntry>>(emptyList()) }
@@ -200,6 +207,9 @@ class MainActivity : ComponentActivity() {
                             if (currentScreen == AppScreen.HOME || currentScreen == AppScreen.CONTROL) {
                                 previousRoot = currentScreen
                             }
+                            if (target == AppScreen.SCAN) {
+                                pairingConnectionInitiated = false
+                            }
                             currentScreen = target
                             coroutineScope.launch { drawerState.close() }
                         }
@@ -213,7 +223,14 @@ class MainActivity : ComponentActivity() {
                                     currentScreen = AppScreen.SETTINGS
                                 }
                                 currentScreen == AppScreen.SCAN -> {
-                                    connectionManager.disconnect()
+                                    // AUI-02: only tear down a connection this SCAN visit started
+                                    // (pairing connect). Backing out of a live session keeps it.
+                                    if (PairingExitPolicy.onBack(pairingConnectionInitiated) ==
+                                        PairingExitPolicy.ExitAction.DISCONNECT_SESSION
+                                    ) {
+                                        session.disconnect()
+                                    }
+                                    pairingConnectionInitiated = false
                                     currentScreen = previousRoot
                                 }
                                 currentScreen == AppScreen.SETTINGS || currentScreen == AppScreen.REQUEST_FEATURE -> {
@@ -327,6 +344,9 @@ class MainActivity : ComponentActivity() {
                         }
 
                         LaunchedEffect(Unit) {
+                            // Audio preferences are idempotent (Settings persists each change
+                            // immediately), so re-applying them on recreation is safe and stays
+                            // independent of the connection/navigation decision below.
                             val prefs = getSharedPreferences("desx_audio_prefs", Context.MODE_PRIVATE)
                             val savedGain = prefs.getFloat("mic_gain", 1.5f)
                             val savedMode = prefs.getString("mic_mode", MicSourceMode.MIC.name) ?: MicSourceMode.MIC.name
@@ -344,12 +364,19 @@ class MainActivity : ComponentActivity() {
 
                             val loadedPairingState = pairingManager.awaitLoaded()
                             val paired = loadedPairingState.pairedDecks.firstOrNull()
+                            // AUI-01: an explicit user Disconnect must survive Activity recreation.
+                            val decision = LaunchPolicy.resolveLaunchDecision(
+                                hasPairedDeck = paired != null,
+                                isUserDisconnected = connectionManager.isUserDisconnected,
+                                connectionStatus = connectionStatus,
+                                currentScreenIsHome = currentScreen == AppScreen.HOME
+                            )
                             if (paired != null) {
-                                if (currentScreen == AppScreen.HOME) {
+                                if (decision.showControl) {
                                     currentScreen = AppScreen.CONTROL
                                     previousRoot = AppScreen.CONTROL
                                 }
-                                if (connectionStatus == ConnectionStatus.DISCONNECTED) {
+                                if (decision.autoConnect) {
                                     requestNotificationPermissionIfNeeded()
                                     session.connect(paired)
                                 }
@@ -490,13 +517,19 @@ class MainActivity : ComponentActivity() {
                                                         }
                                                     }
                                                 } else {
-                                                    session.startScreenShare(screenShareParams) { ok, msg ->
+                                                    // Reached only after the confirmation dialog (when needed):
+                                                    // enablement is routed through TempDevModeController.
+                                                    session.startScreenShareConfirmed(screenShareParams) { ok, msg ->
                                                         if (!ok && msg.isNotBlank()) {
                                                             runOnUiThread { Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show() }
                                                         }
                                                     }
                                                 }
                                             },
+                                            screenShareNeedsAdbConfirmation = ScreenShareAdbPolicy.requiresConfirmation(
+                                                hasWriteSecureSettings = hasWriteSecureSettings,
+                                                isWirelessDebuggingEnabled = isWirelessDebuggingEnabled
+                                            ),
                                             onToggleRecord = {
                                                 connectionManager.toggleDiscordRecord { result ->
                                                     if (!result.success && result.message.isNotBlank()) {
@@ -556,8 +589,18 @@ class MainActivity : ComponentActivity() {
                                             lastErrorMessage = lastErrorMessage,
                                             onOpenMenu = openMenu,
                                             onBack = { navigateBack() },
-                                            onCancelPairing = { connectionManager.disconnect() },
+                                            onCancelPairing = {
+                                                // AUI-02: only disconnect when this SCAN visit started pairing;
+                                                // use session.disconnect() so service/temp-dev-mode cleanup runs.
+                                                if (PairingExitPolicy.onCancelPairing(pairingConnectionInitiated) ==
+                                                    PairingExitPolicy.ExitAction.DISCONNECT_SESSION
+                                                ) {
+                                                    pairingConnectionInitiated = false
+                                                    session.disconnect()
+                                                }
+                                            },
                                             onPairSuccess = { payload ->
+                                                pairingConnectionInitiated = true
                                                 val pairedDeck = PairedDeck(
                                                     daemonId = payload.daemonId,
                                                     deviceName = payload.deviceName,

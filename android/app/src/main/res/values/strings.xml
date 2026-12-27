@@ -26,4 +26,12 @@
     <string name="widget_action_mic">Mic</string>
     <string name="widget_action_record">Record</string>
     <string name="widget_action_camera">Camera</string>
+
+    <!-- Screen share / Wireless Debugging confirmation and restore (ACONN-04, AFEAT-01, AUI-03) -->
+    <string name="screen_share_confirm_title">Enable Wireless Debugging?</string>
+    <string name="screen_share_confirm_message">Screen sharing mirrors your phone over ADB. Android Developer options and Wireless debugging will be turned on for this share and restored to their current state when sharing stops.</string>
+    <string name="screen_share_confirm_enable">Enable &amp; share</string>
+    <string name="screen_share_confirm_cancel">Cancel</string>
+    <string name="screen_share_needs_confirmation">Screen sharing needs Wireless Debugging. Open MConnect and confirm to enable it.</string>
+    <string name="wireless_adb_disclosure">Enabling Android Developer options and Wireless debugging for ADB. They will be restored when you disconnect.</string>
 </resources>

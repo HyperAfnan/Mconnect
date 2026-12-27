@@ -36,6 +36,7 @@ operational recommendations for MConnect.
 | **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before issuing a permanent token. |
 | **Malicious Android App** | Reads tokens or invokes widget actions | Pairing metadata is encrypted via Jetpack DataStore + Google Tink `AES256_GCM` (`TinkAeadManager`, Android Keystore master key, self-healing on corruption; `allowBackup="false"`, `fullBackupContent="false"`). The mTLS client private key never leaves Android Keystore (`ClientKeyManager`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
 | **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}_[0-9a-f]{32}$`, server-side session ownership, and SHA-256 digest. |
+| **LAN Connection Flood / Resource Exhaustion** | Opens many half-open TCP/TLS/WS sockets (no credentials needed) to exhaust descriptors or make `accept()` fail | At most `64` concurrent unauthenticated connections (`MAX_PREAUTH_CONNECTIONS`; excess sockets closed immediately); TLS and WebSocket handshakes are bounded at `10 s` (`TLS_HANDSHAKE_TIMEOUT`, `WS_HANDSHAKE_TIMEOUT`) and unauthenticated sessions idle out at `10 s` (`WS_AUTH_TIMEOUT`); the accept loop survives `EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS` with bounded backoff (`25 ms`–`500 ms`) and keeps serving instead of terminating the HTTP listener. |
 | **Privilege Escalation** | Targets host system processes | `mconnect` runs as an unprivileged user (`systemd --user`). Process termination rejects PID ≤ 2, its own PID, and critical desktop components. |
 
 ---
@@ -84,6 +85,18 @@ Public/routable addresses are dropped before TLS negotiation when `server.allow_
 
 ### Frame Limits & Pre-Auth Guards
 
+- **Pre-auth connection cap:** `64` concurrent unauthenticated connections (`MAX_PREAUTH_CONNECTIONS`, a semaphore in
+  `DeckServer::run`). A permit is held from `accept()` through the TLS handshake, WebSocket upgrade, and pre-auth
+  `hello` / `pair_request`, and is released once authentication succeeds or on every early-return/disconnect path.
+  Connections arriving when the cap is exhausted are dropped immediately (logged at `warn`), so a LAN peer cannot park
+  file descriptors indefinitely with idle unauthenticated sockets.
+- **Handshake timeouts:** `TLS_HANDSHAKE_TIMEOUT = 10 s` and `WS_HANDSHAKE_TIMEOUT = 10 s` drop peers that connect
+  without completing the TLS handshake or the WebSocket HTTP upgrade. Unauthenticated sessions that complete the
+  upgrade but never authenticate are additionally closed after `WS_AUTH_TIMEOUT = 10 s`.
+- **Accept-loop resilience:** recoverable `accept()` errors are logged and the loop continues; descriptor/memory
+  exhaustion (`EMFILE`, `ENFILE`, `ENOMEM`, `ENOBUFS`) uses a bounded exponential backoff (`25 ms` → `500 ms`) so the
+  WebSocket listener stays alive through an fd flood and resumes accepting once sockets are released. Only fatal
+  listener errors (`EBADF`, `ENOTSOCK`, `EINVAL`, `EOPNOTSUPP`) stop the accept loop.
 - **Pre-auth text cap:** `64 KiB` (`PRE_AUTH_MAX_TEXT_BYTES`). Larger unauthenticated text frames receive
   `auth_error("PAYLOAD_TOO_LARGE", ...)` and close.
 - **WebSocket frame/message cap:** Derived from `clipboard.max_size_bytes` (`ws_limits_for_clipboard()`):
@@ -144,6 +157,20 @@ before deletion.
   to `WidgetActionReceiver` (`android:exported="false"`, no intent filter).
 - `android:allowBackup="false"`, `android:fullBackupContent="false"`, and `android:usesCleartextTraffic="false"` are set
   in `AndroidManifest.xml`.
+
+### Android Debugging Settings (Screen Share & Wireless ADB)
+
+- **Explicit confirmation:** when `WRITE_SECURE_SETTINGS` is granted and Wireless Debugging is off, starting a
+  wireless screen share requires an in-app `AlertDialog` confirmation explaining that Developer Options and
+  Wireless Debugging will be enabled and later restored. Quick Settings tile and widget surfaces have no dialog
+  and refuse to start screen share in that state (message shown; no `Settings.Global` writes, no `screen_share_start`).
+- **Wireless ADB:** the explicit "Enable & Connect" action may enable its prerequisites, but shows a disclosure and
+  routes through `TempDevModeController`; it is restored on disconnect/remote disable.
+- **Feature-scoped restore:** prior `development_settings_enabled` / `adb_wifi_enabled` values are persisted per
+  feature (`TempDevFeatureRecord` in `desx_temp_dev_mode_prefs`); restore disables only settings the feature turned
+  on, preserves user-owned on-values and temporary-developer-mode state, survives process death, and runs on
+  screen-share stop (phone- or desktop-initiated), explicit disconnect, wireless-ADB teardown, and cold-start
+  reconcile. All writes stay in the `dev.desx.adb` controller/gateway as the single writer.
 
 ---
 

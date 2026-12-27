@@ -1,15 +1,21 @@
 package dev.desx.session
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.widget.Toast
+import dev.desx.R
 import dev.desx.adb.AndroidDevSettingsGateway
 import dev.desx.adb.SharedPrefsTempDevModeStore
+import dev.desx.adb.TempDevFeatures
 import dev.desx.adb.TempDevModeController
 import dev.desx.adb.WirelessAdbManager
 import dev.desx.connection.ConnectionStatus
 import dev.desx.clipboard.ClipboardSyncManager
 import dev.desx.connection.AutoConnectCoordinator
 import dev.desx.connection.DeckConnectionManager
+import dev.desx.connection.ScreenShareAdbPolicy
 import dev.desx.discovery.DeckDiscoveryService
 import dev.desx.discovery.NetworkConnectivityMonitor
 import dev.desx.model.DeckLayoutManager
@@ -36,6 +42,8 @@ import kotlinx.coroutines.launch
 class DeckSession(context: Context) {
 
     private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var screenShareFeatureWasActive = false
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val pairingManager = PairingManager(appContext)
@@ -123,6 +131,19 @@ class DeckSession(context: Context) {
                 )
             }
         }
+        // A share can also be stopped from the desktop/CLI; release the feature-scoped Android
+        // debugging settings whenever an active share transitions to inactive, not only when the
+        // phone initiated the stop.
+        scope.launch {
+            connectionManager.screenShareState.collect { state ->
+                if (state.active) {
+                    screenShareFeatureWasActive = true
+                } else if (screenShareFeatureWasActive) {
+                    screenShareFeatureWasActive = false
+                    tempDevModeController.releaseFeatureDevMode(TempDevFeatures.SCREEN_SHARE)
+                }
+            }
+        }
     }
 
     fun setTempDevModeEnabled(enabled: Boolean): Result<Unit> {
@@ -146,6 +167,14 @@ class DeckSession(context: Context) {
         }
     }
 
+    /** User-facing disclosure shown when a feature enables Android debugging prerequisites. */
+    private fun showDisclosure(message: String) {
+        mainHandler.post {
+            runCatching { Toast.makeText(appContext, message, Toast.LENGTH_LONG).show() }
+                .onFailure { Log.w(TAG, "Failed to show disclosure toast", it) }
+        }
+    }
+
     private fun handleRemoteWirelessAdbToggle(enabled: Boolean) {
         scope.launch {
             if (!wirelessAdbManager.hasWriteSecureSettings()) {
@@ -158,8 +187,12 @@ class DeckSession(context: Context) {
                 }
                 return@launch
             }
-            val result = wirelessAdbManager.setWirelessDebuggingEnabled(enabled)
+            val result = tempDevModeController.setWirelessDebuggingExplicit(enabled)
             if (result.isSuccess) {
+                if (!enabled) {
+                    // Remote teardown: restore Developer Options if the wireless-ADB feature enabled them.
+                    tempDevModeController.releaseFeatureDevMode(TempDevFeatures.WIRELESS_ADB)
+                }
                 if (enabled) {
                     delay(350)
                 }
@@ -177,13 +210,26 @@ class DeckSession(context: Context) {
         }
     }
 
+    /**
+     * Explicit user request for Wireless ADB ("Enable & Connect" on ControlScreen / tile /
+     * widget). Enabling Developer Options + Wireless Debugging is expected for this action, so
+     * it is disclosed (toast) and routed through [TempDevModeController] which remembers the
+     * prior state; [disconnectWirelessAdb], explicit disconnect and remote disable restore only
+     * what this feature turned on.
+     */
     fun enableAndConnectWirelessAdb(onOutcome: (Boolean, String) -> Unit) {
         scope.launch {
+            if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
+                onOutcome(false, "Not connected to desktop")
+                return@launch
+            }
             if (wirelessAdbManager.hasWriteSecureSettings()) {
-                if (!wirelessAdbManager.isDeveloperOptionsEnabled()) {
-                    wirelessAdbManager.setDeveloperOptionsEnabled(true)
+                val needsPrerequisites = !wirelessAdbManager.isDeveloperOptionsEnabled() ||
+                    !wirelessAdbManager.isWirelessDebuggingEnabled()
+                if (needsPrerequisites) {
+                    showDisclosure(appContext.getString(R.string.wireless_adb_disclosure))
                 }
-                val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
+                val res = tempDevModeController.ensureFeatureDevMode(TempDevFeatures.WIRELESS_ADB)
                 if (res.isFailure) {
                     val msg = res.exceptionOrNull()?.message ?: "Failed to enable Wireless Debugging"
                     connectionManager.sendAdbWirelessReport(
@@ -202,9 +248,10 @@ class DeckSession(context: Context) {
 
     fun disconnectWirelessAdb(onOutcome: (Boolean, String) -> Unit) {
         connectionManager.sendAdbWirelessDisconnect { success, message ->
-            if (wirelessAdbManager.hasWriteSecureSettings()) {
-                wirelessAdbManager.setWirelessDebuggingEnabled(false)
-            }
+            // Explicit teardown: release the feature-scoped restore record (restores Developer
+            // Options only if this feature enabled them) and turn Wireless Debugging off.
+            tempDevModeController.releaseFeatureDevMode(TempDevFeatures.WIRELESS_ADB)
+            tempDevModeController.setWirelessDebuggingExplicit(false)
             onOutcome(success, message)
         }
     }
@@ -213,26 +260,79 @@ class DeckSession(context: Context) {
         connectionManager.sendAdbWirelessPair(pairingCode, onOutcome)
     }
 
+    /**
+     * True when starting screen share would need to flip Android Wireless Debugging on
+     * (ACONN-04 / AFEAT-01 / AUI-03). Callers with a UI surface must ask the user first.
+     */
+    fun screenShareRequiresWirelessDebugging(): Boolean =
+        ScreenShareAdbPolicy.requiresConfirmation(
+            hasWriteSecureSettings = wirelessAdbManager.hasWriteSecureSettings(),
+            isWirelessDebuggingEnabled = wirelessAdbManager.isWirelessDebuggingEnabled()
+        )
+
+    fun screenShareConfirmationMessage(): String =
+        appContext.getString(R.string.screen_share_needs_confirmation)
+
+    /**
+     * Starts screen share from surfaces without a confirmation dialog (Quick Settings tile,
+     * home-screen widget). Never mutates Android settings: when Wireless Debugging is off it
+     * fails with a message asking the user to confirm in the app.
+     */
     fun startScreenShare(
         params: ScreenShareStartParams = screenSharePrefs.currentParams(),
         onOutcome: (Boolean, String) -> Unit
     ) {
+        if (screenShareRequiresWirelessDebugging()) {
+            onOutcome(false, screenShareConfirmationMessage())
+            return
+        }
+        connectionManager.startScreenShare(params, onOutcome)
+    }
+
+    /**
+     * Starts screen share after the user explicitly confirmed enabling Android Developer
+     * Options + Wireless Debugging (ControlScreen confirmation dialog). Enablement goes through
+     * [TempDevModeController] so the prior state is persisted and only what this feature turned
+     * on is restored on [stopScreenShare], explicit disconnect or controller disable.
+     */
+    fun startScreenShareConfirmed(
+        params: ScreenShareStartParams = screenSharePrefs.currentParams(),
+        onOutcome: (Boolean, String) -> Unit
+    ) {
         scope.launch {
-            if (wirelessAdbManager.hasWriteSecureSettings() && !wirelessAdbManager.isWirelessDebuggingEnabled()) {
-                if (!wirelessAdbManager.isDeveloperOptionsEnabled()) {
-                    wirelessAdbManager.setDeveloperOptionsEnabled(true)
-                }
-                val res = wirelessAdbManager.setWirelessDebuggingEnabled(true)
-                if (res.isSuccess) {
-                    awaitWirelessDebuggingEnabled()
-                }
+            if (connectionManager.status.value != ConnectionStatus.CONNECTED) {
+                onOutcome(false, "Not connected to desktop")
+                return@launch
             }
-            connectionManager.startScreenShare(params, onOutcome)
+            if (!screenShareRequiresWirelessDebugging()) {
+                connectionManager.startScreenShare(params, onOutcome)
+                return@launch
+            }
+            val createdRecord = !tempDevModeController.hasActiveFeatureRecord(TempDevFeatures.SCREEN_SHARE)
+            val result = tempDevModeController.ensureFeatureDevMode(TempDevFeatures.SCREEN_SHARE)
+            if (result.isFailure) {
+                onOutcome(false, result.exceptionOrNull()?.message ?: "Failed to enable Wireless Debugging")
+                return@launch
+            }
+            awaitWirelessDebuggingEnabled()
+            connectionManager.startScreenShare(params) { ok, message ->
+                if (!ok && createdRecord) {
+                    // The share never started: undo the prerequisite enablement from this call.
+                    tempDevModeController.releaseFeatureDevMode(TempDevFeatures.SCREEN_SHARE)
+                }
+                onOutcome(ok, message)
+            }
         }
     }
 
     fun stopScreenShare(onOutcome: (Boolean, String) -> Unit) {
-        connectionManager.stopScreenShare(onOutcome)
+        connectionManager.stopScreenShare { ok, message ->
+            if (ok) {
+                // Sharing stopped: restore only the Android settings this feature turned on.
+                tempDevModeController.releaseFeatureDevMode(TempDevFeatures.SCREEN_SHARE)
+            }
+            onOutcome(ok, message)
+        }
     }
 
     fun connect(deck: PairedDeck, isPairing: Boolean = false, pairingToken: String? = null) {

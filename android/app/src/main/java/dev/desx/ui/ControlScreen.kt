@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -38,8 +39,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import dev.desx.R
 import dev.desx.clipboard.ClipboardImageTransfer
 import dev.desx.clipboard.SyncedClipboardImage
+import dev.desx.connection.ScreenShareAdbPolicy
 import dev.desx.model.*
 import dev.desx.ui.components.MConnectTopBar
 import dev.desx.ui.components.TopBarTrailingAction
@@ -86,6 +89,7 @@ fun ControlScreen(
     onVolumeDown: () -> Unit,
     onToggleMute: () -> Unit,
     onKillProcess: (Long, (Boolean, String) -> Unit) -> Unit,
+    screenShareNeedsAdbConfirmation: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -94,6 +98,9 @@ fun ControlScreen(
     var pendingKillTask by remember { mutableStateOf<ProcessTask?>(null) }
     var killingPid by remember { mutableStateOf<Long?>(null) }
     val killedPids = remember { mutableStateListOf<Long>() }
+    // ACONN-04 / AFEAT-01 / AUI-03: starting screen share never mutates Android debugging
+    // settings without this explicit confirmation.
+    var showScreenShareAdbConfirm by remember { mutableStateOf(false) }
 
     fun showToast(message: String) {
         coroutineScope.launch {
@@ -133,7 +140,16 @@ fun ControlScreen(
             icon = Icons.Outlined.PresentToAll,
             active = isScreenShareActive,
             isToggle = true,
-            onClick = onToggleScreenShare
+            onClick = {
+                val action = ScreenShareAdbPolicy.startAction(
+                    requiresConfirmation = !isScreenShareActive && screenShareNeedsAdbConfirmation
+                )
+                if (action == ScreenShareAdbPolicy.StartAction.SHOW_CONFIRMATION) {
+                    showScreenShareAdbConfirm = true
+                } else {
+                    onToggleScreenShare()
+                }
+            }
         ),
         ControlTileSpec(
             label = "Record",
@@ -283,6 +299,27 @@ fun ControlScreen(
                     } else {
                         showToast(msg.ifBlank { "Failed to end ${task.name}" })
                     }
+                }
+            }
+        )
+    }
+
+    if (showScreenShareAdbConfirm) {
+        AlertDialog(
+            onDismissRequest = { showScreenShareAdbConfirm = false },
+            title = { Text(text = stringResource(R.string.screen_share_confirm_title)) },
+            text = { Text(text = stringResource(R.string.screen_share_confirm_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showScreenShareAdbConfirm = false
+                    onToggleScreenShare()
+                }) {
+                    Text(text = stringResource(R.string.screen_share_confirm_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScreenShareAdbConfirm = false }) {
+                    Text(text = stringResource(R.string.screen_share_confirm_cancel))
                 }
             }
         )

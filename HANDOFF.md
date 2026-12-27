@@ -1,11 +1,71 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (External review fixes: recording mute behavior, default-source restore, DMS bar scale config, metadata; uncommitted, pending user review)
+2026-12-27 (Fixed all 12 High-severity findings from `REPORT.md` with pre/post-fix POC evidence, regression tests, and docs; uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🛠️ Session 2026-12-27 — Fixed All 12 High-Severity Audit Findings (`REPORT.md`)
+
+**Current State:**
+- Fixed and verified every High finding from `REPORT.md`: `CORE-01`, `AUDIO-01`–`AUDIO-05`, `FEAT-01`, `ACONN-04`, `AFEAT-01`, `AUI-01`, `AUI-02`, `AUI-03` (scope: High only; no Medium/Low/Info items fixed, no protocol changes, no new dependencies). Changes are uncommitted in the working tree.
+- **Rust:** `cargo test --manifest-path linux/mconnect/Cargo.toml --locked --offline` → **183 passed, 0 failed, 1 ignored** (baseline 171 + 12 new regression tests); `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked --offline` → **0 warnings**.
+- **Android:** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon --offline` → **21 suites / 99 tests, 0 failures, 0 errors, 0 skipped** (baseline 17/69 + 30 new JVM tests).
+- `REPORT.md` gained §1.2 “High-severity fix status” table; all affected `docs/*.md` updated.
+
+**Recent Changes:**
+- **Linux core (`CORE-01`)** — `linux/mconnect/src/server/{mod,session,tests}.rs`: recoverable `accept()` errors back off 25–500 ms and keep serving; TLS + WebSocket handshakes bounded at 10 s (`TLS_HANDSHAKE_TIMEOUT`, `WS_HANDSHAKE_TIMEOUT`); 64-permit pre-auth semaphore released on authentication or connection close. 5 regression tests; netns POC (`ulimit -n 48` fd flood + idle-handshake + cap) run pre- and post-fix. Docs: `docs/connectivity.md`, `docs/security.md`.
+- **Linux audio (`AUDIO-01`–`AUDIO-05`)** — `linux/mconnect/src/actions/discord.rs`, `linux/mconnect/src/main.rs`: `stop_phone_mic()` gated on active/saved state, restores only a captured source, preserves user-changed default; `DiscordService::shutdown()` wired to SIGINT/SIGTERM before task aborts + `kill_on_drop` on `ffmpeg`/`pacat`; feeder timeout drops a frame and stays active, hard errors tear down/reap/restore/notify; recording chunks marked sent only after receiver acceptance with rollback; `recording_lifecycle` mutex serializes start/stop/switch and stop finalizes only its captured session. 5 tests; POCs `s1`/`s4`/`s6`/`s12` + daemon-shutdown POC. Docs: `docs/audio.md`, `docs/features/discord-recording.md`, `docs/operations.md`.
+- **Linux features (`FEAT-01`)** — `linux/mconnect/src/actions/screen_share.rs`: inactive `screen_share_stop` returns `Screen sharing is not active` before touching ADB/events; active stop keeps existing scrcpy teardown + wireless ADB disable. 2 tests + fake-`adb` POC. Docs: `docs/daemon.md`, `docs/features/macro-tiles.md`.
+- **Android (`ACONN-04`, `AFEAT-01`, `AUI-01`, `AUI-02`, `AUI-03`)** — `MainActivity.kt`, `session/DeckSession.kt`, `adb/TempDevModeController.kt`, new `adb/TempDevModeFeatures.kt`, new `connection/{LaunchPolicy,PairingExitPolicy,ScreenShareAdbPolicy}.kt`, `ui/ControlScreen.kt`, `screen/ScreenShareTileService.kt`, `widget/WidgetActionReceiver.kt`, `res/values/strings.xml`, 4 new test classes (30 tests): explicit confirmation dialog for screen share prerequisites; tile/widget never write settings; feature-scoped persisted prior-state records through `TempDevModeController` with restore on stop/explicit disconnect/controller disable/remote stop/cold start; wireless-ADB disclosure + restore; AUI-01 launch policy guard against Activity-recreation reconnect; AUI-02 SCAN exit policy that only disconnects a pairing-initiated connection via `session.disconnect()`. Post-fix static check `43 PASS / 0 FAIL` + state simulations. Docs: `docs/android-app.md`, `docs/security.md`.
+
+**Verified:**
+- Rust full suite + release build (0 warnings) after all Linux changes.
+- Android full JVM unit-test suite after Android changes + the desktop-initiated screen-share stop hook in `DeckSession.kt` (21 suites / 99 tests, 0 failures).
+- Pre-fix POCs reproduced each bug; post-fix POCs showed absence (netns fd flood/handshake/cap, fake-`pactl`/`pacat`/`ffmpeg`/`adb` shims, state sims/static checks). `git diff --check` clean.
+
+**Next Steps:**
+1. Review the uncommitted working-tree diff (no commits/pushes made).
+2. Optional Android hardware follow-up: verify the confirmation dialog, `Settings.Global` writes/restores, tile/widget refusal, and Toast disclosure on a device.
+3. Continue with Medium findings from `REPORT.md` (e.g. `AUDIO-06`, `AFEAT-02`, DMS-02) when ready.
+
+**Decisions & Rationales:**
+- Split work into 4 independent subagents by non-overlapping file ownership/root-cause clusters (Linux core, Linux audio, Linux features, Android) to avoid concurrent edits to `discord.rs`/`MainActivity.kt`/`DeckSession.kt`; all 12 High IDs covered.
+- Android screen-share policy: confirm + restore (explicit dialog in-app; tile/widget refuse without writes; prior state persisted per feature; restore only what the feature enabled; user-owned/temp-dev-mode settings preserved; desktop-initiated stop also releases via `screen_share_state`).
+- Added permanent regression tests alongside hermetic POC evidence; docs + `HANDOFF.md` + `REPORT.md` updated (audit narrative preserved, status section added).
+
+**Known Issues & Blockers:**
+- Android `Settings.Global` writes, Compose dialog rendering, tile/widget UX, and Toast disclosure are verified by JVM tests + deterministic simulations only; no device/emulator smoke test.
+- Out-of-scope residual notes: `AUDIO-06` remains unfixed by design; `AUDIO-02` `kill -9`/power-loss crash recovery still relies on the documented manual playbook; `AUDIO-04` slow-receiver 64-slot broadcast lag still cannot retry after `RecvError::Lagged`; `FEAT-01` active stop still broadcasts `adb_wireless_set_enabled=false` daemon-wide (peer-addressed routing needs per-session senders); `CORE-01` genuinely fatal listener errors still stop the accept loop.
+- POC artifacts live in the session scratchpad (session-scoped); commands/observed outputs and the fix-status table are embedded in `REPORT.md`.
+
+## 🔎 Session 2026-12-27 — Full Codebase Weird-Bug & Edge-Case Audit (`REPORT.md`)
+
+**Current State:**
+- Completed a seven-module parallel audit of the whole codebase at `ed7c373`; full report written to [`REPORT.md`](REPORT.md) (6,724 lines) with a combined findings index, cross-module root-cause clusters, and the full per-module reports.
+- **157 findings:** 12 High, 51 Medium, 79 Low, 15 Info, 0 Critical. Each finding includes file:line, full flow context, POC (reproduced / simulated / static-only) with commands and observed output, root cause, impact, and suggested fix.
+
+**Recent Changes:**
+- Added `REPORT.md` (untracked). No tracked source file was modified.
+
+**Verified:**
+- Baseline tests at audit time: Rust `cargo test --offline` → 171 passed / 0 failed / 1 ignored; Android → 17 suites / 69 tests / 0 failures; DMS `qmllint` baseline available.
+- Audit POCs ran in isolation (netns, PATH shims, fake HOME, off-device Kotlin/Java/Python simulations); no stray POC processes remain.
+
+**Next Steps:**
+1. Triage the 12 High findings first, starting with the screen-share/ADB settings cluster (`ACONN-04`, `AFEAT-01`, `AUI-03`, `FEAT-01`, `DMS-02`) and the WebSocket accept-loop DoS (`CORE-01`).
+2. Address the recording / phone-mic state-restoration cluster (`AUDIO-01`–`AUDIO-05`, `AUDIO-07`, `AUDIO-09`; `DMS-01`).
+3. Work through the Medium findings per module; decide which Low/Info items to accept as intentional or document.
+
+**Decisions & Rationales:**
+- Split the codebase into 7 modules (Linux core, Linux audio, Linux features, Android connection, Android features, Android UI, DMS/packaging/protocol) and audited each with an independent agent.
+- Every finding is labelled reproduced / simulated / static-only with exact artifact paths; static-only findings include concrete code paths and reasons execution was skipped.
+
+**Known Issues & Blockers:**
+- POC artifacts live in the session scratchpad (session-scoped); commands, observed outputs, and findings are embedded in `REPORT.md` to remain durable.
+- Android device-only paths and DMS/Quickshell headless paths are static/simulated as documented per module.
 
 ## 🔧 Session 2026-12-27 — Addressed External Review Findings (uncommitted)
 

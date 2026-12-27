@@ -93,7 +93,7 @@ flowchart TD
 | `dev.desx.audio` | `PhoneMicStreamer`, `HeadsetMonitor`, `PcAudioPlayer`, `PhonePlaybackStreamer`, `OpusEncoderWrapper`, `OggOpusStitcher`, `PhoneMicTileService`, `AudioBridgeTileService`, `MicRecordTileService` | Real-time 48 kHz Opus phone mic, bidirectional wireless audio bridge (`PC ↔ Phone`), lossless Ogg stitching, and Quick Settings tiles. |
 | `dev.desx.camera` | `PhoneCameraStreamer`, `CameraStreamClient`, `VirtualCameraTileService` | CameraX + H.264 `MediaCodec` encoder (`1920x1080` @ `30fps`), TLS TCP stream client (`:8766`), and Quick Settings tile. |
 | `dev.desx.clipboard` | `ClipboardSyncManager`, `ClipboardTileService` | Bidirectional clipboard sync (UTF-8 & JSON-escaped 1 MiB guard) and Quick Settings tile. |
-| `dev.desx.adb` | `WirelessAdbManager`, `WirelessAdbTileService` | Wireless Debugging toggle (`WRITE_SECURE_SETTINGS`), Developer Options launcher, and Quick Settings tile. |
+| `dev.desx.adb` | `WirelessAdbManager`, `TempDevModeController`, `TempDevModeFeatures`, `WirelessAdbTileService` | Wireless Debugging toggle (`WRITE_SECURE_SETTINGS`), Developer Options launcher, temporary developer mode + feature-scoped confirm/restore bookkeeping, and Quick Settings tile. |
 | `dev.desx.screen` | `ScreenSharePrefs`, `ScreenShareTileService` | Persisted `scrcpy` options and Quick Settings tile for wireless screen sharing. |
 | `dev.desx.widget` | `DeckActionsWidgetProvider`, `WidgetActionReceiver` | Exported home-screen widget provider paired with unexported (`exported="false"`) action receiver for `TOGGLE_*` intents. |
 | `dev.desx.model` | `WireMessage`, `DeckTile`, `DiscoveredDeck`, `Protocol.kt` | Wire protocol v2 models, endpoint validation, and tile definitions. |
@@ -200,7 +200,9 @@ sequenceDiagram
   `ANDROID_KEY_PASSWORD`, `VERSION_CODE`, and `VERSION_NAME` environment variables.
 - **Unit tests** live under `android/app/src/test/java/dev/desx/` (`ClipboardSyncManagerTest`,
   `DiscoveredDeckTest`, `OggOpusStitcherTest`, `RecordingSessionValidationTest`, `ScreenShareProtocolTest`,
-  `TlsPinningTrustManagerTest`, `WidgetActionReceiverTest`, `WirelessAdbProtocolTest`).
+  `TlsPinningTrustManagerTest`, `WidgetActionReceiverTest`, `WirelessAdbProtocolTest`,
+  `TempDevModeControllerTest`, `TempDevModeFeatureTest`, `LaunchPolicyTest`, `PairingExitPolicyTest`,
+  `ScreenShareAdbPolicyTest`).
 
 ```bash
 cd android
@@ -217,3 +219,76 @@ cd android
 # 4. Install on connected phone
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+---
+
+## 7. Screen Share, Wireless ADB & Session Navigation Guarantees
+
+### 7.1 Confirm + restore for Android debugging settings (ACONN-04 / AFEAT-01 / AUI-03)
+
+Starting a wireless screen share may require Android **Developer Options** (`development_settings_enabled`)
+and **Wireless Debugging** (`adb_wifi_enabled`). Those settings are security-relevant, so the app never
+flips them silently:
+
+- **Explicit confirmation (`ControlScreen`).** When `WRITE_SECURE_SETTINGS` is granted and Wireless
+  Debugging is currently off, tapping the **Screen** tile shows a Material 3 `AlertDialog`
+  (`screen_share_confirm_title` / `screen_share_confirm_message`). **Cancel** leaves the device
+  untouched; **Enable & share** proceeds through `DeckSession.startScreenShareConfirmed()`, which
+  routes enablement through `TempDevModeController.ensureFeatureDevMode("screen_share")`.
+- **Dialog-less surfaces (Quick Settings tile, home-screen widget).** `ScreenShareTileService` and
+  `WidgetActionReceiver` call `ScreenShareAdbPolicy.unconfirmedStartAllowed(...)` first. When enabling
+  prerequisites would be required they show `screen_share_needs_confirmation` and return — no Android
+  settings are written and no `screen_share_start` is sent. They may only start directly when Wireless
+  Debugging is already on (or the app lacks `WRITE_SECURE_SETTINGS`, so no mutation is possible).
+- **Wireless ADB (`Enable & Connect`).** An explicit request for ADB over Wi-Fi is allowed to enable its
+  prerequisites, but it is disclosed with `wireless_adb_disclosure` (toast) and also routed through
+  `TempDevModeController.ensureFeatureDevMode("wireless_adb")`. It is restored on wireless-ADB
+  disconnect, explicit session disconnect, remote `adb_wireless_set_enabled=false`, and cold start.
+- **Feature-scoped restore.** `TempDevModeStore` now persists a `TempDevFeatureRecord` per feature
+  (`screen_share`, `wireless_adb`) in `desx_temp_dev_mode_prefs`: whether Developer Options / Wireless
+  Debugging were already on and whether this feature enabled them. Records survive process death and
+  are reconciled on cold start (`reconcileInitial`). Restore only disables settings the feature itself
+  turned on; values the user already had on are preserved, and an armed Temporary developer mode keeps
+  Developer Options on (feature restore never fights it). When two features share the same settings the
+  restore obligation is handed over so the settings are restored only when the last feature releases.
+- **Restore triggers.** Successful `stopScreenShare`, a desktop-initiated stop observed through
+  `screen_share_state` (`active` → inactive in `DeckSession`), explicit `session.disconnect()` (via
+  `TempDevModeController.onUserDisconnect()`), controller-driven disable (`disableNow`, e.g. grace
+  timer / user-disconnect path), wireless-ADB disconnect / remote disable, and cold-start reconcile.
+- **Single writer.** All writes to `development_settings_enabled` / `adb_wifi_enabled` /
+  `adb_enabled` go through `WirelessAdbManager` inside `dev.desx.adb` (the `DevSettingsGateway` and
+  `TempDevModeController`); `DeckSession`, `MainActivity`, tiles and widgets never call those setters
+  directly. `TempDevModeController` serializes feature operations under its own lock, so the new
+  feature paths cannot interleave with the temporary-developer-mode state machine.
+
+### 7.2 Explicit Disconnect survives Activity recreation (AUI-01)
+
+`MainActivity`'s `LaunchedEffect(Unit)` no longer auto-connects or flips `HOME → CONTROL` when
+`connectionManager.isUserDisconnected` is set. The decision is delegated to the pure helper
+`LaunchPolicy.resolveLaunchDecision(...)`:
+
+- an explicit **Disconnect** survives rotation/theme change/process recreation: the restored `HOME`
+  screen stays put, no `session.connect(...)` is issued, and `isUserDisconnected` remains set;
+- an explicit user connect (`session.connect(...)`) resets the flag via `resetUserDisconnect()`, so
+  normal auto-connect and the `HOME → CONTROL` flip resume afterwards;
+- audio preference loading stays in the same effect but is independent and idempotent (settings persist
+  each change immediately), so it can never reverse an explicit disconnect.
+
+### 7.3 Back / Cancel out of PairingScreen keeps a live connection (AUI-02)
+
+Visiting **Pair new device** (`SCAN`) and backing out must not tear down an existing authenticated
+connection. `MainActivity` tracks `pairingConnectionInitiated`, set to `true` only when `onPairSuccess`
+starts a pairing connect (and reset when entering `SCAN`). Top-bar/system **Back** and the
+`PairingScreen` **Cancel** button consult the pure helper `PairingExitPolicy`:
+
+- no pairing connect started during this `SCAN` visit → **keep the connection** (the `CONNECTED`
+  session continues) and return to `previousRoot` (`CONTROL` when the visit started from a live
+  connection);
+- a pairing connect was started → tear it down via `session.disconnect()` (not
+  `connectionManager.disconnect()`), so foreground-service and temporary-developer-mode cleanup run,
+  then return to `previousRoot`.
+
+Back/Cancel behaviour has no live-device verification in this environment; JVM unit tests
+(`LaunchPolicyTest`, `PairingExitPolicyTest`, `ScreenShareAdbPolicyTest`, `TempDevModeFeatureTest`,
+`TempDevModeControllerTest`) plus deterministic state simulations cover the decision logic, while real
+`Settings.Global` writes and Compose dialog rendering remain hardware/emulator follow-ups.

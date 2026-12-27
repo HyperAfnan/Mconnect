@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import dev.desx.DesxApp
 import dev.desx.connection.ConnectionStatus
+import dev.desx.connection.ScreenShareAdbPolicy
 import dev.desx.service.DeckService
 
 /**
@@ -38,6 +39,14 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     session.stopScreenShare { ok, msg ->
                         if (!ok && msg.isNotBlank()) DeckActionsWidgetProvider.showToast(context, msg)
                     }
+                } else if (!ScreenShareAdbPolicy.unconfirmedStartAllowed(
+                        isConnected = true,
+                        requiresConfirmation = session.screenShareRequiresWirelessDebugging()
+                    )
+                ) {
+                    // ACONN-04 / AFEAT-01 / AUI-03: no dialog surface here — never enable
+                    // Developer Options / Wireless Debugging silently from the widget.
+                    DeckActionsWidgetProvider.showToast(context, session.screenShareConfirmationMessage())
                 } else {
                     DeckActionsWidgetProvider.showToast(context, "Starting screen share…")
                     session.startScreenShare(session.screenSharePrefs.currentParams()) { ok, msg ->
