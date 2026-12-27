@@ -7,12 +7,12 @@ import "../services"
 
 Rectangle {
     id: root
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.primary
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     readonly property real qrBoxSize: Theme.spacingXL * 7 + Theme.spacingM
     readonly property real qrImageSize: qrBoxSize - Theme.spacingM
@@ -63,7 +63,7 @@ Rectangle {
             radius: Theme.cornerRadius
             color: root.chipColor
             border.color: Theme.outlineMedium
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             Image {
                 anchors.centerIn: parent
@@ -73,21 +73,6 @@ Rectangle {
                 cache: false
                 fillMode: Image.PreserveAspectFit
                 smooth: false
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "sync"
-                    size: Theme.iconSizeLarge
-                    color: Theme.primary
-                    visible: MConnectService.isPairing && !MConnectService.qrImageReady
-                    RotationAnimator on rotation {
-                        from: 0
-                        to: 360
-                        duration: 1000
-                        loops: Animation.Infinite
-                        running: MConnectService.isPairing && !MConnectService.qrImageReady && !Theme.reduceMotion
-                    }
-                }
             }
         }
 

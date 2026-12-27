@@ -85,6 +85,8 @@ Singleton {
         return Math.max(0, pairingExpiresAt - Math.floor(pairingClockMs / 1000));
     }
     property bool qrImageReady: false
+    property bool pairingRequestSeen: false
+    property int pairingBaselinePairedCount: 0
 
     Timer {
         id: pairingCountdownTimer
@@ -106,6 +108,7 @@ Singleton {
         onTriggered: {
             if (root.isPairing) {
                 root.cancelPairing();
+                root.refreshDevices();
             }
         }
     }
@@ -120,6 +123,23 @@ Singleton {
 
     onConnectedChanged: {
         if (root.connected && root.isPairing) {
+            pairingSuccessTimer.restart();
+        }
+    }
+
+    onHasPendingPairingChanged: {
+        if (!root.isPairing) {
+            root.pairingRequestSeen = false;
+        } else if (root.hasPendingPairing) {
+            root.pairingRequestSeen = true;
+        } else if (root.pairingRequestSeen) {
+            root.pairingRequestSeen = false;
+            pairingSuccessTimer.restart();
+        }
+    }
+
+    onPairedDevicesCountChanged: {
+        if (root.isPairing && root.pairedDevicesCount > root.pairingBaselinePairedCount) {
             pairingSuccessTimer.restart();
         }
     }
@@ -447,12 +467,15 @@ Singleton {
         }
         const timeout = timeoutSeconds || 60;
         root.pairingTimeoutSecs = timeout;
+        root.pairingRequestSeen = false;
+        root.pairingBaselinePairedCount = root.pairedDevicesCount;
         root.qrImageReady = false;
         pairProc.run(["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"]);
     }
 
     function cancelPairing() {
         root.isPairing = false;
+        root.pairingRequestSeen = false;
         root.pairingSession = null;
         root.pairingQrPayload = "";
         root.pairingToken = "";

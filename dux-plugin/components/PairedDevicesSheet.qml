@@ -7,12 +7,12 @@ import "../services"
 
 Rectangle {
     id: root
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.outlineMedium
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     readonly property color rowColor: Theme.foregroundColor(Theme.chipSurface, Theme.isFloatingWindow(root))
 

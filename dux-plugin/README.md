@@ -17,7 +17,7 @@ MConnect pairs with the MConnect Android app and its own `mconnect` Linux daemon
 
 - **DankBar widget:** Status indicator (connected, listening, pairing), optional device name, and quick toggles for virtual mic, desktop-audio recording to the phone, webcam, wireless ADB, and screen sharing.
 - **Control Center tile:** Shows connected phone name and opens device controls.
-- **Popout control deck:** Displays host telemetry, peripheral statuses (V4L2 camera, PipeWire mic `desx_mic`, clipboard state), trusted device revocation, wireless ADB / screen-share triggers, bidirectional audio bridge controls, desktop-audio recording, and daemon restart.
+- **Popout control deck:** Displays connection status and phone identity, virtual webcam and phone microphone state, audio bridge controls, desktop-audio recording to the phone, wireless ADB and screen-share controls, clipboard state, trusted-device list with revocation, and daemon restart.
 - **In-shell QR pairing:** Runs `mconnect pair --qr-file` and displays the pairing QR modal until approved or cancelled.
 - **State syncing:** Watches `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` and reloads the state when the file changes.
 

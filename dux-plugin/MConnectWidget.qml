@@ -122,7 +122,7 @@ PluginComponent {
         signal clicked()
 
         activeFocusOnTab: true
-        border.width: btn.activeFocus ? 2 : 0
+        border.width: btn.activeFocus ? Theme.outlineWidthFocused : 0
         border.color: Theme.primary
         Accessible.role: Accessible.Button
         Accessible.name: btn.tooltipText

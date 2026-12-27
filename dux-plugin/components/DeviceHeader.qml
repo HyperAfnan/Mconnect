@@ -7,12 +7,12 @@ import "../services"
 
 Rectangle {
     id: root
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: layout.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.outlineMedium
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     readonly property bool isConnected: MConnectService.connected
     readonly property bool isRunning: MConnectService.daemonRunning
@@ -35,7 +35,7 @@ Rectangle {
                 radius: Theme.cornerRadius
                 color: isConnected ? Theme.primaryContainer : root.chipColor
                 border.color: isConnected ? Theme.primary : Theme.outlineMedium
-                border.width: 1
+                border.width: Theme.outlineWidth
 
                 DIcon {
                     anchors.centerIn: parent

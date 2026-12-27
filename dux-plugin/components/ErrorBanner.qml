@@ -8,12 +8,12 @@ import "../services"
 Rectangle {
     id: root
     visible: MConnectService.hasError
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: row.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.errorContainer
     border.color: Theme.error
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     RowLayout {
         id: row

@@ -7,12 +7,12 @@ import "../services"
 
 Rectangle {
     id: root
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.outlineMedium
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     readonly property real rowHeight: Math.max(Theme.buttonHeightS + Theme.spacingM * 2, Theme.listItemHeight + Theme.densityStepM)
     readonly property color rowColor: Theme.foregroundColor(Theme.chipSurface, Theme.isFloatingWindow(root))
@@ -52,7 +52,7 @@ Rectangle {
             radius: Theme.cornerRadius
             color: root.rowColor
             border.color: MConnectService.cameraActive ? Theme.primary : Theme.outlineMedium
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             RowLayout {
                 anchors.fill: parent
@@ -101,7 +101,7 @@ Rectangle {
             radius: Theme.cornerRadius
             color: root.rowColor
             border.color: MConnectService.micActive ? Theme.primary : Theme.outlineMedium
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             RowLayout {
                 anchors.fill: parent
@@ -154,7 +154,7 @@ Rectangle {
                 : (MConnectService.audioBridgeStatus === "awaiting_projection"
                     ? Theme.warning
                     : Theme.outlineMedium)
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             ColumnLayout {
                 id: abCol
@@ -266,7 +266,7 @@ Rectangle {
             radius: Theme.cornerRadius
             color: root.rowColor
             border.color: MConnectService.recordingActive ? Theme.error : Theme.outlineMedium
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             RowLayout {
                 anchors.fill: parent
@@ -340,7 +340,7 @@ Rectangle {
             border.color: MConnectService.adbConnected
                 ? Theme.primary
                 : (adbRow.isErr ? Theme.error : (adbRow.isBusy || adbRow.isWarn ? Theme.warning : Theme.outlineMedium))
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             ColumnLayout {
                 id: adbCol
@@ -470,7 +470,7 @@ Rectangle {
             border.color: MConnectService.screenShareActive
                 ? Theme.primary
                 : (screenRow.isErr ? Theme.error : (screenRow.isBusy ? Theme.warning : Theme.outlineMedium))
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             readonly property bool isBusy: MConnectService.screenShareState === "connecting"
                 || MConnectService.screenShareState === "stopping"
@@ -632,7 +632,7 @@ Rectangle {
             implicitHeight: clipCol.implicitHeight + (Theme.spacingM * 2)
             color: root.rowColor
             border.color: Theme.outlineMedium
-            border.width: 1
+            border.width: Theme.outlineWidth
 
             ColumnLayout {
                 id: clipCol

@@ -7,12 +7,12 @@ import "../services"
 
 Rectangle {
     id: root
-    width: parent ? parent.width : 340
+    width: parent ? parent.width : Theme.listItemHeight * 6
     implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
     color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.primary
-    border.width: 1
+    border.width: Theme.outlineWidth
 
     readonly property var pending: MConnectService.pendingPairing
     readonly property string deviceName: (pending && pending.device_name) ? pending.device_name : "Unknown Device"

@@ -1,11 +1,43 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-28 (MConnect v1.0.0 release prep: new logo across Android/Dux plugin, DMS preview screenshot crop, AUR PKGBUILD deps, version bump 0.1.0 → 1.0.0, README/docs/dux-plugin/registry sync; working tree uncommitted)
+2026-12-28 (DMS registry review fixes for the MConnect plugin; release-prep changes committed locally as `8d22f07`, DMS fixes uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in the renamed `v1.0.0` milestone! Open v1.0.0 issues are `#98` (logo, now implemented) and `#99` (DMS registry push); `#95`/`#100` are in `v2.0.0`.
+
+## 🔧 Session 2026-12-28 — Fixed DMS Registry Review Findings
+
+**Current State:**
+- Addressed the local DMS registry review of the MConnect plugin (1 issue, 4 notes) in `dux-plugin/`; changes are uncommitted on top of local commit `8d22f07` (`chore(release): prepare MConnect v1.0.0`). No commits, pushes, tags, or registry PR state changes.
+- Registry checkout `/home/afnan/Projects/dux-plugin-registry` still has the uncommitted metadata diff from the release prep.
+
+**Recent Changes:**
+- `dux-plugin/services/MConnectService.qml`: pairing completion now also starts `pairingSuccessTimer` when `hasPendingPairing` clears after being seen (approval/deny from any surface) and when `pairedDevicesCount` exceeds the baseline captured at `startPairing()`; `pairingSuccessTimer` calls `refreshDevices()` after `cancelPairing()`. Fixes the QR modal staying open when pairing a second phone while one is already connected.
+- `dux-plugin/components/PairingModal.qml`: removed the unreachable loading spinner (`DIcon` + `RotationAnimator`, since `isPairing` and `qrImageReady` are set together); fallback width and border widths use Theme tokens.
+- `dux-plugin/components/{DeviceHeader,ErrorBanner,HardwareStatusCard,PairedDevicesSheet,PendingPairingCard}.qml`: fallback width `Theme.listItemHeight * 6`; all `border.width: 1` → `Theme.outlineWidth`.
+- `dux-plugin/MConnectWidget.qml`: `BarToggleButton` focus border uses `Theme.outlineWidthFocused` instead of `2`.
+- `dux-plugin/README.md`: popout bullet corrected to actual contents (removed "host telemetry" and `desx_mic` claim). Phone Connect overlap note requires no code change; existing distinct-from-KDE-Connect/Phone-Connect wording kept.
+
+**Verified:**
+- Offscreen QML POC (`pairing-state-poc.qml` in scratchpad): scenario A (already connected) `preFixStuck=true postFixDone=true`; scenario B (first device) both complete; scenario C (auto-approved while connected) `postFixDone=true`; `POC PASS` exit 0. Negative control without the new handlers: `POC FAIL` exit 1.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml` exit 0; `jq` valid for `dux-plugin/plugin.json` and `dux-plugin/hyperafnan-mconnect.json`.
+- Static checks clean: no `border.width: <number>`, `: 340`, `RotationAnimator`, `host telemetry`, or `desx_mic` left in `dux-plugin`; `git diff --check` clean.
+
+**Next Steps:**
+1. Review/commit the `dux-plugin/` review fixes and push `main` (this also pushes `8d22f07` and the cropped DMS preview screenshots).
+2. Commit/push the registry metadata diff and mark PR #1352 ready for review; keep the Phone Connect distinction rationale in the PR body.
+3. When DMS is available, smoke-test pairing a second phone while one is connected and confirm the QR modal closes.
+
+**Decisions & Rationales:**
+- Made pairing completion state-driven (`hasPendingPairing`/`pairedDevicesCount`) instead of only `connected`, because daemon `connected` stays true with multiple clients.
+- Removed the dead spinner rather than adding a separate pairing-start state; QR generation is immediate and no spinner was ever rendered.
+- Corrected the README claim instead of adding host telemetry to the plugin (kept scope to the review notes).
+
+**Known Issues & Blockers:**
+- DMS shell is not installed on this host, so no live DMS smoke test was run; verification is qmllint plus the offscreen state-machine POC.
+- Pairing fix POC models the reactive handler logic, not a full DMS/daemon integration run.
 
 ## 🚀 Session 2026-12-28 — MConnect v1.0.0 Release Prep (Logo, Version Bump, Docs Sync, DMS Preview)
 
