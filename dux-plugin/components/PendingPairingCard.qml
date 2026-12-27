@@ -8,9 +8,9 @@ import "../services"
 Rectangle {
     id: root
     width: parent ? parent.width : 340
-    implicitHeight: col.implicitHeight + (Theme.spacingM * 2)
+    implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
-    color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.9)
+    color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.primary
     border.width: 1
 
@@ -18,12 +18,11 @@ Rectangle {
     readonly property string deviceName: (pending && pending.device_name) ? pending.device_name : "Unknown Device"
     readonly property string clientIp: (pending && pending.ip) ? pending.ip : ""
     readonly property string requestId: (pending && pending.request_id) ? pending.request_id : ""
-    readonly property real actionHeight: Theme.iconSizeLarge + Theme.spacingXS / 2
 
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: Theme.spacingM
+        anchors.margins: Theme.spacingL
         spacing: Theme.spacingS
 
         RowLayout {
@@ -34,13 +33,13 @@ Rectangle {
                 width: Theme.iconSizeLarge
                 height: Theme.iconSizeLarge
                 radius: Theme.cornerRadius
-                color: Theme.withAlpha(Theme.primary, 0.16)
+                color: Theme.primaryContainer
 
                 DIcon {
                     anchors.centerIn: parent
                     name: "smartphone"
                     size: Theme.iconSizeSmall
-                    color: Theme.primary
+                    color: Theme.accentOnPrimaryContainer
                 }
             }
 
@@ -58,7 +57,7 @@ Rectangle {
 
                 StyledText {
                     text: root.clientIp.length > 0 ? (root.deviceName + " • " + root.clientIp) : root.deviceName
-                    font.pixelSize: Theme.fontSizeSmall - 1
+                    font.pixelSize: Theme.fontSizeSmall
                     color: Theme.surfaceVariantText
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -70,48 +69,20 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spacingS
 
-            Rectangle {
+            DButton {
                 Layout.fillWidth: true
-                height: root.actionHeight
-                radius: Theme.cornerRadius
-                color: Theme.withAlpha(Theme.error, 0.14)
-                border.color: Theme.withAlpha(Theme.error, 0.35)
-                border.width: 1
-
-                StyledText {
-                    anchors.centerIn: parent
-                    text: "Reject"
-                    font.pixelSize: Theme.fontSizeSmall
-                    font.weight: Font.DemiBold
-                    color: Theme.error
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.denyPairing(root.requestId)
-                }
+                buttonHeight: Theme.buttonHeightS
+                variant: "outlined"
+                text: "Reject"
+                onClicked: MConnectService.denyPairing(root.requestId)
             }
 
-            Rectangle {
+            DButton {
                 Layout.fillWidth: true
-                height: root.actionHeight
-                radius: Theme.cornerRadius
-                color: Theme.success
-
-                StyledText {
-                    anchors.centerIn: parent
-                    text: "Accept"
-                    font.pixelSize: Theme.fontSizeSmall
-                    font.weight: Font.DemiBold
-                    color: Theme.surface
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.approvePairing(root.requestId)
-                }
+                buttonHeight: Theme.buttonHeightS
+                variant: "filled"
+                text: "Accept"
+                onClicked: MConnectService.approvePairing(root.requestId)
             }
         }
     }

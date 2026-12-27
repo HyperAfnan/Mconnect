@@ -121,10 +121,26 @@ PluginComponent {
         property string tooltipText: ""
         signal clicked()
 
+        activeFocusOnTab: true
+        border.width: btn.activeFocus ? 2 : 0
+        border.color: Theme.primary
+        Accessible.role: Accessible.Button
+        Accessible.name: btn.tooltipText
+        Accessible.description: btn.active ? "Active" : "Inactive"
+        Accessible.onPressAction: btn.clicked()
+        Keys.onPressed: event => {
+            if (event.isAutoRepeat)
+                return;
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                event.accepted = true;
+                btn.clicked();
+            }
+        }
+
         radius: Theme.cornerRadius
         color: {
             if (btn.active) {
-                return Theme.withAlpha(btn.danger ? Theme.error : Theme.success, btnMouse.containsMouse ? 0.30 : 0.20);
+                return Theme.withAlpha(btn.danger ? Theme.error : Theme.widgetActiveIconColor, btnMouse.containsMouse ? 0.30 : 0.20);
             }
             return btnMouse.containsMouse ? Theme.withAlpha(Theme.widgetIconColor, 0.14) : "transparent";
         }
@@ -136,7 +152,7 @@ PluginComponent {
             name: btn.iconName
             size: Theme.barIconSize(root.barThickness, -4)
             color: {
-                if (btn.active) return btn.danger ? Theme.error : Theme.success;
+                if (btn.active) return btn.danger ? Theme.error : Theme.widgetActiveIconColor;
                 return btnMouse.containsMouse ? Theme.widgetIconColor : Theme.withAlpha(Theme.widgetIconColor, 0.65);
             }
         }
@@ -171,7 +187,7 @@ PluginComponent {
                 name: "phonelink"
                 size: Theme.barIconSize(root.barThickness, -2)
                 color: {
-                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.widgetIconColor;
                 }
@@ -184,7 +200,7 @@ PluginComponent {
                 height: root.statusDotSize
                 radius: width / 2
                 color: {
-                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.withAlpha(Theme.widgetIconColor, 0.4);
                 }
@@ -210,7 +226,7 @@ PluginComponent {
                     return "MConnect";
                 }
                 font.pixelSize: (typeof Theme.barTextSize === "function") ? Theme.barTextSize(root.barThickness, 1.0) : Theme.fontSizeSmall
-                color: Theme.widgetTextColor
+                color: MConnectService.connected ? Theme.widgetActiveTextColor : Theme.widgetTextColor
                 Layout.alignment: Qt.AlignVCenter
             }
 
@@ -300,7 +316,7 @@ PluginComponent {
                 name: "phonelink"
                 size: Theme.barIconSize(root.barThickness, -2)
                 color: {
-                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.widgetIconColor;
                 }
@@ -313,7 +329,7 @@ PluginComponent {
                 radius: width / 2
                 color: {
                     if (MConnectService.recordingActive) return Theme.error;
-                    if (MConnectService.connected) return Theme.success;
+                    if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
                     return Theme.withAlpha(Theme.widgetIconColor, 0.4);
                 }
@@ -388,7 +404,7 @@ PluginComponent {
     // ─────────────────────────────────────────────────────────────
     // Popout Drawer
     // ─────────────────────────────────────────────────────────────
-    popoutWidth: 360
+    popoutWidth: 420
     popoutHeight: MConnectService.isPairing ? 460 : 540
 
     popoutContent: Component {
@@ -397,43 +413,54 @@ PluginComponent {
             headerText: "MConnect Control Deck"
             showCloseButton: true
 
-            Column {
+            DFlickable {
+                id: popoutFlickable
                 width: parent.width
-                spacing: Theme.spacingM
+                implicitHeight: Math.max(0, root.popoutHeight - popout.headerHeight - popout.detailsHeight - Theme.spacingXL)
+                height: implicitHeight
+                clip: true
+                contentWidth: width
+                contentHeight: popoutBodyColumn.implicitHeight
 
-                // Dismissible banner for failed CLI actions (auto-clears after 10s)
-                ErrorBanner {
-                    width: parent.width
-                }
-
-                // Interactive Accept/Reject prompt when a phone requests pairing
-                PendingPairingCard {
-                    visible: MConnectService.hasPendingPairing
-                    width: parent.width
-                }
-
-                // Pairing Modal overlay when pairing is triggered
-                PairingModal {
-                    visible: MConnectService.isPairing
-                    width: parent.width
-                }
-
-                // Standard Status Views (when not in pairing flow)
                 Column {
-                    visible: !MConnectService.isPairing
-                    width: parent.width
+                    id: popoutBodyColumn
+                    width: popoutFlickable.width
                     spacing: Theme.spacingM
 
-                    DeviceHeader {
+                    // Dismissible banner for failed CLI actions (auto-clears after 10s)
+                    ErrorBanner {
                         width: parent.width
                     }
 
-                    HardwareStatusCard {
+                    // Interactive Accept/Reject prompt when a phone requests pairing
+                    PendingPairingCard {
+                        visible: MConnectService.hasPendingPairing
                         width: parent.width
                     }
 
-                    PairedDevicesSheet {
+                    // Pairing Modal overlay when pairing is triggered
+                    PairingModal {
+                        visible: MConnectService.isPairing
                         width: parent.width
+                    }
+
+                    // Standard Status Views (when not in pairing flow)
+                    Column {
+                        visible: !MConnectService.isPairing
+                        width: parent.width
+                        spacing: Theme.spacingM
+
+                        DeviceHeader {
+                            width: parent.width
+                        }
+
+                        HardwareStatusCard {
+                            width: parent.width
+                        }
+
+                        PairedDevicesSheet {
+                            width: parent.width
+                        }
                     }
                 }
             }

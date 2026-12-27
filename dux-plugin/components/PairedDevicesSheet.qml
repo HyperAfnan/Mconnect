@@ -8,17 +8,18 @@ import "../services"
 Rectangle {
     id: root
     width: parent ? parent.width : 340
-    implicitHeight: col.implicitHeight + (Theme.spacingM * 2)
+    implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
-    color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
-    border.color: Theme.withAlpha(Theme.outline, 0.15)
+    color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
+    border.color: Theme.outlineMedium
     border.width: 1
-    readonly property real actionHeight: Theme.iconSizeLarge + Theme.spacingXS / 2
+
+    readonly property color rowColor: Theme.foregroundColor(Theme.chipSurface, Theme.isFloatingWindow(root))
 
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: Theme.spacingM
+        anchors.margins: Theme.spacingL
         spacing: Theme.spacingS
 
         RowLayout {
@@ -26,30 +27,21 @@ Rectangle {
 
             StyledText {
                 text: "TRUSTED DEVICES (" + MConnectService.pairedDevices.length + ")"
-                font.pixelSize: Theme.fontSizeSmall - 1
+                font.pixelSize: Theme.fontSizeSmall
                 font.weight: Font.Bold
                 color: Theme.surfaceVariantText
                 Layout.fillWidth: true
             }
 
-            Rectangle {
-                width: Theme.iconSize
-                height: Theme.iconSize
-                radius: width / 2
-                color: Theme.withAlpha(Theme.primary, 0.15)
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "refresh"
-                    size: Theme.iconSizeSmall
-                    color: Theme.primary
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.refreshDevices()
-                }
+            DActionButton {
+                iconName: "refresh"
+                iconSize: Theme.iconSize
+                iconColor: Theme.surfaceText
+                buttonSize: Theme.minimumTouchTargetSize
+                stateLayerInset: Theme.spacingS
+                tooltipText: "Refresh trusted devices"
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: MConnectService.refreshDevices()
             }
         }
 
@@ -59,14 +51,14 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: Theme.fieldHeight
+                height: Math.max(Theme.listItemTwoLineHeight + Theme.densityStepM, Theme.buttonHeightS + Theme.spacingM * 2)
                 radius: Theme.cornerRadius
-                color: Theme.withAlpha(Theme.surface, 0.4)
+                color: root.rowColor
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.leftMargin: Theme.spacingM
-                    anchors.rightMargin: Theme.spacingM
+                    anchors.leftMargin: Theme.spacingL
+                    anchors.rightMargin: Theme.spacingL
                     spacing: Theme.spacingS
 
                     DIcon {
@@ -92,29 +84,22 @@ Rectangle {
                             text: modelData.client_cert_fingerprint_sha256
                                 ? "mTLS " + modelData.client_cert_fingerprint_sha256.substring(0, 17) + "…"
                                 : (modelData.device_id || "").substring(0, 18) + "..."
-                            font.pixelSize: Theme.fontSizeSmall - 3
+                            font.pixelSize: Theme.fontSizeSmall
                             color: Theme.surfaceVariantText
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
                         }
                     }
 
-                    Rectangle {
-                        width: Theme.iconSize
-                        height: Theme.iconSize
-                        radius: width / 2
-                        color: Theme.withAlpha(Theme.error, 0.12)
-
-                        DIcon {
-                            anchors.centerIn: parent
-                            name: "delete"
-                            size: Theme.iconSizeSmall
-                            color: Theme.error
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: MConnectService.revokeDevice(modelData.device_id)
-                        }
+                    DActionButton {
+                        iconName: "delete"
+                        iconSize: Theme.iconSize
+                        iconColor: Theme.error
+                        buttonSize: Theme.minimumTouchTargetSize
+                        stateLayerInset: Theme.spacingS
+                        tooltipText: "Revoke device"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: MConnectService.revokeDevice(modelData.device_id)
                     }
                 }
             }
@@ -134,57 +119,24 @@ Rectangle {
             Layout.fillWidth: true
             spacing: Theme.spacingS
 
-            Rectangle {
+            DButton {
                 Layout.fillWidth: true
-                height: root.actionHeight
-                radius: Theme.cornerRadius
-                color: Theme.withAlpha(Theme.primary, 0.15)
-                border.color: Theme.withAlpha(Theme.primary, 0.3)
-                border.width: 1
-
-                RowLayout {
-                    anchors.centerIn: parent
-                    spacing: Theme.spacingXS
-
-                    DIcon {
-                        name: "qr_code_2"
-                        size: Theme.iconSizeSmall
-                        color: Theme.primary
-                    }
-
-                    StyledText {
-                        text: "Pair New Phone"
-                        font.pixelSize: Theme.fontSizeSmall
-                        font.weight: Font.DemiBold
-                        color: Theme.primary
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.startPairing(60)
-                }
+                buttonHeight: Theme.buttonHeightS
+                iconName: "qr_code_2"
+                iconSize: Theme.iconSizeSmall
+                text: "Pair New Phone"
+                onClicked: MConnectService.startPairing(60)
             }
 
-            Rectangle {
-                width: root.actionHeight
-                height: root.actionHeight
-                radius: Theme.cornerRadius
-                color: Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "restart_alt"
-                    size: Theme.iconSizeSmall
-                    color: Theme.surfaceVariantText
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.restartDaemon()
-                }
+            DActionButton {
+                iconName: "restart_alt"
+                iconSize: Theme.iconSize
+                iconColor: Theme.surfaceText
+                buttonSize: Theme.minimumTouchTargetSize
+                stateLayerInset: Theme.spacingS
+                tooltipText: "Restart mconnect service"
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: MConnectService.restartDaemon()
             }
         }
     }

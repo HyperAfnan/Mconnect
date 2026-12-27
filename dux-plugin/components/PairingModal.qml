@@ -8,15 +8,16 @@ import "../services"
 Rectangle {
     id: root
     width: parent ? parent.width : 340
-    implicitHeight: col.implicitHeight + (Theme.spacingM * 2)
+    implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
-    color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.95)
+    color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
     border.color: Theme.primary
     border.width: 1
 
     property int remainingSecs: 60
     readonly property real qrBoxSize: Theme.spacingXL * 7 + Theme.spacingM
     readonly property real qrImageSize: qrBoxSize - Theme.spacingM
+    readonly property color chipColor: Theme.foregroundColor(Theme.chipSurfaceNested, Theme.isFloatingWindow(root))
 
     Timer {
         id: countdownTimer
@@ -56,7 +57,7 @@ Rectangle {
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: Theme.spacingM
+        anchors.margins: Theme.spacingL
         spacing: Theme.spacingS
 
         RowLayout {
@@ -70,30 +71,21 @@ Rectangle {
                 Layout.fillWidth: true
             }
 
-            Rectangle {
-                width: Theme.iconSize
-                height: Theme.iconSize
-                radius: width / 2
-                color: Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "close"
-                    size: Theme.iconSizeSmall
-                    color: Theme.surfaceText
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: MConnectService.cancelPairing()
-                }
+            DActionButton {
+                iconName: "close"
+                iconSize: Theme.iconSize
+                iconColor: Theme.surfaceText
+                buttonSize: Theme.minimumTouchTargetSize
+                stateLayerInset: Theme.spacingS
+                tooltipText: "Cancel pairing"
+                Layout.alignment: Qt.AlignVCenter
+                onClicked: MConnectService.cancelPairing()
             }
         }
 
         StyledText {
             text: "Open MConnect on your phone, tap 'Scan QR Code', and point the camera here."
-            font.pixelSize: Theme.fontSizeSmall - 1
+            font.pixelSize: Theme.fontSizeSmall
             color: Theme.surfaceVariantText
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
@@ -105,8 +97,8 @@ Rectangle {
             width: root.qrBoxSize
             height: root.qrBoxSize
             radius: Theme.cornerRadius
-            color: Theme.surface
-            border.color: Theme.withAlpha(Theme.outline, 0.3)
+            color: root.chipColor
+            border.color: Theme.outlineMedium
             border.width: 1
 
             Image {
@@ -129,7 +121,7 @@ Rectangle {
                         to: 360
                         duration: 1000
                         loops: Animation.Infinite
-                        running: MConnectService.isPairing && !MConnectService.qrImageReady
+                        running: MConnectService.isPairing && !MConnectService.qrImageReady && !Theme.reduceMotion
                     }
                 }
             }
@@ -155,26 +147,12 @@ Rectangle {
         }
 
         // Cancel Button
-        Rectangle {
+        DButton {
             Layout.fillWidth: true
-            height: Theme.iconSizeLarge
-            radius: Theme.cornerRadius
-            color: Theme.withAlpha(Theme.surface, 0.6)
-            border.color: Theme.withAlpha(Theme.outline, 0.2)
-
-            StyledText {
-                anchors.centerIn: parent
-                text: "Cancel"
-                font.pixelSize: Theme.fontSizeSmall
-                font.weight: Font.Medium
-                color: Theme.surfaceText
-            }
-
-            MouseArea {
-                anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
-                onClicked: MConnectService.cancelPairing()
-            }
+            buttonHeight: Theme.buttonHeightS
+            variant: "outlined"
+            text: "Cancel"
+            onClicked: MConnectService.cancelPairing()
         }
     }
 }

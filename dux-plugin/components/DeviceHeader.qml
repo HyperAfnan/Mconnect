@@ -8,19 +8,20 @@ import "../services"
 Rectangle {
     id: root
     width: parent ? parent.width : 340
-    implicitHeight: layout.implicitHeight + (Theme.spacingM * 2)
+    implicitHeight: layout.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
-    color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.5)
-    border.color: Theme.withAlpha(Theme.outline, 0.2)
+    color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
+    border.color: Theme.outlineMedium
     border.width: 1
 
     readonly property bool isConnected: MConnectService.connected
     readonly property bool isRunning: MConnectService.daemonRunning
+    readonly property color chipColor: Theme.foregroundColor(Theme.chipSurfaceNested, Theme.isFloatingWindow(root))
 
     ColumnLayout {
         id: layout
         anchors.fill: parent
-        anchors.margins: Theme.spacingM
+        anchors.margins: Theme.spacingL
         spacing: Theme.spacingS
 
         RowLayout {
@@ -32,15 +33,15 @@ Rectangle {
                 width: Theme.iconSizeLarge + Theme.spacingM
                 height: Theme.iconSizeLarge + Theme.spacingM
                 radius: Theme.cornerRadius
-                color: isConnected ? Theme.withAlpha(Theme.success, 0.15) : (isRunning ? Theme.withAlpha(Theme.primary, 0.15) : Theme.withAlpha(Theme.error, 0.15))
-                border.color: isConnected ? Theme.withAlpha(Theme.success, 0.3) : Theme.withAlpha(Theme.outline, 0.2)
+                color: isConnected ? Theme.primaryContainer : root.chipColor
+                border.color: isConnected ? Theme.primary : Theme.outlineMedium
                 border.width: 1
 
                 DIcon {
                     anchors.centerIn: parent
-                    name: isConnected ? "phonelink" : (isRunning ? "phonelink_off" : "error")
+                    name: isConnected ? "phonelink" : "phonelink_off"
                     size: Theme.iconSize
-                    color: isConnected ? Theme.success : (isRunning ? Theme.primary : Theme.error)
+                    color: isConnected ? Theme.accentOnPrimaryContainer : Theme.surfaceVariantText
                 }
             }
 
@@ -65,13 +66,15 @@ Rectangle {
                         width: Theme.spacingS
                         height: Theme.spacingS
                         radius: Theme.cornerRadius
-                        color: isConnected ? Theme.success : (isRunning ? Theme.surfaceVariantText : Theme.error)
+                        color: isConnected ? Theme.primary : Theme.surfaceVariantText
                     }
 
                     StyledText {
                         text: isConnected ? ("Connected • " + MConnectService.clientIp) : (isRunning ? ("Listening on port " + MConnectService.port) : "mconnect.service stopped")
                         font.pixelSize: Theme.fontSizeSmall
                         color: Theme.surfaceVariantText
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
                     }
                 }
             }

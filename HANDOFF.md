@@ -1,11 +1,96 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Fixed all DMS plugin review findings in working tree; uncommitted, pending user review)
+2026-12-27 (Accessibility/layout pass: scrollable popout, 48px targets, DBadge, unified padding; uncommitted, pending user review)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## ♿ Session 2026-12-27 — Accessibility and Layout Fixes (uncommitted)
+
+**Current State:**
+- Popout scrolls inside a 420px-wide window; cards and rows use DMS accessibility metrics; fixed 20px badges are replaced by `DBadge`; DActionButtons expose 48px hit areas with tooltips; text sizes are at least `Theme.fontSizeSmall`; long text elides; option rows wrap; bar toggle buttons are keyboard/screen-reader accessible; QR spinner respects `Theme.reduceMotion`. Changes uncommitted.
+
+**Recent Changes:**
+- `dux-plugin/MConnectWidget.qml`: `popoutWidth: 420`; popout content wrapped in clipped `DFlickable` sized from `root.popoutHeight - popout.headerHeight - popout.detailsHeight - Theme.spacingXL`; `BarToggleButton` adds `activeFocusOnTab`, focus border, `Accessible.role/name/description/onPressAction` and Return/Enter/Space handling.
+- `dux-plugin/components/HardwareStatusCard.qml`: row height formula (`max(buttonHeightS + spacingM*2, listItemHeight + densityStepM)` = 64 default), card padding 16, row horizontal padding 16, nested vertical padding 12, DButton height `Theme.buttonHeightS`, `DBadge` status pills, `Flow` wrapping option/preset rows, 48px DActionButton for screen options, all sub-12px text moved to `Theme.fontSizeSmall`, row labels elide.
+- `dux-plugin/components/{DeviceHeader,PendingPairingCard,PairedDevicesSheet,PairingModal,ErrorBanner}.qml`: card padding 16; DeviceHeader subtitle and device fingerprint get `Layout.fillWidth` + elide; two-line device rows use `listItemTwoLineHeight` (72 default); all DActionButtons use `Theme.minimumTouchTargetSize`, `stateLayerInset`, `iconSize`, and descriptive `tooltipText`; DButtons use `Theme.buttonHeightS`; PairingModal QR spinner is gated on `!Theme.reduceMotion`; error body uses `Theme.fontSizeSmall`.
+
+**Verified:**
+- Static audit: no `fontSizeSmall -`, `badgeHeight`, `badgePadding`, `buttonHeight: Theme.buttonHeightXS`, or `buttonSize: Theme.iconSize` in components; every DActionButton has a tooltip; popout content is inside a clipped DFlickable.
+- Verified DMS tokens/components exist: `Theme.minimumTouchTargetSize`, `Theme.iconButtonSize`, `Theme.buttonHeightS`, `Theme.listItemHeight`, `Theme.listItemTwoLineHeight`, `Theme.densityStepM`, and `DBadge` from `qs.DCommon.Widgets`.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0; `jq` JSON validation passed; registry `generate.py --validate`: Validation successful; `git diff --check` passed in both repos.
+- Runtime DMS smoke not run: local `~/.config/dms/plugins/mconnect` symlink points at `/home/afnan/Projects/bhang-bhosda/dux-plugin`, so this checkout was not loaded by DMS.
+
+**Next Steps:**
+1. Review uncommitted working-tree diffs in both repos.
+2. Test in DMS at 768p height, `fontScale` 1.5+, multiple paired devices, expanded Screen Share options, Tab/Enter keyboard navigation, screen-reader names and reduced-motion mode.
+
+**Decisions & Rationales:**
+- Adopted DMS metrics (`minimumTouchTargetSize` 48, `buttonHeightS` 40, `listItemHeight` 56, `listItemTwoLineHeight` 72, spacingL 16/spacingM 12) instead of ad-hoc sizing.
+- Used `stateLayerInset: Theme.spacingS` on DActionButton so the 48px hit area keeps a compact visual hover circle.
+- Used `Flow` for option/preset rows to avoid clipping at larger font scales and narrower widths.
+- Used `DBadge` for dynamic text-metric height and `Accessible.StaticText` semantics.
+
+**Known Issues & Blockers:**
+- Pending user visual/keyboard review; runtime DMS smoke not run against this checkout.
+
+## 🎨 Session 2026-12-27 — Redesigned MConnect Popout/Control Center Theme Colors (uncommitted)
+
+**Current State:**
+- Popout and Control Center detail components now follow theme surface, button and selection roles instead of fixed success/error traffic-light fills. Bar pill remains on widget color tokens. Changes uncommitted.
+
+**Recent Changes:**
+- `dux-plugin/components/{DeviceHeader,ErrorBanner,HardwareStatusCard,PairedDevicesSheet,PairingModal,PendingPairingCard}.qml`: moved cards to `Theme.foregroundColor(Theme.cardSurface, ...)` + `Theme.outlineMedium`; rows/chips to `chipSurface`/`chipSurfaceNested`; removed `Theme.success` and custom success/error/warning row fills; mapped active states to `primary`/`primaryContainer`/`onPrimaryContainer`/`accentOnPrimaryContainer`, warnings to `warning`/`warningHover`, errors/danger to `error`/`errorHover`/`errorContainer`/`onErrorContainer`.
+- Replaced hand-rolled buttons/chips with `DButton` (filled/tonal/outlined, `danger` on recording Stop) and `DActionButton` (refresh, delete, close, restart, screen tune); option/preset chips use `DButton` tonal/outlined; pairing modal Cancel DButton outlined; pairing prompt Accept filled / Reject outlined.
+- Removed obsolete custom sizing properties (`actionHeight`, `actionPadding`, `compactPadding`) where buttons now use Theme button height tokens.
+
+**Verified:**
+- Static grep: no `Theme.success`, `#ffffff`, or `withAlpha(Theme.success/error/warning/primary/surface)` remains in `dux-plugin/components`; remaining `withAlpha` uses are only widget-token hovers/alpha in `MConnectWidget.qml`.
+- Verified DMS 2.3-beta defines `cardSurface`, `chipSurface`, `chipSurfaceNested`, `primaryContainer`, `onPrimaryContainer`, `accentOnPrimaryContainer`, `errorContainer`, `onErrorContainer`, `warningHover`, `errorHover`, `primaryHover`, `outlineMedium`, `foregroundColor`, `isFloatingWindow`; `DButton`, `DActionButton`, `StateLayer` exist in `qs.DCommon.Widgets`.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0; `jq` JSON validation passed; registry `generate.py --validate`: Validation successful; `git diff --check` passed in both repos.
+- Runtime DMS smoke not run: local `~/.config/dms/plugins/mconnect` symlink points at `/home/afnan/Projects/bhang-bhosda/dux-plugin`, so this checkout was not loaded by DMS.
+
+**Next Steps:**
+1. Review uncommitted diffs in both repos.
+2. Test in DMS against light/dark/custom themes and surface/button settings (point symlink at MConnect/dux-plugin first).
+
+**Decisions & Rationales:**
+- Removed `Theme.success` entirely because it resolves to fixed `#4CAF50` rather than theme JSON.
+- Used `cardSurface`/`chipSurface`/`chipSurfaceNested` with `foregroundColor` to honor surface overrides and popup opacity.
+- Kept warning/error only for real alert states: pairing attention, busy/awaiting, errors, recording danger, destructive delete/revoke.
+- Used DButton/DActionButton to inherit button color mode, hover/press/disabled state layers, and contrast roles.
+
+**Known Issues & Blockers:**
+- Pending user visual review; runtime DMS smoke not run.
+
+## 🎨 Session 2026-12-27 — Aligned Bar Widget Colors with User Widget Settings (uncommitted)
+
+**Current State:**
+- Bar pill icons, status dots, active toggle buttons and device label now follow DMS Widget colors settings via widget tokens. DMS minimum raised to >=2.2.0 for active widget tokens. Changes left uncommitted.
+
+**Recent Changes:**
+- `dux-plugin/MConnectWidget.qml`: replaced `Theme.success` in bar pill/BarToggleButton on-states with `Theme.widgetActiveIconColor`; connected device label uses `Theme.widgetActiveTextColor`; kept `Theme.warning` for pairing attention and `Theme.error` for CLI errors/recording danger.
+- `dux-plugin/{plugin.json,hyperafnan-mconnect.json}`, registry `plugins/hyperafnan-mconnect.json`, `dux-plugin/README.md`, `docs/dux-plugin.md`: bumped `requires_dms` from `>=2.0.0` to `>=2.2.0` because widget active color tokens are DMS 2.2+.
+
+**Verified:**
+- DMS `Theme.qml` defines `widgetActiveIconColor` and `widgetActiveTextColor`; `MConnectWidget.qml` has no `Theme.success` left.
+- `jq .` validated all three JSON files; registry `generate.py --validate`: Validation successful.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0.
+- `git diff --check` passed in both repos.
+- Runtime DMS smoke not run because local symlink points to `/home/afnan/Projects/bhang-bhosda/dux-plugin` and reports disabled.
+
+**Next Steps:**
+1. Review uncommitted working-tree diffs in both repos.
+2. Reload/test in DMS if desired (point symlink at MConnect/dux-plugin first), then approve committing/pushing.
+
+**Decisions & Rationales:**
+- Raised requires_dms to >=2.2.0 instead of using an active-token fallback, per the DMS plugin guide for the 2.2 widget active tokens.
+- Kept warning/error for alerts per the DMS widget color guidance.
+
+**Known Issues & Blockers:**
+- Pending user review; runtime DMS smoke test not run against this checkout.
 
 ## 🛠️ Session 2026-12-27 — Fixed DMS Plugin Review Findings (uncommitted)
 

@@ -7,7 +7,7 @@
 | **Verified against** | `123bec2`, 2026-12-26 |
 | **Source of truth** | `dux-plugin/`, `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json`, `~/.config/dms/plugins/mconnect` |
 
-The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.0.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView`, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
+The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.2.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView`, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
 
 ---
 
@@ -232,7 +232,7 @@ PluginComponent {
   ],
   "component": "./MConnectWidget.qml",
   "settings": "./MConnectSettings.qml",
-  "requires_dms": ">=2.0.0",
+  "requires_dms": ">=2.2.0",
   "dependencies": [
     "mconnect",
     "systemd"
@@ -262,7 +262,7 @@ Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.j
     "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
     "dependencies": ["mconnect", "systemd"],
     "compositors": ["any"],
-    "requires_dms": ">=2.0.0",
+    "requires_dms": ">=2.2.0",
     "distro": ["arch", "any"],
     "screenshot": "https://raw.githubusercontent.com/HyperAfnan/Mconnect/main/docs/assets/dms-expanded-dark.png"
 }

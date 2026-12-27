@@ -8,18 +8,17 @@ import "../services"
 Rectangle {
     id: root
     width: parent ? parent.width : 340
-    implicitHeight: col.implicitHeight + (Theme.spacingM * 2)
+    implicitHeight: col.implicitHeight + (Theme.spacingL * 2)
     radius: Theme.cornerRadius
-    color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
-    border.color: Theme.withAlpha(Theme.outline, 0.15)
+    color: Theme.foregroundColor(Theme.cardSurface, Theme.isFloatingWindow(root))
+    border.color: Theme.outlineMedium
     border.width: 1
 
-    readonly property real rowHeight: Theme.fieldHeight
-    readonly property real badgeHeight: Theme.spacingL + Theme.spacingXS
-    readonly property real actionHeight: Theme.iconSize
-    readonly property real badgePadding: Theme.spacingM
-    readonly property real actionPadding: Theme.spacingM + Theme.spacingXS / 2
-    readonly property real compactPadding: Theme.spacingS + Theme.spacingXS / 2
+    readonly property real rowHeight: Math.max(Theme.buttonHeightS + Theme.spacingM * 2, Theme.listItemHeight + Theme.densityStepM)
+    readonly property color rowColor: Theme.foregroundColor(Theme.chipSurface, Theme.isFloatingWindow(root))
+    readonly property color chipColor: Theme.foregroundColor(Theme.chipSurfaceNested, Theme.isFloatingWindow(root))
+    readonly property color activeBadgeColor: Theme.primaryContainer
+    readonly property color activeBadgeTextColor: Theme.onPrimaryContainer
 
     function formatCameraBadge(res) {
         const raw = (res || "").trim();
@@ -34,13 +33,13 @@ Rectangle {
     ColumnLayout {
         id: col
         anchors.fill: parent
-        anchors.margins: Theme.spacingM
+        anchors.margins: Theme.spacingL
         spacing: Theme.spacingS
 
         // Title
         StyledText {
             text: "PERIPHERAL INTEGRATIONS"
-            font.pixelSize: Theme.fontSizeSmall - 1
+            font.pixelSize: Theme.fontSizeSmall
             font.weight: Font.Bold
             color: Theme.surfaceVariantText
             Layout.fillWidth: true
@@ -51,20 +50,20 @@ Rectangle {
             Layout.fillWidth: true
             height: root.rowHeight
             radius: Theme.cornerRadius
-            color: MConnectService.cameraActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
-            border.color: MConnectService.cameraActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
+            color: root.rowColor
+            border.color: MConnectService.cameraActive ? Theme.primary : Theme.outlineMedium
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spacingM
-                anchors.rightMargin: Theme.spacingM
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
                 spacing: Theme.spacingS
 
                 DIcon {
                     name: MConnectService.cameraActive ? "videocam" : "videocam_off"
                     size: Theme.iconSizeSmall
-                    color: MConnectService.cameraActive ? Theme.success : Theme.surfaceVariantText
+                    color: MConnectService.cameraActive ? Theme.primary : Theme.surfaceVariantText
                 }
 
                 StyledText {
@@ -72,48 +71,25 @@ Rectangle {
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.Medium
                     color: Theme.surfaceText
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    radius: Theme.cornerRadius
-                    color: MConnectService.cameraActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: camText.implicitWidth + root.badgePadding
-                    implicitHeight: root.badgeHeight
-
-                    StyledText {
-                        id: camText
-                        anchors.centerIn: parent
-                        text: MConnectService.cameraActive ? root.formatCameraBadge(MConnectService.cameraResolution) : "STANDBY"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.cameraActive ? Theme.surface : Theme.surfaceVariantText
-                    }
+                DBadge {
+                    text: MConnectService.cameraActive ? root.formatCameraBadge(MConnectService.cameraResolution) : "STANDBY"
+                    color: MConnectService.cameraActive ? root.activeBadgeColor : root.chipColor
+                    textColor: MConnectService.cameraActive ? root.activeBadgeTextColor : Theme.surfaceVariantText
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
-                Rectangle {
+                DButton {
                     visible: MConnectService.connected || MConnectService.cameraActive
-                    radius: Theme.cornerRadius
-                    color: MConnectService.cameraActive
-                        ? Theme.withAlpha(Theme.error, 0.16)
-                        : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: camActionText.implicitWidth + root.actionPadding
-                    implicitHeight: root.actionHeight
-
-                    StyledText {
-                        id: camActionText
-                        anchors.centerIn: parent
-                        text: MConnectService.cameraActive ? "Stop" : "Start"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.cameraActive ? Theme.error : Theme.primary
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: MConnectService.toggleCamera()
-                    }
+                    buttonHeight: Theme.buttonHeightS
+                    minimumWidth: 0
+                    variant: MConnectService.cameraActive ? "outlined" : "tonal"
+                    text: MConnectService.cameraActive ? "Stop" : "Start"
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: MConnectService.toggleCamera()
                 }
             }
         }
@@ -123,20 +99,20 @@ Rectangle {
             Layout.fillWidth: true
             height: root.rowHeight
             radius: Theme.cornerRadius
-            color: MConnectService.micActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
-            border.color: MConnectService.micActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
+            color: root.rowColor
+            border.color: MConnectService.micActive ? Theme.primary : Theme.outlineMedium
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spacingM
-                anchors.rightMargin: Theme.spacingM
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
                 spacing: Theme.spacingS
 
                 DIcon {
                     name: MConnectService.micActive ? "mic" : "mic_off"
                     size: Theme.iconSizeSmall
-                    color: MConnectService.micActive ? Theme.success : Theme.surfaceVariantText
+                    color: MConnectService.micActive ? Theme.primary : Theme.surfaceVariantText
                 }
 
                 StyledText {
@@ -144,48 +120,25 @@ Rectangle {
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.Medium
                     color: Theme.surfaceText
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    radius: Theme.cornerRadius
-                    color: MConnectService.micActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: micText.implicitWidth + root.badgePadding
-                    implicitHeight: root.badgeHeight
-
-                    StyledText {
-                        id: micText
-                        anchors.centerIn: parent
-                        text: MConnectService.micActive ? "ACTIVE" : "OFF"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.micActive ? Theme.surface : Theme.surfaceVariantText
-                    }
+                DBadge {
+                    text: MConnectService.micActive ? "ACTIVE" : "OFF"
+                    color: MConnectService.micActive ? root.activeBadgeColor : root.chipColor
+                    textColor: MConnectService.micActive ? root.activeBadgeTextColor : Theme.surfaceVariantText
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
-                Rectangle {
+                DButton {
                     visible: MConnectService.connected || MConnectService.micActive
-                    radius: Theme.cornerRadius
-                    color: MConnectService.micActive
-                        ? Theme.withAlpha(Theme.error, 0.16)
-                        : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: micActionText.implicitWidth + root.actionPadding
-                    implicitHeight: root.actionHeight
-
-                    StyledText {
-                        id: micActionText
-                        anchors.centerIn: parent
-                        text: MConnectService.micActive ? "Stop" : "Start"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.micActive ? Theme.error : Theme.primary
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: MConnectService.toggleMic()
-                    }
+                    buttonHeight: Theme.buttonHeightS
+                    minimumWidth: 0
+                    variant: MConnectService.micActive ? "outlined" : "tonal"
+                    text: MConnectService.micActive ? "Stop" : "Start"
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: MConnectService.toggleMic()
                 }
             }
         }
@@ -193,24 +146,23 @@ Rectangle {
         // Wireless Audio Bridge Row
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: abCol.implicitHeight + (Theme.spacingS * 2)
+            implicitHeight: abCol.implicitHeight + (Theme.spacingM * 2)
             radius: Theme.cornerRadius
-            color: MConnectService.audioBridgeActive
-                ? Theme.withAlpha(Theme.success, 0.12)
-                : (MConnectService.audioBridgeStatus === "awaiting_projection"
-                    ? Theme.withAlpha(Theme.warning, 0.10)
-                    : Theme.withAlpha(Theme.surface, 0.4))
+            color: root.rowColor
             border.color: MConnectService.audioBridgeActive
-                ? Theme.withAlpha(Theme.success, 0.3)
+                ? Theme.primary
                 : (MConnectService.audioBridgeStatus === "awaiting_projection"
-                    ? Theme.withAlpha(Theme.warning, 0.3)
-                    : "transparent")
+                    ? Theme.warning
+                    : Theme.outlineMedium)
             border.width: 1
 
             ColumnLayout {
                 id: abCol
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
+                anchors.topMargin: Theme.spacingM
+                anchors.bottomMargin: Theme.spacingM
                 spacing: Theme.spacingS
 
                 RowLayout {
@@ -221,7 +173,7 @@ Rectangle {
                         name: MConnectService.audioBridgeActive ? "headset" : "headphones"
                         size: Theme.iconSizeSmall
                         color: MConnectService.audioBridgeActive
-                            ? Theme.success
+                            ? Theme.primary
                             : (MConnectService.audioBridgeStatus === "awaiting_projection"
                                 ? Theme.warning
                                 : Theme.surfaceVariantText)
@@ -232,145 +184,75 @@ Rectangle {
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.Medium
                         color: Theme.surfaceText
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
+                    DBadge {
+                        text: {
+                            if (MConnectService.audioBridgeDirection === "pc_to_phone") return "PC → PHONE";
+                            if (MConnectService.audioBridgeDirection === "phone_to_pc") return "PHONE → PC";
+                            if (MConnectService.audioBridgeStatus === "awaiting_projection") return "NEEDS PERM";
+                            return "IDLE";
+                        }
                         color: MConnectService.audioBridgeActive
-                            ? Theme.success
+                            ? root.activeBadgeColor
+                            : (MConnectService.audioBridgeStatus === "awaiting_projection"
+                                ? Theme.warningHover
+                                : root.chipColor)
+                        textColor: MConnectService.audioBridgeActive
+                            ? root.activeBadgeTextColor
                             : (MConnectService.audioBridgeStatus === "awaiting_projection"
                                 ? Theme.warning
-                                : Theme.withAlpha(Theme.surfaceVariantText, 0.2))
-                        implicitWidth: abBadgeText.implicitWidth + root.badgePadding
-                        implicitHeight: root.badgeHeight
-
-                        StyledText {
-                            id: abBadgeText
-                            anchors.centerIn: parent
-                            text: {
-                                if (MConnectService.audioBridgeDirection === "pc_to_phone") return "PC → PHONE";
-                                if (MConnectService.audioBridgeDirection === "phone_to_pc") return "PHONE → PC";
-                                if (MConnectService.audioBridgeStatus === "awaiting_projection") return "NEEDS PERM";
-                                return "IDLE";
-                            }
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: (MConnectService.audioBridgeActive || MConnectService.audioBridgeStatus === "awaiting_projection")
-                                ? Theme.surface
-                                : Theme.surfaceVariantText
-                        }
+                                : Theme.surfaceVariantText)
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
-                    Rectangle {
+                    DButton {
                         visible: MConnectService.connected || MConnectService.audioBridgeActive
-                        radius: Theme.cornerRadius
-                        color: MConnectService.audioBridgeActive
-                            ? Theme.withAlpha(Theme.error, 0.16)
-                            : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: abActionText.implicitWidth + root.actionPadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: abActionText
-                            anchors.centerIn: parent
-                            text: MConnectService.audioBridgeActive ? "Stop" : "Start"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: MConnectService.audioBridgeActive ? Theme.error : Theme.primary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: MConnectService.toggleAudioBridge()
-                        }
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.audioBridgeActive ? "outlined" : "tonal"
+                        text: MConnectService.audioBridgeActive ? "Stop" : "Start"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: MConnectService.toggleAudioBridge()
                     }
                 }
 
-                RowLayout {
+                Flow {
                     visible: MConnectService.connected || MConnectService.audioBridgeActive
                     Layout.fillWidth: true
+                    Layout.preferredHeight: childrenRect.height
                     spacing: Theme.spacingS
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
-                        color: MConnectService.audioBridgeDirection === "pc_to_phone"
-                            ? Theme.withAlpha(Theme.success, 0.22)
-                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: p2phText.implicitWidth + root.badgePadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: p2phText
-                            anchors.centerIn: parent
-                            text: "PC → Phone"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Medium
-                            color: MConnectService.audioBridgeDirection === "pc_to_phone" ? Theme.success : Theme.surfaceText
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (MConnectService.audioBridgeDirection === "pc_to_phone") MConnectService.stopAudioBridge();
-                                else MConnectService.startAudioBridgePcToPhone();
-                            }
+                    DButton {
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.audioBridgeDirection === "pc_to_phone" ? "tonal" : "outlined"
+                        text: "PC → Phone"
+                        onClicked: {
+                            if (MConnectService.audioBridgeDirection === "pc_to_phone") MConnectService.stopAudioBridge();
+                            else MConnectService.startAudioBridgePcToPhone();
                         }
                     }
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
-                        color: MConnectService.audioBridgeDirection === "phone_to_pc"
-                            ? Theme.withAlpha(Theme.success, 0.22)
-                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: ph2pText.implicitWidth + root.badgePadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: ph2pText
-                            anchors.centerIn: parent
-                            text: "Phone → PC"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Medium
-                            color: MConnectService.audioBridgeDirection === "phone_to_pc" ? Theme.success : Theme.surfaceText
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (MConnectService.audioBridgeDirection === "phone_to_pc") MConnectService.stopAudioBridge();
-                                else MConnectService.startAudioBridgePhoneToPc();
-                            }
+                    DButton {
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.audioBridgeDirection === "phone_to_pc" ? "tonal" : "outlined"
+                        text: "Phone → PC"
+                        onClicked: {
+                            if (MConnectService.audioBridgeDirection === "phone_to_pc") MConnectService.stopAudioBridge();
+                            else MConnectService.startAudioBridgePhoneToPc();
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
-
-                    Rectangle {
-                        radius: Theme.cornerRadius
-                        color: MConnectService.audioBridgeAutoEnabled
-                            ? Theme.withAlpha(Theme.primary, 0.18)
-                            : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: abAutoText.implicitWidth + root.badgePadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: abAutoText
-                            anchors.centerIn: parent
-                            text: MConnectService.audioBridgeAutoEnabled ? "Auto: ON" : "Auto: OFF"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Medium
-                            color: MConnectService.audioBridgeAutoEnabled ? Theme.primary : Theme.surfaceVariantText
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: MConnectService.toggleAudioBridgeAuto()
-                        }
+                    DButton {
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.audioBridgeAutoEnabled ? "tonal" : "outlined"
+                        text: MConnectService.audioBridgeAutoEnabled ? "Auto: ON" : "Auto: OFF"
+                        onClicked: MConnectService.toggleAudioBridgeAuto()
                     }
                 }
             }
@@ -382,14 +264,14 @@ Rectangle {
             Layout.fillWidth: true
             height: root.rowHeight
             radius: Theme.cornerRadius
-            color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
-            border.color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.35) : "transparent"
+            color: root.rowColor
+            border.color: MConnectService.recordingActive ? Theme.error : Theme.outlineMedium
             border.width: 1
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: Theme.spacingM
-                anchors.rightMargin: Theme.spacingM
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
                 spacing: Theme.spacingS
 
                 DIcon {
@@ -403,47 +285,25 @@ Rectangle {
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.Medium
                     color: Theme.surfaceText
+                    elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
-                Rectangle {
-                    radius: Theme.cornerRadius
-                    color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: recText.implicitWidth + root.badgePadding
-                    implicitHeight: root.badgeHeight
-
-                    StyledText {
-                        id: recText
-                        anchors.centerIn: parent
-                        text: MConnectService.recordingActive ? "REC" : "OFF"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.recordingActive ? Theme.surface : Theme.surfaceVariantText
-                    }
+                DBadge {
+                    text: MConnectService.recordingActive ? "REC" : "OFF"
+                    color: MConnectService.recordingActive ? Theme.errorHover : root.chipColor
+                    textColor: MConnectService.recordingActive ? Theme.error : Theme.surfaceVariantText
+                    Layout.alignment: Qt.AlignVCenter
                 }
 
-                Rectangle {
-                    radius: Theme.cornerRadius
-                    color: MConnectService.recordingActive
-                        ? Theme.withAlpha(Theme.error, 0.16)
-                        : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: recActionText.implicitWidth + root.actionPadding
-                    implicitHeight: root.actionHeight
-
-                    StyledText {
-                        id: recActionText
-                        anchors.centerIn: parent
-                        text: MConnectService.recordingActive ? "Stop" : "Start"
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        font.weight: Font.Bold
-                        color: MConnectService.recordingActive ? Theme.error : Theme.primary
-                    }
-
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: MConnectService.toggleRecord()
-                    }
+                DButton {
+                    buttonHeight: Theme.buttonHeightS
+                    minimumWidth: 0
+                    variant: MConnectService.recordingActive ? "outlined" : "tonal"
+                    danger: MConnectService.recordingActive
+                    text: MConnectService.recordingActive ? "Stop" : "Start"
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: MConnectService.toggleRecord()
                 }
             }
 
@@ -474,16 +334,21 @@ Rectangle {
             readonly property bool isErr: MConnectService.adbState === "error"
 
             Layout.fillWidth: true
-            implicitHeight: adbCol.implicitHeight + (Theme.spacingS * 2)
+            implicitHeight: adbCol.implicitHeight + (Theme.spacingM * 2)
             radius: Theme.cornerRadius
-            color: MConnectService.adbConnected ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
-            border.color: MConnectService.adbConnected ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
+            color: root.rowColor
+            border.color: MConnectService.adbConnected
+                ? Theme.primary
+                : (adbRow.isErr ? Theme.error : (adbRow.isBusy || adbRow.isWarn ? Theme.warning : Theme.outlineMedium))
             border.width: 1
 
             ColumnLayout {
                 id: adbCol
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
+                anchors.topMargin: Theme.spacingM
+                anchors.bottomMargin: Theme.spacingM
                 spacing: Theme.spacingXS
 
                 RowLayout {
@@ -494,9 +359,9 @@ Rectangle {
                         name: "developer_mode"
                         size: Theme.iconSizeSmall
                         color: {
-                            if (MConnectService.adbConnected) return Theme.success;
-                            if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
+                            if (MConnectService.adbConnected) return Theme.primary;
                             if (adbRow.isErr) return Theme.error;
+                            if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
                             return Theme.surfaceVariantText;
                         }
                     }
@@ -506,69 +371,48 @@ Rectangle {
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.Medium
                         color: Theme.surfaceText
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
+                    DBadge {
+                        text: {
+                            if (MConnectService.adbConnected) return "CONNECTED";
+                            if (MConnectService.adbState === "pairing") return "PAIRING";
+                            if (adbRow.isBusy) return "CONNECTING";
+                            if (MConnectService.adbState === "permission_required") return "SETUP";
+                            if (MConnectService.adbState === "pair_required") return "PAIR";
+                            if (adbRow.isErr) return "ERROR";
+                            return "OFF";
+                        }
                         color: {
-                            if (MConnectService.adbConnected) return Theme.success;
-                            if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
+                            if (MConnectService.adbConnected) return root.activeBadgeColor;
+                            if (adbRow.isErr) return Theme.errorHover;
+                            if (adbRow.isBusy || adbRow.isWarn) return Theme.warningHover;
+                            return root.chipColor;
+                        }
+                        textColor: {
+                            if (MConnectService.adbConnected) return root.activeBadgeTextColor;
                             if (adbRow.isErr) return Theme.error;
-                            return Theme.withAlpha(Theme.surfaceVariantText, 0.2);
+                            if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
+                            return Theme.surfaceVariantText;
                         }
-                        implicitWidth: adbBadgeText.implicitWidth + root.badgePadding
-                        implicitHeight: root.badgeHeight
-
-                        StyledText {
-                            id: adbBadgeText
-                            anchors.centerIn: parent
-                            text: {
-                                if (MConnectService.adbConnected) return "CONNECTED";
-                                if (MConnectService.adbState === "pairing") return "PAIRING";
-                                if (adbRow.isBusy) return "CONNECTING";
-                                if (MConnectService.adbState === "permission_required") return "SETUP";
-                                if (MConnectService.adbState === "pair_required") return "PAIR";
-                                if (adbRow.isErr) return "ERROR";
-                                return "OFF";
-                            }
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: (MConnectService.adbConnected || adbRow.isBusy || adbRow.isWarn || adbRow.isErr)
-                                ? Theme.surface
-                                : Theme.surfaceVariantText
-                        }
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
-                    Rectangle {
+                    DButton {
                         visible: MConnectService.connected
                         enabled: !adbRow.isBusy
-                        opacity: enabled ? 1.0 : 0.45
-                        radius: Theme.cornerRadius
-                        color: MConnectService.adbConnected
-                            ? Theme.withAlpha(Theme.error, 0.16)
-                            : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: adbActionText.implicitWidth + root.actionPadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: adbActionText
-                            anchors.centerIn: parent
-                            text: MConnectService.adbConnected ? "Disconnect" : "Connect"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: MConnectService.adbConnected ? Theme.error : Theme.primary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                if (MConnectService.adbConnected) {
-                                    MConnectService.disconnectWirelessAdb();
-                                } else {
-                                    MConnectService.connectWirelessAdb();
-                                }
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.adbConnected ? "outlined" : "tonal"
+                        text: MConnectService.adbConnected ? "Disconnect" : "Connect"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: {
+                            if (MConnectService.adbConnected) {
+                                MConnectService.disconnectWirelessAdb();
+                            } else {
+                                MConnectService.connectWirelessAdb();
                             }
                         }
                     }
@@ -579,7 +423,7 @@ Rectangle {
                         ? MConnectService.adbEndpoint.length > 0
                         : (MConnectService.adbMessage.length > 0 && MConnectService.adbState !== "disconnected")
                     text: MConnectService.adbConnected ? MConnectService.adbEndpoint : MConnectService.adbMessage
-                    font.pixelSize: Theme.fontSizeSmall - 2
+                    font.pixelSize: Theme.fontSizeSmall
                     color: Theme.surfaceVariantText
                     elide: Text.ElideRight
                     Layout.fillWidth: true
@@ -595,36 +439,21 @@ Rectangle {
                         placeholderText: "6-digit code"
                         maximumLength: 6
                         outlined: true
-                        font.pixelSize: Theme.fontSizeSmall - 1
+                        font.pixelSize: Theme.fontSizeSmall
                         Layout.fillWidth: true
                         implicitHeight: Theme.fieldHeight
                     }
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
+                    DButton {
                         enabled: /^\d{6}$/.test(adbPairInput.text) && !adbRow.isBusy
-                        opacity: enabled ? 1.0 : 0.45
-                        color: Theme.withAlpha(Theme.warning, 0.22)
-                        implicitWidth: adbPairBtnText.implicitWidth + root.actionPadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: adbPairBtnText
-                            anchors.centerIn: parent
-                            text: "Pair"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: Theme.warning
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            enabled: parent.enabled
-                            onClicked: {
-                                MConnectService.pairWirelessAdb(adbPairInput.text);
-                                adbPairInput.text = "";
-                            }
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: "filled"
+                        text: "Pair"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: {
+                            MConnectService.pairWirelessAdb(adbPairInput.text);
+                            adbPairInput.text = "";
                         }
                     }
                 }
@@ -636,9 +465,11 @@ Rectangle {
             id: screenRow
             Layout.fillWidth: true
             radius: Theme.cornerRadius
-            implicitHeight: screenCol.implicitHeight + (Theme.spacingS * 2)
-            color: MConnectService.screenShareActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
-            border.color: MConnectService.screenShareActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
+            implicitHeight: screenCol.implicitHeight + (Theme.spacingM * 2)
+            color: root.rowColor
+            border.color: MConnectService.screenShareActive
+                ? Theme.primary
+                : (screenRow.isErr ? Theme.error : (screenRow.isBusy ? Theme.warning : Theme.outlineMedium))
             border.width: 1
 
             readonly property bool isBusy: MConnectService.screenShareState === "connecting"
@@ -649,7 +480,10 @@ Rectangle {
             ColumnLayout {
                 id: screenCol
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
+                anchors.topMargin: Theme.spacingM
+                anchors.bottomMargin: Theme.spacingM
                 spacing: Theme.spacingXS
 
                 RowLayout {
@@ -660,9 +494,9 @@ Rectangle {
                         name: "screen_share"
                         size: Theme.iconSizeSmall
                         color: {
-                            if (MConnectService.screenShareActive) return Theme.success;
-                            if (screenRow.isBusy) return Theme.warning;
+                            if (MConnectService.screenShareActive) return Theme.primary;
                             if (screenRow.isErr) return Theme.error;
+                            if (screenRow.isBusy) return Theme.warning;
                             return Theme.surfaceVariantText;
                         }
                     }
@@ -672,90 +506,59 @@ Rectangle {
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.Medium
                         color: Theme.surfaceText
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
 
-                    Rectangle {
-                        radius: Theme.cornerRadius
+                    DBadge {
+                        text: {
+                            if (MConnectService.screenShareActive) return "LIVE";
+                            if (MConnectService.screenShareState === "connecting") return "STARTING";
+                            if (MConnectService.screenShareState === "stopping") return "STOPPING";
+                            if (screenRow.isErr) return "ERROR";
+                            return "OFF";
+                        }
                         color: {
-                            if (MConnectService.screenShareActive) return Theme.success;
-                            if (screenRow.isBusy) return Theme.warning;
+                            if (MConnectService.screenShareActive) return root.activeBadgeColor;
+                            if (screenRow.isErr) return Theme.errorHover;
+                            if (screenRow.isBusy) return Theme.warningHover;
+                            return root.chipColor;
+                        }
+                        textColor: {
+                            if (MConnectService.screenShareActive) return root.activeBadgeTextColor;
                             if (screenRow.isErr) return Theme.error;
-                            return Theme.withAlpha(Theme.surfaceVariantText, 0.2);
+                            if (screenRow.isBusy) return Theme.warning;
+                            return Theme.surfaceVariantText;
                         }
-                        implicitWidth: screenBadgeText.implicitWidth + root.badgePadding
-                        implicitHeight: root.badgeHeight
-
-                        StyledText {
-                            id: screenBadgeText
-                            anchors.centerIn: parent
-                            text: {
-                                if (MConnectService.screenShareActive) return "LIVE";
-                                if (MConnectService.screenShareState === "connecting") return "STARTING";
-                                if (MConnectService.screenShareState === "stopping") return "STOPPING";
-                                if (screenRow.isErr) return "ERROR";
-                                return "OFF";
-                            }
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: (MConnectService.screenShareActive || screenRow.isBusy || screenRow.isErr)
-                                ? Theme.surface
-                                : Theme.surfaceVariantText
-                        }
+                        Layout.alignment: Qt.AlignVCenter
                     }
 
-                    Rectangle {
+                    DActionButton {
                         visible: !MConnectService.screenShareActive && MConnectService.connected
-                        radius: Theme.cornerRadius
-                        color: screenRow.showOptions
-                            ? Theme.withAlpha(Theme.primary, 0.2)
-                            : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                        implicitWidth: root.actionHeight
-                        implicitHeight: root.actionHeight
-
-                        DIcon {
-                            anchors.centerIn: parent
-                            name: "tune"
-                            size: Theme.iconSizeSmall
-                            color: screenRow.showOptions ? Theme.primary : Theme.surfaceVariantText
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: screenRow.showOptions = !screenRow.showOptions
-                        }
+                        iconName: "tune"
+                        iconSize: Theme.iconSize
+                        iconColor: screenRow.showOptions ? Theme.primary : Theme.surfaceText
+                        backgroundColor: screenRow.showOptions ? Theme.primaryHover : "transparent"
+                        buttonSize: Theme.minimumTouchTargetSize
+                        stateLayerInset: Theme.spacingS
+                        tooltipText: "Screen share options"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: screenRow.showOptions = !screenRow.showOptions
                     }
 
-                    Rectangle {
+                    DButton {
                         visible: MConnectService.connected || MConnectService.screenShareActive
                         enabled: !screenRow.isBusy
-                        opacity: enabled ? 1.0 : 0.45
-                        radius: Theme.cornerRadius
-                        color: MConnectService.screenShareActive
-                            ? Theme.withAlpha(Theme.error, 0.16)
-                            : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: screenActionText.implicitWidth + root.actionPadding
-                        implicitHeight: root.actionHeight
-
-                        StyledText {
-                            id: screenActionText
-                            anchors.centerIn: parent
-                            text: MConnectService.screenShareActive ? "Stop" : "Start"
-                            font.pixelSize: Theme.fontSizeSmall - 2
-                            font.weight: Font.Bold
-                            color: MConnectService.screenShareActive ? Theme.error : Theme.primary
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            cursorShape: parent.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                            onClicked: {
-                                if (MConnectService.screenShareActive) {
-                                    MConnectService.stopScreenShare();
-                                } else {
-                                    MConnectService.startScreenShare();
-                                }
+                        buttonHeight: Theme.buttonHeightS
+                        minimumWidth: 0
+                        variant: MConnectService.screenShareActive ? "outlined" : "tonal"
+                        text: MConnectService.screenShareActive ? "Stop" : "Start"
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: {
+                            if (MConnectService.screenShareActive) {
+                                MConnectService.stopScreenShare();
+                            } else {
+                                MConnectService.startScreenShare();
                             }
                         }
                     }
@@ -766,16 +569,17 @@ Rectangle {
                         ? MConnectService.screenShareEndpoint.length > 0
                         : (MConnectService.screenShareMessage.length > 0 && MConnectService.screenShareState !== "idle")
                     text: MConnectService.screenShareActive ? MConnectService.screenShareEndpoint : MConnectService.screenShareMessage
-                    font.pixelSize: Theme.fontSizeSmall - 2
+                    font.pixelSize: Theme.fontSizeSmall
                     color: Theme.surfaceVariantText
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }
 
-                RowLayout {
+                Flow {
                     visible: screenRow.showOptions && !MConnectService.screenShareActive
                     Layout.fillWidth: true
-                    spacing: Theme.spacingXS
+                    Layout.preferredHeight: childrenRect.height
+                    spacing: Theme.spacingS
 
                     Repeater {
                         model: [
@@ -783,37 +587,21 @@ Rectangle {
                             { key: "balanced", label: "1280" },
                             { key: "native", label: "Native" }
                         ]
-                        delegate: Rectangle {
-                            radius: Theme.cornerRadius
-                            color: MConnectService.screenPreset === modelData.key
-                                ? Theme.withAlpha(Theme.primary, 0.24)
-                                : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                            implicitWidth: presetLbl.implicitWidth + root.compactPadding
-                            implicitHeight: root.badgeHeight
-
-                            StyledText {
-                                id: presetLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.pixelSize: Theme.fontSizeSmall - 2
-                                color: MConnectService.screenPreset === modelData.key ? Theme.primary : Theme.surfaceVariantText
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: MConnectService.screenPreset = modelData.key
-                            }
+                        delegate: DButton {
+                            buttonHeight: Theme.buttonHeightS
+                            minimumWidth: 0
+                            variant: MConnectService.screenPreset === modelData.key ? "tonal" : "outlined"
+                            text: modelData.label
+                            onClicked: MConnectService.screenPreset = modelData.key
                         }
                     }
-
-                    Item { Layout.fillWidth: true }
                 }
 
-                RowLayout {
+                Flow {
                     visible: screenRow.showOptions && !MConnectService.screenShareActive
                     Layout.fillWidth: true
-                    spacing: Theme.spacingXS
+                    Layout.preferredHeight: childrenRect.height
+                    spacing: Theme.spacingS
 
                     Repeater {
                         model: [
@@ -821,35 +609,18 @@ Rectangle {
                             { key: "off", label: "Screen Off", active: MConnectService.screenTurnOff },
                             { key: "virtual", label: "Virtual", active: MConnectService.screenNewDisplay }
                         ]
-                        delegate: Rectangle {
-                            radius: Theme.cornerRadius
-                            color: modelData.active
-                                ? Theme.withAlpha(Theme.success, 0.2)
-                                : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                            implicitWidth: optLbl.implicitWidth + root.compactPadding
-                            implicitHeight: root.badgeHeight
-
-                            StyledText {
-                                id: optLbl
-                                anchors.centerIn: parent
-                                text: modelData.label
-                                font.pixelSize: Theme.fontSizeSmall - 2
-                                color: modelData.active ? Theme.success : Theme.surfaceVariantText
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (modelData.key === "audio") MConnectService.screenAudio = !MConnectService.screenAudio;
-                                    else if (modelData.key === "off") MConnectService.screenTurnOff = !MConnectService.screenTurnOff;
-                                    else if (modelData.key === "virtual") MConnectService.screenNewDisplay = !MConnectService.screenNewDisplay;
-                                }
+                        delegate: DButton {
+                            buttonHeight: Theme.buttonHeightS
+                            minimumWidth: 0
+                            variant: modelData.active ? "tonal" : "outlined"
+                            text: modelData.label
+                            onClicked: {
+                                if (modelData.key === "audio") MConnectService.screenAudio = !MConnectService.screenAudio;
+                                else if (modelData.key === "off") MConnectService.screenTurnOff = !MConnectService.screenTurnOff;
+                                else if (modelData.key === "virtual") MConnectService.screenNewDisplay = !MConnectService.screenNewDisplay;
                             }
                         }
                     }
-
-                    Item { Layout.fillWidth: true }
                 }
             }
         }
@@ -858,13 +629,18 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             radius: Theme.cornerRadius
-            implicitHeight: clipCol.implicitHeight + (Theme.spacingS * 2)
-            color: Theme.withAlpha(Theme.surface, 0.4)
+            implicitHeight: clipCol.implicitHeight + (Theme.spacingM * 2)
+            color: root.rowColor
+            border.color: Theme.outlineMedium
+            border.width: 1
 
             ColumnLayout {
                 id: clipCol
                 anchors.fill: parent
-                anchors.margins: Theme.spacingS
+                anchors.leftMargin: Theme.spacingL
+                anchors.rightMargin: Theme.spacingL
+                anchors.topMargin: Theme.spacingM
+                anchors.bottomMargin: Theme.spacingM
                 spacing: Theme.spacingXS
 
                 RowLayout {
@@ -874,7 +650,7 @@ Rectangle {
                     DIcon {
                         name: "content_copy"
                         size: Theme.iconSizeSmall
-                        color: Theme.primary
+                        color: MConnectService.connected ? Theme.primary : Theme.surfaceVariantText
                     }
 
                     StyledText {
@@ -882,6 +658,7 @@ Rectangle {
                         font.pixelSize: Theme.fontSizeSmall
                         font.weight: Font.Medium
                         color: Theme.surfaceText
+                        elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
 
@@ -891,15 +668,17 @@ Rectangle {
                             if (MConnectService.lastClipboardSnippet.length > 0) return "Active";
                             return "Ready";
                         }
-                        font.pixelSize: Theme.fontSizeSmall - 2
-                        color: MConnectService.connected ? Theme.primary : Theme.surfaceVariantText
+                        font.pixelSize: Theme.fontSizeSmall
+                        color: MConnectService.connected && MConnectService.lastClipboardSnippet.length > 0
+                            ? Theme.primary
+                            : Theme.surfaceVariantText
                     }
                 }
 
                 StyledText {
                     visible: MConnectService.lastClipboardSnippet.length > 0
                     text: "\"" + MConnectService.lastClipboardSnippet + "\""
-                    font.pixelSize: Theme.fontSizeSmall - 1
+                    font.pixelSize: Theme.fontSizeSmall
                     font.italic: true
                     color: Theme.surfaceVariantText
                     elide: Text.ElideRight

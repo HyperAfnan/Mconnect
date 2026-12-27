@@ -9,7 +9,7 @@
     "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
     "dependencies": ["mconnect", "systemd"],
     "compositors": ["any"],
-    "requires_dms": ">=2.0.0",
+    "requires_dms": ">=2.2.0",
     "distro": ["arch", "any"],
     "screenshot": "https://raw.githubusercontent.com/HyperAfnan/Mconnect/main/docs/assets/dms-expanded-dark.png"
 }
