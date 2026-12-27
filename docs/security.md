@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Operators, security auditors, contributors |
 | **Status** | Implemented with Documented Scope |
-| **Verified against** | `bb72949`, 2026-12-26 |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
 | **Source of truth** | `linux/mconnect/src/{server,pairing,tls,identity,config}.rs`, `linux/mconnect/src/actions/{mod,clipboard,processes,discord}.rs`, `android/app/src/main/java/dev/desx/{pairing/PairingManager,connection/TlsPinningTrustManager,widget/WidgetActionReceiver}.kt` |
 
 This document defines the security architecture, implemented cryptographic controls, trust boundaries, threat model, and
@@ -32,8 +32,8 @@ operational recommendations for MConnect.
 | **Local LAN Passive Sniffer** | Inspects Wi-Fi / Ethernet packets | WebSocket (`:8765`) and camera ingest (`:8766`) run over TLS (`server.tls_enabled = true` by default; Android `usesCleartextTraffic="false"`). |
 | **Local LAN Active MITM** | Intercepts connection with rogue self-signed certificate | Android pins the daemon's SHA-256 certificate fingerprint (`TlsPinningTrustManager`) using constant-time `MessageDigest.isEqual()`; connections with missing or mismatched fingerprints are rejected. |
 | **Non-LAN / Public Endpoint** | Connects from outside private networks | When `server.allow_only_private_network = true` (default), `is_trusted_peer_ip()` drops connections outside loopback, private RFC 1918, link-local, or IPv6 ULA ranges on both WebSocket and camera ingest sockets. |
-| **Brute Force Auth / Pairing** | Guesses pairing tokens or bearer tokens | Pairing tokens are two concatenated 128-bit UUIDs expiring in `60 s`, single-use, and compared via `constant_time_eq()`. Failed auth incurs progressive backoff starting at 5 failures and a 60-second IP lockout at 10 failures. |
-| **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before issuing a permanent token. |
+| **Brute Force Auth / Pairing** | Guesses pairing tokens or attempts unauthenticated connections | Pairing tokens are two concatenated 128-bit UUIDs expiring in `60 s`, single-use, and compared via `constant_time_eq()`. Mandatory client certificates prevent device-ID spoofing (`CERT_MISMATCH`). Failed auth incurs progressive backoff starting at 5 failures and a 60-second IP lockout at 10 failures. |
+| **Unapproved QR Scan** | Scans an exposed QR code | `security.require_approval = true` (default) requires explicit desktop approval via notification, Dux Control Center, or `mconnect pair --approve` before the client certificate fingerprint is trusted. |
 | **Malicious Android App** | Reads tokens or invokes widget actions | Pairing metadata is encrypted via Jetpack DataStore + Google Tink `AES256_GCM` (`TinkAeadManager`, Android Keystore master key, self-healing on corruption; `allowBackup="false"`, `fullBackupContent="false"`). The mTLS client private key never leaves Android Keystore (`ClientKeyManager`). Privileged widget `TOGGLE_*` actions live in unexported `WidgetActionReceiver` (`android:exported="false"`). |
 | **Rogue Inbound Commands / Payloads** | Sends shell strings, oversized frames, or traversal paths | **Zero arbitrary shell execution.** All actions are strictly allowlisted in `actions/mod.rs`. Pre-auth text frames are capped at `64 KiB`; incoming WS frames default to `1.25 MiB` (derived from `clipboard.max_size_bytes`); binary mic chunks are capped at `4 KiB`; `discord_chunk_ack` strictly validates `^vc_[0-9]{1,20}_[0-9a-f]{32}$`, server-side session ownership, and SHA-256 digest. |
 | **LAN Connection Flood / Resource Exhaustion** | Opens many half-open TCP/TLS/WS sockets (no credentials needed) to exhaust descriptors or make `accept()` fail | At most `64` concurrent unauthenticated connections (`MAX_PREAUTH_CONNECTIONS`; excess sockets closed immediately); TLS and WebSocket handshakes are bounded at `10 s` (`TLS_HANDSHAKE_TIMEOUT`, `WS_HANDSHAKE_TIMEOUT`) and unauthenticated sessions idle out at `10 s` (`WS_AUTH_TIMEOUT`); the accept loop survives `EMFILE`/`ENFILE`/`ENOMEM`/`ENOBUFS` with bounded backoff (`25 ms`–`500 ms`) and keeps serving instead of terminating the HTTP listener. |
@@ -78,8 +78,10 @@ Public/routable addresses are dropped before TLS negotiation when `server.allow_
 4. **Fingerprint-Only Trust Store:** With `security.require_approval = true`, the operator must explicitly accept before
    only `client_cert_fingerprint_sha256` (zero bearer secrets) is written to `trusted_devices.toml` (`0600`). Legacy
    v1 token-only entries are dropped cleanly on load.
-5. **Live Revocation:** Removing a device via `mconnect devices --revoke <id>` is detected within `500 ms` (and before
-   any new `hello`), immediately sending `auth_error("REVOKED", ...)` and terminating active sessions.
+5. **Live Revocation:** Removing a device via `mconnect devices --revoke <id>` (or the Dux Control Center) is routed
+   through control-socket IPC (`devices_revoke`): the daemon atomically rewrites `trusted_devices.toml`, evicts the
+   device via `disconnect_tx`, and immediately sends `auth_error("REVOKED", ...)` to active sessions. `devices_reload`
+   reloads the trust store on demand.
 6. **Encrypted Local Storage:** `PairingManager` persists pairing metadata in Jetpack DataStore encrypted with Google
    Tink `AES256_GCM` (`desx_master_key_v1` in Android Keystore, AAD `desx_pairing_v1`) and refuses plaintext fallback.
 
@@ -111,7 +113,8 @@ Public/routable addresses are dropped before TLS negotiation when `server.allow_
 interpolation:
 
 - **Audio & Routing:** `audio_volume_up`, `audio_volume_down`, `audio_mute_toggle`, `audio_auto_route_toggle`,
-  `audio_route_bluetooth_now` / `audio_route_device_now`, `audio_auto_route_get_state`
+  `audio_route_device_now`, `audio_auto_route_get_state`, `audio_bridge_start`, `audio_bridge_stop`,
+  `audio_bridge_set_mode`, `audio_bridge_get_state`, `phone_audio_device_state`
 - **System:** `system_lock`, `process_kill`
 - **OBS Studio:** `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`
 - **Discord & Phone Mic:** `discord_record_toggle`, `discord_record_start`, `discord_record_stop`,
@@ -156,6 +159,21 @@ before deletion.
   to `WidgetActionReceiver` (`android:exported="false"`, no intent filter).
 - `android:allowBackup="false"`, `android:fullBackupContent="false"`, and `android:usesCleartextTraffic="false"` are set
   in `AndroidManifest.xml`.
+
+### Android In-App Updater
+
+- **Isolated client:** The updater uses a dedicated plain `OkHttpClient` (system trust) for the fixed HTTPS GitHub
+  Releases API; it never reuses the certificate-pinned deck connection client.
+- **Allowlisted sources:** APK and `SHA256SUMS.txt` URLs must start with
+  `https://github.com/HyperAfnan/Mconnect/releases/download/`; drafts are ignored and prerelease tags are only considered
+  when the installed app is itself a prerelease/dev build.
+- **Verified downloads:** APKs are streamed to the app-private `cacheDir/updates/` with a 100 MB cap, SHA-256 is computed
+  while writing, and the digest must match the release's `SHA256SUMS.txt` entry; mismatches delete the file and fail
+  closed.
+- **User-confirmed install:** `REQUEST_INSTALL_PACKAGES` is used only to hand the verified APK to the Android system
+  installer via `FileProvider` (`dev.desx.fileprovider`, `updates/`). Android still requires the user to enable
+  "Install unknown apps" and confirm installation; the system enforces matching signing keys on upgrade. No update is
+  downloaded unless the user triggers it or opts into "Install updates automatically" (default off).
 
 ### Android Debugging Settings (Screen Share & Wireless ADB)
 

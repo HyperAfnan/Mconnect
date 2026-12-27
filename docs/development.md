@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Contributors, system developers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
 | **Source of truth** | `AGENTS.md`, `android/app/build.gradle.kts`, `linux/mconnect/Cargo.toml`, `dux-plugin/plugin.json` |
 
 This document details the toolchain requirements, repository structure, build instructions, test workflows, and coding conventions across the three MConnect tiers.
@@ -17,8 +17,8 @@ This document details the toolchain requirements, repository structure, build in
 |---|---|---|
 | **Rust** | 1.85+ (Edition 2024) | Required for `mconnect` daemon. Uses Tokio, ThinLTO, and stripped symbols. Requires `libpipewire-0.3` headers and `clang` at build time (`pipewire-rs` bindgen). |
 | **Android SDK / JDK** | JDK 17, SDK 36 | `minSdk 26` (Android 8.0), `targetSdk 36` (Android 16), edge-to-edge enabled. Uses Kotlin 2.0 Compose compiler. |
-| **Gradle** | 8.7+ (Wrapper included) | Configured in `android/gradle/libs.versions.toml`. |
-| **Dux Shell / Qt** | DMS 2.1.0+, Qt 6.6+ | Quickshell QML runtime for `dux-plugin/`. |
+| **Gradle** | 9.4.1 (Wrapper included) | Configured in `android/gradle/libs.versions.toml`; run `./gradlew`. |
+| **Dux Shell / Qt** | DMS 2.2.0+, Qt 6.6+ | Quickshell QML runtime for `dux-plugin/`. |
 | **Arch Linux Tools** | Linux 6.6+, PipeWire 1.0+, V4L2loopback | `wireplumber`, `pactl`, `wl-clipboard`, `v4l2loopback`. |
 
 ---
@@ -28,11 +28,11 @@ This document details the toolchain requirements, repository structure, build in
 ```
 MConnect/
 ├── android/             Android application (Kotlin + Jetpack Compose M3)
-├── linux/mconnect/         Arch Linux control daemon (Rust + Tokio)
+├── linux/mconnect/      Arch Linux control daemon (Rust + Tokio)
 ├── dux-plugin/          Dux Modular Shell plugin (QML + Quickshell)
-├── protocol/v1.md       Normative wire protocol specification
+├── protocol/            Wire protocol specification (`v2.md` current, `v1.md` legacy)
 ├── docs/                Production-grade architecture, guides, and ADRs
-├── packaging/           systemd unit file (`mconnect.service`) and installer scripts
+├── packaging/           systemd unit, PipeWire config, installer, GPG key, `aur/` PKGBUILD
 ├── AGENTS.md            AI agent and developer workflow rules
 └── HANDOFF.md           Continuous rolling session handoff log
 ```
@@ -75,7 +75,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```bash
 # Symlink development folder into DMS plugin directory
 mkdir -p ~/.config/dms/plugins
-ln -sfn ~/Projects/bhang-bhosda/dux-plugin ~/.config/dms/plugins/mconnect
+ln -sfn /path/to/MConnect/dux-plugin ~/.config/dms/plugins/mconnect
 
 # Hot-reload plugin without restarting the shell
 dms ipc call plugins reload mconnect
@@ -88,21 +88,27 @@ dms ipc call plugins status mconnect
 
 ## 4. Testing & Verification
 
-### Daemon Unit Tests (`cargo test`)
+### Daemon & Android Unit Tests
 
-The Rust test suite contains **44 unit tests** covering audio routing algorithms, camera detection, clipboard hashing, jitter buffer fragment reassembly, Discord frame classification, and atomic runtime state:
-
-```bash
-cd linux/mconnect
-cargo test
-```
-
-### Android Unit Tests
+The Rust test suite (**180 tests**, 1 ignored live-PipeWire hardware test) covers protocol serialization, audio routing and bridge algorithms, camera validation, clipboard echo hashing and image chunks, jitter buffer reassembly, Discord frame classification, mTLS/control-socket integration, and atomic runtime state:
 
 ```bash
-cd android
-./gradlew testDebugUnitTest
+cargo test --manifest-path linux/mconnect/Cargo.toml --locked
 ```
+
+The Android JVM suite (**123 tests** across 26 test classes) covers clipboard transfers, pairing storage, policy helpers, temporary developer mode, audio/Opus helpers, themes, and the in-app updater:
+
+```bash
+JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon
+```
+
+### Releases
+
+Pushing a `vMAJOR.MINOR.PATCH` tag triggers `.github/workflows/release.yml`: it builds the Linux
+x86_64 tarball, the signed Android release APK, and the Dux plugin tarball; generates and GPG-signs
+`SHA256SUMS.txt`; publishes the GitHub Release; and publishes `mconnect-bin` to the AUR for stable
+(non-hyphen) tags. A manual `workflow_dispatch` with `test_gpg_signing: true` performs the build and
+signing dry-run without publishing.
 
 ### End-to-End Live Sanity Test
 
@@ -125,8 +131,8 @@ cd android
 ## 5. Architectural & Coding Conventions
 
 1. **Strict Action Allowlisting:** Never expose arbitrary shell command execution over the wire. Actions must be strictly mapped to safe, validated handler functions in `actions/`.
-2. **Protocol Schema Synchronization:** Any wire protocol modification requires updating all 4 locations:
-   - `protocol/v1.md` (Normative specification)
+2. **Protocol Schema Synchronization:** Any wire protocol modification requires updating:
+   - `protocol/v2.md` (Normative specification; `protocol/v1.md` is legacy)
    - `linux/mconnect/src/protocol.rs` and `actions/mod.rs` (Daemon structs)
    - `android/app/src/main/java/dev/desx/model/Protocol.kt` (Android models)
 3. **Zero-Polling Policy:** The desktop shell and UI components must never poll files or sockets in a timer loop. Use kernel inotify events (`Quickshell.Io.FileView`) and D-Bus signals.

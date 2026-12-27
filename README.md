@@ -9,7 +9,10 @@
 </p>
 
 <p align="center">
-  <sub>Badges and release links will be published with <code>v0.1.0</code>.</sub>
+  <a href="https://github.com/HyperAfnan/Mconnect/releases/latest"><img src="https://img.shields.io/github/v/release/HyperAfnan/Mconnect?label=release&color=0C2B47" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/license-GPL--3.0--only-0C2B47" alt="License: GPL-3.0-only">
+  <img src="https://img.shields.io/badge/Android-8.0%2B-7DD0FA" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/Arch%20Linux-x86__64-1793D1" alt="Arch Linux x86_64">
 </p>
 
 <table width="100%">
@@ -67,7 +70,7 @@
 
 ## Status
 
-MConnect is pre-1.0 and under active development. The Linux daemon (`mconnect`), Android app (`android/`), and Dux Modular Shell plugin (`dux-plugin/`) are usable locally, while known bugs, security hardening items, and doc updates are tracked in [GitHub Issues](https://github.com/HyperAfnan/Mconnect/issues) and [`docs/limitations.md`](docs/limitations.md).
+MConnect is at **v1.0.0**. The Linux daemon (`mconnect`), Android app (`android/`), and Dux Modular Shell plugin (`dux-plugin/`) are usable on a local network, while remaining known limitations and follow-up work are tracked in [GitHub Issues](https://github.com/HyperAfnan/Mconnect/issues) and [`docs/limitations.md`](docs/limitations.md).
 
 ---
 
@@ -79,7 +82,7 @@ MConnect is pre-1.0 and under active development. The Linux daemon (`mconnect`),
 | Phone microphone | Low-latency 48 kHz Opus streaming into a PipeWire virtual mic (`desx_mic`) | [`docs/audio.md`](docs/audio.md) |
 | Discord VC recording | Segmented recording triggered by Discord voice state, stitched into `Recordings/MConnect/` | [`docs/features/discord-recording.md`](docs/features/discord-recording.md) |
 | Virtual webcam | Stream the phone camera into a `/dev/video*` `v4l2loopback` device via `ffmpeg` | [`docs/features/camera.md`](docs/features/camera.md) |
-| Wireless ADB & screen share | Enable/connect Wireless Debugging remotely and launch `scrcpy` from phone or desktop | [`protocol/v1.md`](protocol/v1.md) |
+| Wireless ADB & screen share | Enable/connect Wireless Debugging remotely and launch `scrcpy` from phone or desktop | [`protocol/v2.md`](protocol/v2.md) |
 | Clipboard sync | Two-way clipboard sync with echo suppression and sensitive-content filtering | [`docs/features/clipboard.md`](docs/features/clipboard.md) |
 | Notification mirroring | Forward phone notifications over D-Bus with app filters, dismiss, and mute actions | [`docs/features/notifications.md`](docs/features/notifications.md) |
 | Audio output routing | Auto-switch output sink when Bluetooth, wired, or USB headphones connect | [`docs/features/audio-routing.md`](docs/features/audio-routing.md) |
@@ -115,8 +118,8 @@ No cloud account or external relay is used. Everything runs on your local networ
 ## Prerequisites
 
 **Linux (Arch Linux target):**
-- Required: `pipewire`, `pipewire-pulse`, `wireplumber`, `dbus`, `systemd` (user session)
-- Optional (per feature): `wl-clipboard` (Wayland clipboard), `xclip` (X11 fallback), `scrcpy` (screen sharing), `android-tools` (wireless ADB), `ffmpeg` and `v4l2loopback-dkms` (virtual webcam), `dms` (Dux Modular Shell plugin)
+- Required: `pipewire`, `pipewire-pulse`, `wireplumber`, `dbus`, `systemd` (user session), `libnotify`, `which`
+- Optional (per feature): `wl-clipboard` (Wayland clipboard), `xclip` (X11 fallback), `scrcpy` (screen sharing), `android-tools` (wireless ADB), `ffmpeg` and `v4l2loopback-dkms` (virtual webcam), `alsa-utils` (ALSA volume fallback), `niri` (Discord voice-state detection), `dms` (Dux Modular Shell plugin)
 
 **Android:**
 - Android 8.0+ (`minSdk 26`, `targetSdk 36`)
@@ -127,7 +130,7 @@ No cloud account or external relay is used. Everything runs on your local networ
 
 ### 1. Linux Daemon (`mconnect`)
 
-**Arch Linux (AUR, available once `v0.1.0` is tagged):**
+**Arch Linux (AUR):**
 
 ```bash
 yay -S mconnect-bin
@@ -141,50 +144,30 @@ systemctl --user enable --now mconnect.service
 tar -xzf mconnect-<version>-x86_64-linux.tar.gz
 cd mconnect-<version>-x86_64-linux
 ./install.sh
-systemctl --user enable --now mconnect
+systemctl --user enable --now mconnect.service
 ```
 
 **Build from Source (requires Rust toolchain):**
 
 ```bash
 ./packaging/install.sh
-systemctl --user enable --now mconnect
+systemctl --user enable --now mconnect.service
 ```
 
-### 2. Verify Downloaded Release Files
+### 2. Android App
 
-Linux release tarballs and `SHA256SUMS.txt` are signed with an Ed25519 GPG key. Android APKs are signed with the project release keystore (PKCS12 RSA-4096) and covered by `SHA256SUMS.txt`.
-
-Import the public key (`packaging/mconnect-release.asc`, fingerprint `48E7A7B5F7A687E326BA425307A799A546977D88`) and verify the download:
-
-```bash
-gpg --import packaging/mconnect-release.asc
-gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-sha256sum -c SHA256SUMS.txt
-```
-
-To verify the Linux tarball directly:
-
-```bash
-gpg --verify mconnect-<version>-x86_64-linux.tar.gz.asc mconnect-<version>-x86_64-linux.tar.gz
-```
-
-*(Arch AUR `PKGBUILD` verification uses `validpgpkeys` with `.tar.gz.asc`. Fedora/RPM packages will use COPR signing.)*
-
-### 3. Android App
-
-Download the signed APK from GitHub Releases (once `v0.1.0` is published) and install it on your phone, or build locally with JDK 17:
+Install the signed APK from the [latest GitHub Release](https://github.com/HyperAfnan/Mconnect/releases/latest) artifact (`mconnect-<version>.apk`). To build locally with JDK 17 instead:
 
 ```bash
 cd android
 ./gradlew assembleDebug
 ```
 
-### 4. Dux Modular Shell Plugin (Optional)
+### 3. Dux Modular Shell Plugin (Optional)
 
-See [`dux-plugin/README.md`](dux-plugin/README.md) for symlink installation and hot-reloading. Registry submission metadata lives at [`dux-plugin/hyperafnan-mconnect.json`](dux-plugin/hyperafnan-mconnect.json).
+Install **MConnect** from the Dux plugin registry (it will be listed there very soon). For local development or a manual install, see [`dux-plugin/README.md`](dux-plugin/README.md) for symlink installation and hot-reloading; registry metadata lives at [`dux-plugin/hyperafnan-mconnect.json`](dux-plugin/hyperafnan-mconnect.json).
 
-### 5. First-Time Pairing
+### 4. First-Time Pairing
 
 ```bash
 mconnect pair
@@ -201,10 +184,10 @@ journalctl --user -u mconnect -f
 
 ## Security Model
 
-- Transport uses one-way TLS over WebSockets with SHA-256 certificate fingerprint pinning. Mutual TLS (device-bound client certificates) is proposed in [issue #78](https://github.com/HyperAfnan/Mconnect/issues/78).
-- Pairing requires a short-lived one-time token and explicit desktop approval before a device is stored in `~/.config/deck/trusted_devices.toml` (`0600`).
-- No raw shell commands are exposed over the wire; remote actions are allowlisted.
-- Open security issues found during the pre-release audit are tracked publicly in [GitHub Issues](https://github.com/HyperAfnan/Mconnect/issues?q=is%3Aissue+is%3Aopen+label%3Asecurity) (notably `#17`, `#48`, and `#78`).
+- Transport uses mandatory mutual TLS over WebSockets (`mconnect/2.0`): the Android app pins the daemon's SHA-256 certificate fingerprint and presents a device-bound ECDSA P-256 client certificate stored in Android Keystore. The daemon stores only `client_cert_fingerprint_sha256` entries in `trusted_devices.toml` (`0600`) with no static bearer tokens.
+- Pairing uses a short-lived single-use QR token plus explicit desktop approval; a paired device can be revoked immediately with `mconnect devices --revoke <id>`.
+- No raw shell commands are exposed over the wire; remote actions are allowlisted and pre-auth connections are bounded.
+- See [`docs/security.md`](docs/security.md) for the full threat model and controls.
 
 ---
 
@@ -217,7 +200,7 @@ MConnect/
 ├── dux-plugin/         # Dux Modular Shell plugin (QML / Quickshell)
 ├── packaging/          # systemd unit, PipeWire config, installer, GPG public key
 │   └── aur/            # AUR mconnect-bin PKGBUILD & install script
-├── protocol/           # Wire protocol specification (v1.md)
+├── protocol/           # Wire protocol specification (v2.md current, v1.md legacy)
 ├── docs/               # Documentation and README screenshot assets
 ├── .github/workflows/  # CI tests and signed release workflows
 ├── AGENTS.md           # Guidelines for AI coding agents
@@ -237,7 +220,7 @@ Start at [`docs/README.md`](docs/README.md) for the full index.
 | Debug a connection or audio issue | [`docs/troubleshooting.md`](docs/troubleshooting.md) |
 | Understand the architecture | [`docs/architecture.md`](docs/architecture.md) |
 | Work on the daemon or Android app | [`docs/daemon.md`](docs/daemon.md), [`docs/android-app.md`](docs/android-app.md) |
-| Implement another client | [`protocol/v1.md`](protocol/v1.md) |
+| Implement another client | [`protocol/v2.md`](protocol/v2.md) |
 | Check known limits and security notes | [`docs/limitations.md`](docs/limitations.md), [`docs/security.md`](docs/security.md) |
 
 ---

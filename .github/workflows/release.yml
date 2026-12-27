@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version label for artifacts (defaults to 0.1.0-dev.<sha>)'
+        description: 'Version label for artifacts (defaults to 1.0.0-dev.<sha>)'
         required: false
         type: string
       allow_unsigned:
@@ -51,7 +51,7 @@ jobs:
               VERSION="${INPUT_VERSION#v}"
             else
               SHORT_SHA="${GITHUB_SHA::7}"
-              VERSION="0.1.0-dev.${SHORT_SHA}"
+              VERSION="1.0.0-dev.${SHORT_SHA}"
             fi
           fi
 

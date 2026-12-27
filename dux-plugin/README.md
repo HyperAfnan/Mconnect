@@ -23,12 +23,14 @@ MConnect pairs with the MConnect Android app and its own `mconnect` Linux daemon
 
 ## Installation & Local Development
 
+Install **MConnect** from the Dux plugin registry (listing is coming very soon). The steps below are for local development or a manual install.
+
 ### Requirements
 
 - Dux Modular Shell (`dms >= 2.2.0`)
 - `mconnect` daemon running as a `systemd --user` service (`mconnect.service`)
 
-Until the AUR package and release downloads are available with `v0.1.0`, install the daemon from source using the [Linux daemon installation instructions](../README.md#1-linux-daemon-mconnect).
+Install the daemon from the AUR (`mconnect-bin`), a GitHub Releases tarball, or from source using the [Linux daemon installation instructions](../README.md#1-linux-daemon-mconnect).
 
 ### Symlink & Hot-Reload
 

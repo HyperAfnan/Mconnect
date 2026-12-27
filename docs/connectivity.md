@@ -4,15 +4,17 @@
 |---|---|
 | **Audience** | Contributors, operators |
 | **Status** | Implemented (TLS/WSS + interactive approval + live revoke) |
-| **Verified against** | `bb72949`, 2026-12-26 |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
 | **Source of truth** | `linux/mconnect/src/{discovery,pairing,server,tls}.rs`, `android/app/src/main/java/dev/desx/{discovery,pairing,connection}/` |
 
 How the phone finds the desktop, proves trust once, and keeps the encrypted WebSocket connection alive. Discovery is
 independent of authentication: finding a machine does not mean trusting it, and losing discovery does not drop an
 established connection.
 
-> **Transport:** Connections use TLS-encrypted WebSockets (`wss://`) with SHA-256 certificate fingerprint pinning on
-> Android (`TlsPinningTrustManager`). Plaintext `ws://` is disabled by default (`server.tls_enabled = true`, Android
+> **Transport:** Protocol v2 uses mandatory mutual TLS over WebSockets (`wss://`). Android pins the daemon's SHA-256
+> certificate fingerprint (`TlsPinningTrustManager`) and presents a device-bound ECDSA P-256 client certificate from
+> Android Keystore (`ClientKeyManager`); the daemon requires a client certificate and matches its fingerprint against
+> `trusted_devices.toml`. Plaintext `ws://` is disabled (`server.tls_enabled = true`, Android
 > `usesCleartextTraffic="false"`), and the daemon fails closed at startup if TLS identity loading or generation fails.
 
 ## Discovery
@@ -73,14 +75,14 @@ sequenceDiagram
     participant P as Phone
     CLI->>S: write active_pairing.json (60 s TTL)
     P->>P: scan QR (or paste JSON)
-    P->>S: connect wss:// with pinned cert_fingerprint_sha256
+    P->>S: connect wss:// with pinned cert_fingerprint_sha256 + client certificate
     P->>S: pair_request {pairing_token, device_id, device_name}
     S->>S: constant-time token check (single use)
     S->>CLI: interactive approval prompt (notification / Control Center / CLI)
     CLI-->>S: approve or deny
-    S-->>P: pair_response {status: "approved", permanent_token}
+    S-->>P: pair_response {status: "approved", cert_fingerprint_sha256}
     S-->>P: welcome
-    P->>P: persist permanent_token + cert fingerprint
+    P->>P: persist daemon cert fingerprint + paired device metadata
 ```
 
 Key pairing behaviors:
@@ -93,9 +95,10 @@ Key pairing behaviors:
   from memory and `active_pairing.json` once consumed.
 - **Persistence order on Android:** `MainActivity` passes the scanned pairing payload directly to
   `session.connect(..., isPairing = true, pairingToken = payload.pairingToken)` without calling `savePairing()`. Only
-  after `pair_response` arrives with `status == "approved"` does `DeckConnectionManager` persist the permanent token and
-  pinned certificate fingerprint via `pairingManager.updatePairedDeck(...)`. Rejected or timed-out requests receive
-  `auth_error("PAIRING_DENIED", ...)` and the daemon closes the WebSocket immediately.
+  after `pair_response` arrives with `status == "approved"` does `DeckConnectionManager` persist the paired device
+  metadata and pinned daemon certificate fingerprint via `pairingManager.updatePairedDeck(...)`; no bearer token is
+  issued or stored. Rejected or timed-out requests receive `auth_error("PAIRING_DENIED", ...)` and the daemon closes the
+  WebSocket immediately.
 - **Failed pairing fail-fast:** If a pairing socket drops or fails before approval, `DeckConnectionManager` transitions
   to `AUTH_FAILED` without entering reconnect backoff.
 
@@ -103,14 +106,15 @@ Key pairing behaviors:
 
 | Side | Storage | Protection |
 |---|---|---|
-| Android | `EncryptedSharedPreferences` (`desx_secure_pairing_prefs`) | Android Keystore `MasterKey` (`AES256_GCM` values, `AES256_SIV` keys) |
-| Linux | `~/.config/deck/trusted_devices.toml` | Plaintext bearer tokens, enforced `0600` permissions via `write_secure_file()` |
-| Linux | `~/.config/deck/cert.pem`, `~/.config/deck/key.pem` | Self-signed ECDSA P-256 TLS cert/key, enforced `0600` permissions |
+| Android | Jetpack DataStore (`desx_pairing.pb`) encrypted with Tink AEAD | Android Keystore master key (`AES256_GCM`, AAD `desx_pairing_v1`; no plaintext fallback) |
+| Android | Android Keystore mTLS client key (`desx_mtls_client_v2`) | Device-bound ECDSA P-256 keypair, never exported |
+| Linux | `~/.config/deck/trusted_devices.toml` | Client-certificate SHA-256 fingerprints only (no bearer tokens), `0600` via `write_secure_file()` |
+| Linux | `~/.config/deck/cert.pem`, `~/.config/deck/key.pem` | Self-signed ECDSA P-256 TLS cert/key, `0600` permissions |
 
-**Live revocation:** Revoking on the desktop (`mconnect devices --revoke <id>`, or the Dux Control Center) rewrites
-`trusted_devices.toml`. The running daemon checks file modification time every `500 ms` (and again before every `hello`
-handshake), updates its in-memory trust list, and broadcasts the revoked device ID on `disconnect_tx`. Connected
-sessions for that device receive `auth_error("REVOKED", ...)` and are closed immediately without restarting the daemon.
+**Live revocation:** Revoking on the desktop (`mconnect devices --revoke <id>`, or the Dux Control Center) is routed
+through the control-socket IPC (`devices_revoke`): the daemon atomically rewrites `trusted_devices.toml`, updates its
+in-memory trust list, evicts the device via `disconnect_tx`, and sends `auth_error("REVOKED", ...)` to connected
+sessions immediately without restarting. `devices_reload` reloads the trust store on demand.
 
 ## Handshake
 
@@ -136,12 +140,15 @@ After the TLS and WebSocket handshakes complete:
 
 - Incoming text messages before authentication are capped at `64 KiB` (`PRE_AUTH_MAX_TEXT_BYTES`). Oversized pre-auth
   payloads receive `auth_error("PAYLOAD_TOO_LARGE", ...)` and disconnect.
-- A paired client sends `hello` with `protocol_version`, `device_id`, `client_name`, and `auth_token`.
-- The daemon requires an exact `protocol_version` match and a constant-time device-id/token match.
-- Success returns `welcome` with `daemon_id`, `hostname`, and capabilities:
-  `["audio_volume", "audio_mute", "system_metrics", "adb_wireless", "screen_share"]`.
-- Failure returns `auth_error` (e.g., `UNAUTHORIZED`, `VERSION_MISMATCH`, `INVALID_PAYLOAD`, `TOO_MANY_REQUESTS`) and
-  closes the socket. Repeated failures trigger progressive backoff and a 60-second IP lockout at 10 failures.
+- A paired client sends `hello` with `protocol_version`, `device_id`, and `client_name`.
+- The daemon requires an exact `protocol_version` match (`2`), a client certificate whose SHA-256 fingerprint matches
+  the stored `client_cert_fingerprint_sha256` for that device, and a matching device ID. Missing certificates are
+  rejected with `CLIENT_CERT_REQUIRED`; a certificate claiming another device's ID is rejected with `CERT_MISMATCH`.
+- Success returns `welcome` with `protocol_version`, `daemon_id`, `hostname`, and capabilities:
+  `["audio_volume", "audio_mute", "system_metrics", "adb_wireless", "screen_share", "clipboard_images"]`.
+- Failure returns `auth_error` (e.g., `UNAUTHORIZED`, `CERT_MISMATCH`, `CLIENT_CERT_REQUIRED`, `VERSION_MISMATCH`,
+  `INVALID_PAYLOAD`, `TOO_MANY_REQUESTS`) and closes the socket. Repeated failures trigger progressive backoff and a
+  60-second IP lockout at 10 failures.
 
 Pairing connections send `pair_request` instead of `hello`; an approved request returns `pair_response`, followed by
 `welcome`.
@@ -166,8 +173,8 @@ stateDiagram-v2
 - **Attempt counter reset:** Resets to `0` on `welcome` (successful authentication), not on raw socket open.
 - **Stale-socket guard:** Listener callbacks verify they belong to the active socket; obsolete sockets are cancelled and
   ignored.
-- **Heartbeat & idle timeout:** OkHttp sends WebSocket pings every `10 s` (`.pingInterval(10, TimeUnit.SECONDS)`), and
-  the daemon also responds to JSON `ping` messages. Connections idle for `45 s` (`WS_IDLE_TIMEOUT`) are closed.
+- **Heartbeat & idle timeout:** OkHttp sends WebSocket pings every `20 s` (`.pingInterval(20, TimeUnit.SECONDS)`), and
+  the daemon also responds to JSON `ping` messages. Connections idle for `50 s` (`WS_IDLE_TIMEOUT`) are closed.
   Pre-auth sockets are closed after `10 s` idle (`WS_AUTH_TIMEOUT`), and TLS/WebSocket handshakes that do not complete
   within `10 s` are dropped (`TLS_HANDSHAKE_TIMEOUT`, `WS_HANDSHAKE_TIMEOUT`).
 - **Concurrent connection limit:** At most `64` unauthenticated connections are admitted at once
@@ -182,8 +189,10 @@ stateDiagram-v2
 | TLS handshake error / mismatch | Daemon cert regenerated or wrong QR scanned | Re-pair device to update pinned `cert_fingerprint_sha256` |
 | Pairing expired | >60 s between QR generation and scan | Re-run `mconnect pair` |
 | `PAIRING_DENIED` | Desktop operator denied or approval timed out | Re-scan QR and approve within `pairing_timeout_secs` |
-| `TOKEN_EXPIRED` | Token already consumed or file removed | Generate a new pairing session |
-| `REVOKED` / `UNAUTHORIZED` | Token mismatch or device revoked | Check `mconnect devices` and re-pair if needed |
+| `TOKEN_EXPIRED` | Pairing token already consumed or file removed | Generate a new pairing session |
+| `CLIENT_CERT_REQUIRED` | Client presented no certificate (pre-v2 build or missing Keystore key) | Update the Android app and re-pair |
+| `CERT_MISMATCH` | Client certificate fingerprint does not match the paired device | Re-pair the device |
+| `REVOKED` / `UNAUTHORIZED` | Device revoked or unknown device ID | Check `mconnect devices` and re-pair if needed |
 | `TOO_MANY_REQUESTS` | ≥10 failed auth attempts from the same IP | Wait 60 s for the lockout to clear |
 | `PAYLOAD_TOO_LARGE` | Pre-auth text message exceeded `64 KiB` | Ensure client sends a compact `hello` / `pair_request` |
 
@@ -206,7 +215,7 @@ adb logcat -s DeckDiscovery TlsPinning DeckConnection
 
 ## Related
 
-- [`../protocol/v1.md`](../protocol/v1.md)
+- [`../protocol/v2.md`](../protocol/v2.md)
 - [`security.md`](./security.md)
 - [`android-app.md`](./android-app.md)
 - [`daemon.md`](./daemon.md)

@@ -342,7 +342,7 @@ class UpdateManager(
     private fun installedVersionName(): String = runCatching {
         @Suppress("DEPRECATION")
         appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
     private fun installedVersionCode(): Long = runCatching {
         val packageInfo = appContext.packageManager.getPackageInfo(appContext.packageName, 0)

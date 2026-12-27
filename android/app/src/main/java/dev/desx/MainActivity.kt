@@ -159,7 +159,7 @@ class MainActivity : ComponentActivity() {
         val appVersionLabel = runCatching {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.0"
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
         setContent {
             CompositionLocalProvider(

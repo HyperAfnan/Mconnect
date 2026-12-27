@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Android developers, contributors, UI/UX designers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | v2 Android UI (`MainActivity.kt` + `ui/*.kt`), 2026-12-27 (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`, `versionName = 0.1.0`) |
+| **Verified against** | v1.0.0 release prep (`MainActivity.kt` + `ui/*.kt`), 2026-12-28 (`compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`, `versionName = 1.0.0`) |
 | **Source of truth** | `android/app/src/main/java/dev/desx/`, `android/app/src/main/AndroidManifest.xml`, `android/app/build.gradle.kts` |
 
 The MConnect Android application is built with Kotlin and Jetpack Compose using Material 3 (M3). Its v2 UI organizes
@@ -122,7 +122,7 @@ flowchart TD
 3. **Navigation Model (`AppScreen`):**
    - Root screens: `HOME` (saved & nearby devices) and `CONTROL` (conditional Audio Bridge `mediaProjection` banner, 5×2 quick tile grid, latest clipboard card, inline High RAM tasks card + `ConfirmEndTaskDialog`).
    - Drawer destinations (`MConnectDrawerContent`): `SCAN` (QR pairing + manual JSON fallback), `REQUEST_FEATURE` (placeholder), and `SETTINGS` (top bar has no `Back` button; system back returns to `previousRoot`).
-   - Settings sub-screens (preserving `settingsListState` scroll position): `APP_NOTIFICATIONS`, `UPDATES` (in-app updater state, toggles, changelog, and install actions), and `ABOUT` (reuses `ic_launcher_foreground.xml`, dynamic version/ABI, GitHub links).
+   - Settings sub-screens (preserving `settingsListState` scroll position): `APP_NOTIFICATIONS`, `UPDATES` (in-app updater state, toggles, changelog, and install actions), and `ABOUT` (reuses the app logo `app_logo.png`, dynamic version/ABI, GitHub links).
 4. **Canonical v2 Components:** `ModalNavigationDrawer`, `MConnectTopBar`, `LazyColumn`, custom `52×32` switch pills, choice chips, smooth sliders (`steps = 0`), rounded `24.dp` / `20.dp` cards, and `28.dp`↔`18.dp` animated quick tiles.
 
 ---

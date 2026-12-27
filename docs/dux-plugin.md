@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Desktop users, shell contributors, plugin packagers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `123bec2`, 2026-12-26 |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
 | **Source of truth** | `dux-plugin/`, `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json`, `~/.config/dms/plugins/mconnect` |
 
 The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.2.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView`, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
@@ -221,7 +221,7 @@ PluginComponent {
 {
   "id": "mconnect",
   "name": "MConnect",
-  "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (installed from source per dux-plugin/README.md until v0.1.0 is released) and the paired Android app; the plugin does nothing without the daemon",
+  "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (AUR: mconnect-bin, GitHub Releases, or built from source per dux-plugin/README.md) and the paired Android app; the plugin does nothing without the daemon",
   "version": "1.0.0",
   "author": "Afnan",
   "icon": "phonelink",
@@ -273,7 +273,7 @@ Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.j
     "repo": "https://github.com/HyperAfnan/Mconnect",
     "path": "dux-plugin",
     "author": "Afnan",
-    "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (installed from source per dux-plugin/README.md until v0.1.0 is released) and the paired Android app; the plugin does nothing without the daemon",
+    "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (AUR: mconnect-bin, GitHub Releases, or built from source per dux-plugin/README.md) and the paired Android app; the plugin does nothing without the daemon",
     "dependencies": ["mconnect", "systemd", "ffmpeg", "v4l2loopback", "scrcpy", "adb", "wl-clipboard", "pactl", "pacat", "parec", "notify-send", "wpctl", "amixer", "xclip", "which", "niri"],
     "compositors": ["any"],
     "requires_dms": ">=2.2.0",

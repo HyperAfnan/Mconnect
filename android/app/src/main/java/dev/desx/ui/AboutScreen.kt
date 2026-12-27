@@ -49,7 +49,7 @@ fun AboutScreen(
             context.packageManager.getPackageInfo(context.packageName, 0)
         }.getOrNull()
     }
-    val versionName = packageInfo?.versionName?.takeIf { it.isNotBlank() } ?: "0.1.0"
+    val versionName = packageInfo?.versionName?.takeIf { it.isNotBlank() } ?: "1.0.0"
     val versionCode = remember(packageInfo) {
         if (packageInfo == null) 1L
         else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) packageInfo.longVersionCode
@@ -104,7 +104,6 @@ fun AboutScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Reuses existing M3 lavender monitor launcher icon per decision
             Box(
                 modifier = Modifier
                     .size(128.dp)
@@ -113,7 +112,7 @@ fun AboutScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    painter = painterResource(id = R.drawable.app_logo),
                     contentDescription = "Mconnect logo",
                     modifier = Modifier.size(116.dp)
                 )
@@ -139,11 +138,6 @@ fun AboutScreen(
                     text = abiLabel,
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     contentColor = MaterialTheme.colorScheme.onSurface
-                )
-                AboutPill(
-                    text = "Pre-release",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
         }

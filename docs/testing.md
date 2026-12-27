@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Contributors, QA engineers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + 44 Rust unit tests + live hardware, 2026-11-11 |
+| **Verified against** | v1.0.0 release prep + 180 Rust / 123 Android tests + live hardware, 2026-12-28 |
 | **Source of truth** | `linux/mconnect/src/**/*.rs`, `dux-plugin/`, `android/` |
 
 This document defines the testing strategy, test execution instructions, and manual QA matrices across the Arch Linux daemon, Android client, and Dux Modular Shell plugin.
@@ -15,10 +15,10 @@ This document defines the testing strategy, test execution instructions, and man
 
 | Layer | Subsystem | Test Harness | Status & Scope |
 |---|---|---|---|
-| **Rust Unit Tests** | `linux/mconnect` | `cargo test` | **44 tests passing**: jitter buffer, audio router, camera detection, clipboard echo hashing, Discord VC tracker, UDP beacons, config serialization, atomic runtime state transitions. |
-| **Dux Plugin Integration** | `dux-plugin` | `dms ipc` | Verified live with DMS 2.1.0 runtime: inotify file watch, Control Center tile display, detail drawer expansion, dynamic QR rendering. |
-| **Android Unit Tests** | `android/` | `./gradlew testDebugUnitTest` | JVM test harness for state managers and payload serialization. |
-| **End-to-End Hardware QA** | Full Stack | Live Matrix | Verified against realme RMX3868 + Arch Linux desktop. |
+| **Rust Unit Tests** | `linux/mconnect` | `cargo test --locked` | **180 tests passing** (1 ignored live-PipeWire test): protocol, mTLS/control-socket integration, jitter buffer, audio routing/bridge, camera validation, clipboard hashing/images, Discord VC tracker, discovery beacons, config, atomic runtime state. |
+| **Dux Plugin Integration** | `dux-plugin` | `dms ipc` | Verified live with DMS 2.2+ runtime: inotify file watch, Control Center tile display, detail drawer expansion, dynamic QR rendering. |
+| **Android Unit Tests** | `android/` | `./gradlew testDebugUnitTest` | **123 tests / 26 classes**: clipboard transfers, pairing storage, policy helpers, temporary developer mode, audio/Opus helpers, themes, protocol serialization, and the in-app updater. |
+| **End-to-End Hardware QA** | Full Stack | Live Matrix | Verified against realme RMX3868, Samsung SM-X200 + Arch Linux desktop. |
 
 ---
 
@@ -26,7 +26,7 @@ This document defines the testing strategy, test execution instructions, and man
 
 ### Rust Daemon (`linux/mconnect`)
 
-Run the complete test suite (44 unit tests):
+Run the complete Rust test suite:
 
 ```bash
 cd linux/mconnect
@@ -70,9 +70,10 @@ dms ipc call control-center toggle
 | Scenario | Steps | Expected Result |
 |---|---|---|
 | **mDNS Auto-Discovery** | Start daemon, open app | Desktop appears in Discovery list with friendly hostname and port. |
-| **QR Code Pairing** | Tap "Pair Phone" in Dux Control Center, scan with phone | Token validated, device stored in `trusted_devices.toml`, modal auto-dismisses. |
+| **QR Code Pairing (mTLS)** | Tap "Pair Phone" in Dux Control Center, scan with phone | Token validated, client-certificate SHA-256 fingerprint stored in `trusted_devices.toml`, modal auto-dismisses. |
+| **Missing Client Cert** | Connect with a pre-v2 client or a client without a Keystore key | Rejected with `auth_error(CLIENT_CERT_REQUIRED)`. |
 | **Daemon Reconnection** | Restart `mconnect.service` while phone is connected | Phone automatically reconnects within 1–2 seconds. |
-| **Client Revocation** | Click Revoke in Dux Paired Devices sheet | Phone is disconnected immediately and rejected on reconnect. |
+| **Client Revocation** | Click Revoke in Dux Paired Devices sheet | Phone is disconnected immediately (`REVOKED`) and rejected on reconnect. |
 
 ### B. Virtual Camera (`/dev/video10`)
 
@@ -96,7 +97,15 @@ dms ipc call control-center toggle
 |---|---|---|
 | **Discord Call Ingest** | Join Discord voice channel, unmute phone mic | PipeWire `desx_mic` source activates; 48kHz audio streams with <100ms latency. |
 | **Background Mic** | Lock phone screen while streaming mic | `DeckService` keeps stream active; ongoing notification visible. |
-| **Audio Routing** | Plug in USB / Bluetooth headphones | Desktop audio sinks auto-route within 5 seconds based on priority. |
+| **Audio Routing** | Plug in USB / Bluetooth headphones | Desktop audio sinks auto-route based on priority (PipeWire event-driven). |
+
+### E. Android UI, Theme & Updater
+
+| Scenario | Steps | Expected Result |
+|---|---|---|
+| **Theme Presets** | Settings → Theme → pick Ocean/Forest; restart app | Theme applies immediately and persists (`desx_theme_prefs`); picking a preset turns wallpaper colors off. |
+| **Updater Check (no releases / offline)** | Settings → Updates → Check for updates | Shows "No releases published yet" on an empty release list, or an error state when offline; no crash. |
+| **Updater Download/Install** | Publish a newer release, enable "Install updates automatically" or tap Install | Signed APK downloads, SHA-256 matches `SHA256SUMS.txt`, then Android's installer opens (user confirms). |
 
 ---
 
@@ -104,7 +113,7 @@ dms ipc call control-center toggle
 
 | Metric | Target Budget | Observed Production Value | Measurement Method |
 |---|---|---|---|
-| **Daemon Idle RSS** | < 20 MB | **~1.2 MB – 7.9 MB** | `ps -o rss= -p $(pgrep -x mconnect)` |
+| **Daemon Idle RSS** | < 20 MB | **~14 MB – 16.5 MB** | `ps -o rss= -p $(pgrep -x mconnect)` |
 | **Daemon Idle CPU** | < 0.1% | **0.0%** | `pidstat -p $(pgrep -x mconnect) 1 5` |
 | **Mic Latency** | < 120 ms | **60 ms – 90 ms** | `pw-top` + jitter buffer telemetry |
 | **Video Latency** | < 150 ms | **70 ms – 110 ms** | OBS frame timestamps |

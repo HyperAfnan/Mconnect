@@ -4,8 +4,8 @@
 |---|---|
 | **Audience** | Contributors, system architects |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
-| **Source of truth** | `linux/mconnect/src/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/`, `protocol/v1.md` |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
+| **Source of truth** | `linux/mconnect/src/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/`, `protocol/v2.md` |
 
 MConnect is composed of three interconnected applications operating over a shared local-network protocol:
 1. **Android Application (`dev.desx`):** Kotlin / Jetpack Compose / Material 3 control deck, telemetry viewer, phone microphone streamer, and virtual webcam.
@@ -153,8 +153,8 @@ sequenceDiagram
 
 ## 5. Security & Trust Boundaries
 
-1. **Local Network Exposure:** The daemon binds to the local interface. While discoverable over mDNS, unauthorized clients cannot execute commands without a valid bearer token.
-2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `mconnect pair` live for 60 seconds and are verified against cryptographic UUIDs stored in `trusted_devices.toml`.
+1. **Local Network Exposure:** The daemon binds to the local interface. While discoverable over mDNS, unauthorized clients cannot execute commands without a valid, paired device-bound client certificate: protocol v2 enforces mandatory mutual TLS and matches the client-certificate SHA-256 fingerprint against `trusted_devices.toml` (no static bearer tokens).
+2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `mconnect pair` live for 60 seconds, use a single-use token checked in constant time, and require explicit desktop approval before the client certificate fingerprint is trusted.
 3. **Strict Action Allowlisting:** There is no arbitrary shell execution over the wire. All actions (`audio_volume_up`, `system_lock`, `obs_set_scene`, etc.) are mapped to hardcoded, validated handler functions in `actions/`.
 4. **Echo Suppression:** Desktop and phone clipboards are hashed with SHA-256 before synchronization to eliminate infinite replication loops.
 
@@ -165,5 +165,5 @@ sequenceDiagram
 - [`daemon.md`](./daemon.md) — Rust daemon internals and CLI reference
 - [`android-app.md`](./android-app.md) — Mobile client architecture, lifecycle, and M3 design
 - [`dux-plugin.md`](./dux-plugin.md) — Dux Modular Shell plugin, DankBar, and Control Center
-- [`../protocol/v1.md`](../protocol/v1.md) — Canonical wire protocol specification
+- [`../protocol/v2.md`](../protocol/v2.md) — Canonical wire protocol specification (v2)
 - [`audio.md`](./audio.md) — Low-latency audio and microphone pipeline

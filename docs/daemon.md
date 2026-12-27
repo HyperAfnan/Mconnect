@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Contributors, system operators |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `bb72949` + Arch Linux, 2026-12-26 |
+| **Verified against** | v1.0.0 release prep + Arch Linux, 2026-12-28 |
 | **Source of truth** | `linux/mconnect/src/`, `linux/mconnect/Cargo.toml`, `packaging/mconnect.service` |
 
 `mconnect` is an asynchronous, single-process Rust/Tokio daemon built for Arch Linux. It handles device discovery, TLS
@@ -17,33 +17,43 @@ WebSocket communication, interactive pairing approval, PipeWire audio routing, v
 
 ```
 linux/mconnect/
-├── Cargo.toml            Rust 2024 edition, ThinLTO, codegen-units=4, stripped (v0.1.0)
+├── Cargo.toml            Rust 2024 edition, ThinLTO, codegen-units=4, stripped (v1.0.0)
 └── src/
     ├── main.rs           CLI entry point, task supervision, graceful signal shutdown
     ├── config.rs         TOML configuration load/create (~/.config/deck/config.toml)
     ├── identity.rs       Persistent daemon UUID and hostname (identity.json, 0600)
-    ├── tls.rs            Self-signed ECDSA P-256 cert/key (cert.pem/key.pem, 0600) & SHA-256 fingerprint
+    ├── tls.rs            Self-signed ECDSA P-256 cert/key (cert.pem/key.pem, 0600), mTLS client-cert verifier & SHA-256 fingerprints
     ├── pairing.rs        Pairing session token generation, ASCII/PNG QR render, trusted devices (0600)
     ├── discovery.rs      mDNS service advertisement (_deck._tcp.local.) & UDP broadcast discovery beacon
-    ├── server.rs         TLS/WebSocket listener (:8765), control socket IPC, auth, command dispatch
-    ├── protocol.rs       Strongly-typed wire protocol messages and payload serializers
+    ├── server/           TLS/WebSocket listener (:8765), control-socket IPC, auth, sessions & tests
+    │   ├── mod.rs        Listener, TLS/WS handshake bounds, pre-auth connection cap
+    │   ├── auth.rs       mTLS client-cert verification, hello/pairing approval, capabilities
+    │   ├── control.rs    Control-socket IPC (pair_*, devices_*, get_state, audio_bridge_*)
+    │   ├── session.rs    Per-connection command dispatch, binary frames & state watches
+    │   └── tests.rs      Live mTLS/control/protocol integration tests
+    ├── app_state.rs      Explicit AppState (RuntimeState, channels, trust, pairing, rate limiter, TLS)
+    ├── channels.rs       watch/broadcast channel split for continuous vs discrete state
+    ├── protocol.rs       Strongly-typed wire protocol v2 messages and payload serializers
     ├── runtime_state.rs  Atomic state publisher ($XDG_RUNTIME_DIR/mconnect-state.json, 0600)
     └── actions/
-        ├── mod.rs           Allowlist dispatcher & command execution routing
-        ├── apps.rs          Session lock (loginctl / Wayland lockers)
-        ├── audio.rs         PipeWire / PulseAudio volume & mute (wpctl, pactl)
-        ├── audio_router.rs  Auto-routing worker (Bluetooth > USB > 3.5mm jack)
-        ├── camera.rs        TLS TCP video ingest (:8766) -> FFmpeg H.264 -> V4L2 (/dev/video10)
-        ├── clipboard.rs     Wayland wl-paste supervisor & Unix domain socket listener
-        ├── context.rs       Android-package to desktop-window context matching rules
-        ├── discord.rs       Discord VC detection, 48kHz Opus mic feeder, call recorder
-        ├── jitter_buffer.rs Single-mutex adaptive PCM jitter buffer
-        ├── metrics.rs       RAM telemetry broadcaster (/proc/meminfo)
-        ├── notifications.rs Desktop notification mirror & D-Bus pairing approval/actions
-        ├── obs.rs           OBS Studio WebSocket v5 client
-        ├── processes.rs     Guarded /proc process scan and signal dispatcher
-        ├── screen_share.rs  Wireless scrcpy session manager (start/stop/off/status)
-        └── wireless_adb.rs  Wireless Debugging discovery (tab-aware mDNS), pairing, and connect
+        ├── mod.rs             Allowlist dispatcher & command execution routing
+        ├── apps.rs            Session lock (loginctl / Wayland lockers)
+        ├── audio.rs           PipeWire / ALSA volume & mute (wpctl, amixer fallback)
+        ├── audio_bridge.rs    Bidirectional Opus audio bridge (PC <-> phone)
+        ├── audio_router.rs    Event-driven PipeWire output auto-routing worker
+        ├── camera.rs          TLS TCP video ingest (:8766) -> FFmpeg H.264 -> V4L2 (/dev/video10)
+        ├── clipboard.rs       Wayland wl-paste supervisor & Unix domain socket listener
+        ├── clipboard_image.rs Chunked clipboard image sync (0x04 frames, SHA-256, JPEG compression)
+        ├── context.rs         Android-package to desktop-window context matching rules
+        ├── discord.rs         Discord VC detection, 48kHz Opus mic feeder, call recorder
+        ├── jitter_buffer.rs   Single-mutex adaptive PCM jitter buffer
+        ├── metrics.rs         RAM telemetry broadcaster (/proc/meminfo, 3 s)
+        ├── notifications.rs   Desktop notification mirror & D-Bus pairing approval/actions
+        ├── obs.rs             OBS Studio WebSocket v5 client
+        ├── pipewire_monitor.rs Native pipewire-rs graph monitor (sinks, routes, Discord streams)
+        ├── processes.rs       Guarded /proc process scan and signal dispatcher
+        ├── screen_share.rs    Wireless scrcpy session manager (start/stop/off/status)
+        └── wireless_adb.rs    Wireless Debugging discovery (tab-aware mDNS), pairing, and connect
 ```
 
 ---
@@ -64,8 +74,7 @@ sequenceDiagram
     Main->>Main: Load config.toml, identity.json (0600), cert.pem/key.pem (0600)
     Main->>State: Initialize $XDG_RUNTIME_DIR/mconnect-state.json (0600)
     Main->>Net: Bind TLS/WebSocket listener (0.0.0.0:8765) & control socket (0600)
-    Main->>Workers: Spawn trusted_devices.toml watcher (500ms)
-    Main->>Workers: Spawn Metrics (3s) & Audio Router (5s)
+    Main->>Workers: Spawn PipeWire monitor (event-driven audio router + bridge) & Metrics (3s)
     Main->>Workers: Spawn Notification Router (D-Bus)
     Main->>Workers: Spawn Clipboard Supervisor (mconnect-clipboard.sock, 0600)
     Main->>Net: Start mDNS advertisement (_deck._tcp.local.) & UDP beacon
@@ -123,7 +132,7 @@ To support zero-polling desktop shell integration (such as the Dux Modular Shell
 | `~/.config/deck/identity.json` | JSON | `0600` | Persistent daemon UUID and hostname. |
 | `~/.config/deck/cert.pem` | PEM | `0600` | Self-signed ECDSA P-256 TLS certificate. |
 | `~/.config/deck/key.pem` | PEM | `0600` | TLS private key. |
-| `~/.config/deck/trusted_devices.toml` | TOML | `0600` | Authorized client device IDs and bearer tokens. |
+| `~/.config/deck/trusted_devices.toml` | TOML | `0600` | Authorized client device IDs and client-certificate SHA-256 fingerprints (no bearer tokens). |
 | `~/.config/deck/active_pairing.json` | JSON | `0600` | Ephemeral pairing token payload (removed on consume, expire, or `--cancel`). |
 | `$XDG_RUNTIME_DIR/mconnect-state.json` | JSON | `0600` | Live runtime state for shell widgets and CLI tools. |
 | `$XDG_RUNTIME_DIR/mconnect-control.sock` | Socket | `0600` | Local JSON-lines IPC socket for CLI commands (`pair`, `adb`, `screen`, `toggle`). |

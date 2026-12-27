@@ -12,6 +12,7 @@ build/
 local.properties
 .idea/
 *.iml
+.kotlin/
 
 # OS and temporary files
 .DS_Store
@@ -19,5 +20,7 @@ local.properties
 *~
 *.png
 !docs/assets/*.png
+!android/app/src/main/res/**/*.png
+!dux-plugin/assets/*.png
 bugs.md
 .commandcode/

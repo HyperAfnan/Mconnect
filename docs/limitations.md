@@ -4,76 +4,53 @@
 |---|---|
 | **Audience** | Everyone |
 | **Status** | Current (synced against open GitHub issues) |
-| **Verified against** | `bb72949`, 2026-12-26 |
-| **Source of truth** | Open issues on [`HyperAfnan/Mconnect`](https://github.com/HyperAfnan/Mconnect/issues) |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
+| **Source of truth** | Open issues on [`HyperAfnan/Mconnect`](https://github.com/HyperAfnan/Mconnect/issues), `linux/mconnect/`, `android/`, `dux-plugin/` |
 
-Current gaps, stated plainly. Each item summarizes the user-visible effect, workaround, and tracking issue.
+Current gaps, stated plainly. Each item summarizes the user-visible effect, workaround, and tracking issue where one exists.
 
-> **Resolved since the previous revision:** Plaintext-only default transport, missing desktop pairing approval,
-> world-readable `trusted_devices.toml`, restart-required revocation, `127.0.0.1` reconnect retries, `allowBackup="true"`,
-> missing `LICENSE`, missing CI pipeline (`.github/workflows/ci.yml` and `release.yml` exist), tracked `app-debug.apk`,
-> missing release signing/R8 minification (`#56`, local `bb72949`), missing `uninstall.sh` (`#57`, local `bb72949`), zero
-> Android unit tests (`#58`, 8 test suites now), clipboard `>16 KB` WS drops (`#1`), `discord_chunk_ack` path traversal
-> (`#17`), exported widget `TOGGLE_*` actions (`#48`), Dux plugin CLI error handling/bar parity (`#49`–`#53`, `#88`), and
-> wireless ADB spaced mDNS parsing (`#92`), fail-closed TLS startup (`#8`), malformed unauthenticated JSON/`hello`/
-> `pair_request` `auth_error` + rate limiting (`#3`), closing sockets on `PAIRING_DENIED` (`#10`), auth-gated `event_tx`
-> subscription (`#37`), separate unexported `WidgetActionReceiver` (`#86`), unauthenticated `ping` rejection &
-> `10s` handshake timeout (`#9`), atomic `trusted_devices.toml` writes & safe revocation `mtime` tracking (`#11`),
-> control-socket JSON error reply & `5s` read timeout (`#13`), `--config` directory derivation (`#4`), session-keyed
-> multi-client runtime state & last-client teardown (`#5`), clearing `last_clipboard_snippet` when disconnected (`#14`),
-> UDP discovery respecting `server.bind_address` (`#7`), `mconnect-<host>` CN + 10-year TLS cert validity (`#16`),
-> structured `clipboard_get` `result.payload.data` (`#2`), IPv6-safe `DiscoveredDeck.extractHost()` (`#6`),
-> `AtomicReference` TLS pinning state (`#12`), RFC 6455 Ping/Pong keepalive standardization (`#81`), private `0700`
-> `$XDG_STATE_HOME/mconnect/recordings` dir + UUID-suffixed session IDs (`#23`), non-rebroadcasting chunk tracking + safe
-> `OggOpusStitcher` fallback retention (`#28`), SHA-256 verified `discord_chunk_ack` (`#85`), async `tokio::process::Command`
-> and bounded `pacat` stdin writes in `discord.rs` (`#22`), dynamic ALSA card/mic recovery without hardcoded PCI IDs
-> (`#26`), owned `pacat` PID tracking + mono virtual mic alignment (`#27`), and `audio_router.rs` verified port switches,
-> subscriber-gated polling, scoped `Ports:` parsing, and persisted `[audio_router].enabled` (`#29`), Mutex-serialized
-> `PhoneMicStreamer` lifecycle + generation-guarded source switching (`#20`), async `MediaCodec.Callback`
-> `OpusEncoderWrapper` fixing `INFO_OUTPUT_FORMAT_CHANGED` frame shifts (`#21`, `#83`), `PhoneMicStreamer` dead code
-> removal + supervised/cancelled `TileService` coroutine scopes (`#34`), validated `camera_start` params &
-> `bind_address` (`#18`), resilient fail-closed TLS camera ingest loop without `session_token` broadcasts (`#19`),
-> Mutex-serialized `PhoneCameraStreamer` preserving resolution across lens switch (`#30`), `DeckService` migrated
-> to `LifecycleService` (`#84`), atomic `screen_share::start_for_peer()` guard (`#24`), mDNS-safe `disable_wireless_adb()`
-> (`#25`), `KEYCODE_SLEEP` (`223`) in `stop_and_power_off()` (`#31`), stdin `adb pair` + concurrency guard + strict
-> `peer_ip` matching in `wireless_adb.rs` (`#32`), and typed mDNS timeout check / stderr `JoinHandle` await /
-> `symlink_metadata` socket check (`#33`).
+## Platform & Installation
 
----
+| Limitation | Effect | Workaround | Issue |
+|---|---|---|---|
+| Linux daemon targets Arch Linux x86_64 only | No Fedora/Debian/ARM packages yet (`pipewire`, `ffmpeg`, `v4l2loopback` expected) | Build from source on Arch or adapt `packaging/` for other distros | — |
+| No standalone Linux GUI | Desktop UI requires the Dux Modular Shell plugin; non-DMS users are CLI-only | Use `mconnect` CLI, `mconnect pair`, and `mconnect-state.json` | [#100](https://github.com/HyperAfnan/Mconnect/issues/100) |
+| Dux plugin requires DMS `>= 2.2.0` | Older DMS versions cannot load the plugin | Upgrade Dux Modular Shell | — |
+| Protocol v2 requires re-pairing from v1 clients | Legacy token-only `trusted_devices.toml` entries are dropped on load | Re-pair the phone via `mconnect pair` | — |
 
 ## Security & Transport
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| Default bind is `0.0.0.0` | Reachable on all local interfaces (filtered by `is_trusted_peer_ip()`) | Set `server.bind_address` or restrict ports `8765`/`8766` via firewall | — |
-| One-way TLS + static bearer token | Not yet upgraded to mutual TLS (mTLS) | Use on trusted networks; revoke unused devices | [#78](https://github.com/HyperAfnan/Mconnect/issues/78) |
-| `EncryptedSharedPreferences` deprecated | Planned migration to Jetpack DataStore + Google Tink | None required today | [#77](https://github.com/HyperAfnan/Mconnect/issues/77) |
-
-## Daemon, CLI & Multi-Client
-
-| Limitation | Effect | Workaround | Issue |
-|---|---|---|---|
-| `send_clip_hook` unbounded & clipboard broadcasts with 0 clients | Unnecessary hook traffic when offline | Stop `wl-paste` watcher if unused | [#43](https://github.com/HyperAfnan/Mconnect/issues/43) |
+| Default bind is `0.0.0.0` | Reachable on all local interfaces (non-private peers are dropped by `is_trusted_peer_ip()` when `server.allow_only_private_network = true`) | Set `server.bind_address` or restrict ports `8765`/`8766` via firewall | — |
+| OBS control is only available via the protocol/CLI | The v2 Android UI has no OBS card (legacy `ObsStudioCard` is unused); DMS does not expose OBS controls | Drive OBS through the wire protocol / CLI commands documented in [`features/obs-studio.md`](./features/obs-studio.md) | — |
 
 ## Camera, Audio & Recording
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| Camera codec/resolution/FPS hardcoded to H.264 `1920x1080` @ `30fps` | No UI selector for `720p`/`480p`, `60fps`, or MJPEG | Use 5 GHz Wi-Fi or USB tethering for bandwidth | — |
-| `audio_router` still uses `pactl` polling when a client is connected | Periodic subprocess spawns while connected (PipeWire native migration planned) | Disable auto-routing if unused | [#82](https://github.com/HyperAfnan/Mconnect/issues/82) |
+| Camera start parameters are hardcoded in the Android app | The daemon accepts `resolution`/`fps`, but `DeckConnectionManager.startCamera()` always requests `1920x1080` @ `30fps` and there is no UI selector | None yet; camera runs at the default | — |
+| Virtual camera needs `ffmpeg` + `v4l2loopback-dkms` | Camera tile fails without those packages and a loaded `v4l2loopback` card (`/dev/video10` default) | Install both packages and load the module | — |
+| Phone -> PC audio requires Android 10+ (API 29) and per-session `MediaProjection` consent | Each session needs user approval for audio capture; DRM apps (`ALLOW_CAPTURE_BY_NONE`) output silence | Approve the projection banner per session | — |
+| Discord VC detection uses `niri msg windows` | Automatic VC detection only works on Niri; other compositors cannot detect Discord voice windows | Install `niri` or start/stop recording through the CLI/tile manually | — |
+| Hardware audio test (`test_phone_mic_lifecycle`) ignored by default | Requires a live PipeWire session | Run explicitly with `--ignored` on the desktop | — |
+| Crash/power-loss recovery for the virtual mic is manual | `kill -9` or power loss can leave `desx_mic` behind | Follow the orphaned virtual microphone playbook in [`operations.md`](./operations.md) | — |
 
-## Wireless ADB & Screen Sharing
-
-| Limitation | Effect | Workaround | Issue |
-|---|---|---|---|
-| None currently open in this subsystem | — | — | — |
-
-## Android UI, Notifications, Clipboard & Integrations
+## Wireless ADB, Screen Share & Developer Mode
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| `targetSdk` is still `34` | Behind current Android 15/16 targetSdk | Planned upgrade alongside decomposition | [#80](https://github.com/HyperAfnan/Mconnect/issues/80) |
-| Hardware audio test (`test_phone_mic_lifecycle`) is ignored by default | Requires live PipeWire session | Run explicitly with `--ignored` on desktop | — |
+| `WRITE_SECURE_SETTINGS` must be granted manually | Remote Wireless Debugging toggles and temporary developer mode are unavailable until granted | One-time `adb shell pm grant dev.desx android.permission.WRITE_SECURE_SETTINGS` | — |
+| Realme/OPPO/OnePlus "Disable permission monitoring" cannot be written by apps | Temporary developer mode may drop the `WRITE_SECURE_SETTINGS` grant when developer options are toggled off; the setting is shown read-only | Toggle "Disable permission monitoring" manually in Developer options | — |
+
+## Android UI, Notifications, Clipboard & Updates
+
+| Limitation | Effect | Workaround | Issue |
+|---|---|---|---|
+| Attention-based notification suppression and routing is not implemented | Notifications are filtered per app only (allow/block list, privacy mode) | Use per-app filters in `AppNotificationsScreen` | [#95](https://github.com/HyperAfnan/Mconnect/issues/95) |
+| In-app updater is Android-only | Linux users update via AUR/package manager; there are no desktop update notifications | Update `mconnect-bin` or reinstall the release tarball | — |
+| In-app updates require "Install unknown apps" permission and a user confirmation | Android cannot silently install an APK without Device Owner privileges; the APK is SHA-256 verified before the system installer opens | Enable the permission once, or install manually from GitHub Releases | — |
+| `Request a feature` screen is a local UI placeholder | It does not submit anything | Open a GitHub issue instead | — |
 
 ## Related
 

@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Users, contributors |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + working tree, 2026-11-11 |
+| **Verified against** | v1.0.0 release prep, 2026-12-28 |
 | **Source of truth** | `linux/mconnect/src/actions/`, `android/app/src/main/java/dev/desx/`, `dux-plugin/` |
 
 One page per user-facing capability. Each page follows the same structure: overview, user flow, protocol contract, implementation map, failure modes, and verification.
@@ -26,6 +26,7 @@ One page per user-facing capability. Each page follows the same structure: overv
 | System Telemetry & RAM | Implemented | `actions/metrics.rs` | `ControlScreen` inline High RAM tasks | `DeviceHeader.qml` | [`telemetry.md`](./telemetry.md) |
 | Process Manager & Task Killer | Implemented | `actions/processes.rs` | `ControlScreen` inline card + confirm dialog | — | [`process-manager.md`](./process-manager.md) |
 | Discovery & Dynamic QR Pairing | Implemented | `discovery.rs`, `pairing.rs` | `HomeScreen`, `PairingScreen` | `PairingModal.qml` (`dms qr`) | [`../connectivity.md`](../connectivity.md) |
+| In-App Updater (Android) | Implemented | — | `Settings → Updates`, `UpdateCheckWorker` | — | [`../android-app.md`](../android-app.md#5b-in-app-updater) |
 | Dux Shell & Control Center | Implemented | `runtime_state.rs` (`mconnect-state.json`) | — | `MConnectWidget.qml` | [`../dux-plugin.md`](../dux-plugin.md) |
 
 ---
@@ -33,7 +34,7 @@ One page per user-facing capability. Each page follows the same structure: overv
 ## Related Documentation
 
 - [`../architecture.md`](../architecture.md) — Subsystem connectivity and data paths
-- [`../../protocol/v1.md`](../../protocol/v1.md) — Protocol commands, events, and error codes
+- [`../../protocol/v2.md`](../../protocol/v2.md) — Protocol commands, events, and error codes
 - [`../daemon.md`](../daemon.md) — Linux daemon internals and runtime state publishing
 - [`../android-app.md`](../android-app.md) — Android application architecture and Material 3 design system
 - [`../dux-plugin.md`](../dux-plugin.md) — Dux Modular Shell plugin architecture and Control Center integration

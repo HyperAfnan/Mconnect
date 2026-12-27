@@ -4,7 +4,7 @@
 |---|---|
 | **Audience** | Desktop operators, support engineers |
 | **Status** | Implemented & Live Verified |
-| **Verified against** | `29bb5ce` + Arch Linux / Android 14 / DMS 2.1.0, 2026-11-11 |
+| **Verified against** | v1.0.0 release prep + Arch Linux / Android 16 / DMS 2.2+, 2026-12-28 |
 | **Source of truth** | This document; symptom-to-subsystem mappings across `docs/` |
 
 When diagnosing MConnect issues, start by streaming live logs from both the desktop daemon and the Android client:

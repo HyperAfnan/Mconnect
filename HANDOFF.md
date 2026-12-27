@@ -1,11 +1,52 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Implemented Android in-app updater for Issue #94 + concurrent Android color presets/wallpaper colors; plus prior daemon browser/terminal/OBS opener removal, DMS plugin review fixes, `mconnect.service` enable/autostart fix; working tree uncommitted)
+2026-12-28 (MConnect v1.0.0 release prep: new logo across Android/Dux plugin, DMS preview screenshot crop, AUR PKGBUILD deps, version bump 0.1.0 → 1.0.0, README/docs/dux-plugin/registry sync; working tree uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
-> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#94` Android updater, `#96` live-verified, and `#97` implemented locally pending commit.)
+> **Confirmed Open:** **0** architectural issues remain in the renamed `v1.0.0` milestone! Open v1.0.0 issues are `#98` (logo, now implemented) and `#99` (DMS registry push); `#95`/`#100` are in `v2.0.0`.
+
+## 🚀 Session 2026-12-28 — MConnect v1.0.0 Release Prep (Logo, Version Bump, Docs Sync, DMS Preview)
+
+**Current State:**
+- New MConnect logo integrated across Android (adaptive foreground, monochrome themed icon, notification icon, About logo), Dux plugin (`assets/icon.svg` + `assets/icon.png`), and README. Source `~/Downloads/MConnect logo.png` already had alpha-0 rounded corners (viewers rendered them white); alpha was normalized and all assets generated from it.
+- Release prep for **v1.0.0** completed in the working tree (uncommitted): all version pins, README release copy, `Pre-release` pill removed, stale docs synced, dux-plugin/registry descriptions updated.
+- DMS PR #1352 review feedback addressed: `docs/assets/dms-expanded-{dark,light}.png` cropped 614×1048 → 614×688 to remove the top bar (matches maintainer `hthienloc` example).
+- Arch AUR readiness audited: all 8 CI secrets present; local `~/.ssh/aur` authenticates as `hyperafnan`; `mconnect-bin` not yet on AUR (CI empty-repo clone+push creates it); `PKGBUILD` missing runtime deps fixed (`libnotify`, `which` depends; `alsa-utils`, `niri` optdepends); `pkgver=1.0.0`.
+- Nothing committed, tagged, or pushed yet; DMS registry checkout also has uncommitted metadata changes.
+
+**Recent Changes:**
+- **Logo**: replaced XML vectors `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`, `ic_desx_notification.xml` with `drawable-{mdpi..xxxhdpi}/` PNGs; `ic_launcher_background.xml` solid `#0C2B47`; added `drawable-xxxhdpi/app_logo.png`; `AboutScreen.kt` uses `R.drawable.app_logo`; `dux-plugin/assets/icon.svg` now embeds a 512 px PNG + new `icon.png`; `.gitignore` exceptions for `android/app/src/main/res/**/*.png`, `dux-plugin/assets/*.png`, `.kotlin/`.
+- **Version bump**: `linux/mconnect/Cargo.toml` + `Cargo.lock`, `android/app/build.gradle.kts`, `MainActivity.kt`, `AboutScreen.kt`, `update/UpdateManager.kt` fallbacks, `packaging/aur/PKGBUILD` `pkgver`, `.github/workflows/release.yml` default `1.0.0-dev.<sha>`, `docs/android-app.md`, `docs/daemon.md`.
+- **README.md**: release/license/platform badges replace v0.1.0 placeholder; 1.0 Status; prerequisites add `libnotify`/`which`/`alsa-utils`/`niri`; removed the "Verify Downloaded Release Files" section; Android install points to the latest release APK and DMS plugin install points to the Dux plugin registry (manual symlink kept as dev fallback); Security Model rewritten for protocol v2 mTLS; `protocol/v2.md` links.
+- **Dux plugin**: description clause updated in `plugin.json`, `hyperafnan-mconnect.json`, `docs/dux-plugin.md` (both snippets), and `dux-plugin-registry/plugins/hyperafnan-mconnect.json`; `dux-plugin/README.md` install copy updated.
+- **Docs sync**: rewrote `docs/limitations.md` around current constraints; updated `operations.md`, `connectivity.md` (mTLS pairing/revocation/hello/capabilities/timing), `security.md` (updater hardening, mTLS wording, allowlist), `daemon.md` (crate layout/revocation/trust store), `architecture.md`, `docs/README.md`, `development.md` (DMS 2.2+, Gradle 9.4.1, test counts, releases section, protocol v2), `testing.md` (counts, mTLS/updater/theme QA, RSS range), `troubleshooting.md`, `features/README.md`, and headers.
+- **Screenshots/AUR**: cropped DMS expanded previews; PKGBUILD deps + `pkgver=1.0.0`.
+- `HANDOFF.md`: this entry.
+
+**Verified:**
+- `cargo test --manifest-path linux/mconnect/Cargo.toml --locked --offline` — **180 passed, 0 failed, 1 ignored** (3.20 s); `cargo build --release --locked --offline` — clean (0 warnings, 34.43 s).
+- `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon --offline` — **BUILD SUCCESSFUL** (123 tests, 0 failures, 0 skipped; R8 + `lintVitalRelease`); `aapt2 dump badging` shows `versionName='1.0.0'`.
+- `jq` valid for `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json`, registry entry; `qmllint dux-plugin/*.qml dux-plugin/*/*.qml` exit 0; registry `python3 .github/generate.py --validate` → `Validation successful!`; `makepkg --printsrcinfo` on temp copy shows `pkgver = 1.0.0`.
+- Stale-string sweep (`0.1.0`/`v0.1.0`/`Pre-release`/`2.1.0`/`44 tests`/`permanent_token`/`bhang-bhosda`) across README/docs/dux-plugin → no matches outside historical `docs/plan.md` and test fixtures.
+- `git diff --check` clean.
+
+**Next Steps:**
+1. Review/commit the release-prep working tree (suggested commits: branding, DMS screenshot crop, AUR deps, `chore(release): prepare v1.0.0`); push `main` and confirm `ci.yml` green.
+2. Push the cropped DMS screenshots and registry metadata in `/home/afnan/Projects/dux-plugin-registry`, then mark PR #1352 ready for review (#99).
+3. Run the Release `workflow_dispatch` dry-run (`version: 1.0.0`, `test_gpg_signing: true`), then tag `v1.0.0`, push the tag, verify GitHub Release assets + AUR `mconnect-bin` publish.
+
+**Decisions & Rationales:**
+- Kept historical `docs/plan.md`, `SECURITY-REVIEW.md`, old `HANDOFF.md` entries, and SemVer test fixtures on `0.1.0` untouched; only live version pins/docs synced to `1.0.0`.
+- Adaptive icon uses the full logo scaled into the central 72 dp of the 108 dp foreground over a matching `#0C2B47` background so all launcher masks look full-bleed; monochrome/notification icons derive from a background-distance silhouette that keeps the link glyph as a cutout.
+- README Security Model now reflects protocol v2 (mTLS client certs in Android Keystore, fingerprint-only trust store, no static bearer tokens).
+- Kept `docs/limitations.md` focused on real remaining gaps (camera UI hardcoding, DRM capture silence, manual `WRITE_SECURE_SETTINGS`, Realme permission monitoring, no Linux GUI, Android-only updater, DMS 2.2+ requirement) instead of resolved audit rows.
+
+**Known Issues & Blockers:**
+- Nothing committed/pushed in either repo; `HANDOFF.md` update pending commit.
+- `docs/assets/android-settings.png` still predates the theme presets (recapture after the release build if desired).
+- AUR publish path cannot be dry-run locally; first real validation happens on the `v1.0.0` tag.
 
 ## 📦 Session 2026-12-27 — Implemented Android In-App Updater (Issue #94)
 
