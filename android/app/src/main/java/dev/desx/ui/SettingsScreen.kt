@@ -15,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,12 +22,17 @@ import dev.desx.adb.WirelessAdbManager
 import dev.desx.model.ScreenShareStartParams
 import dev.desx.screen.ScreenSharePreset
 import dev.desx.ui.components.*
+import dev.desx.ui.theme.ColorPreset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(
     appVersionLabel: String,
+    colorPreset: ColorPreset,
+    useWallpaperColors: Boolean,
+    onSelectColorPreset: (ColorPreset) -> Unit,
+    onToggleWallpaperColors: (Boolean) -> Unit,
     isBatteryOptimizationExempt: Boolean,
     onDisableBatteryOptimization: () -> Unit,
     autoAudioRoutingEnabled: Boolean,
@@ -97,10 +101,6 @@ fun SettingsScreen(
         }
     }
 
-    // Placeholder state for Theme section (local UI state only; active app theme stays Lavender)
-    var placeholderTheme by remember { mutableStateOf("Lavender") }
-    var placeholderWallpaper by remember { mutableStateOf(false) }
-
     var adbPairingCode by remember { mutableStateOf("") }
 
     val selectedPreset = remember(screenShareParams.maxSize) {
@@ -143,34 +143,32 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Theme (placeholder — local visual state only)
+            // 1. Theme
             item(key = "sec_theme") {
                 Column {
                     SettingsSectionHeader("Theme")
                     SettingsCard {
                         SettingsChoiceRow(
                             label = "Color preset",
-                            subtitle = if (placeholderWallpaper) {
+                            subtitle = if (useWallpaperColors) {
                                 "Wallpaper colors are on. Pick a preset to turn them off."
                             } else {
                                 "Applies across the app"
                             },
-                            options = listOf(
-                                ChoiceOption("Lavender", "Lavender", Color(0xFFD0BCFF)),
-                                ChoiceOption("Ocean", "Ocean", Color(0xFF8AD0EC)),
-                                ChoiceOption("Forest", "Forest", Color(0xFF9CD49F))
-                            ),
-                            selectedId = if (placeholderWallpaper) null else placeholderTheme,
-                            onSelect = {
-                                placeholderTheme = it
-                                placeholderWallpaper = false
-                            }
+                            options = ColorPreset.entries.map { ChoiceOption(it.name, it.label, it.swatch) },
+                            selectedId = if (useWallpaperColors) null else colorPreset.name,
+                            onSelect = { id -> onSelectColorPreset(ColorPreset.fromName(id)) }
                         )
                         SettingsToggleRow(
                             label = "Use wallpaper colors",
-                            subtitle = "Material You, Android 12 and later",
-                            checked = placeholderWallpaper,
-                            onCheckedChange = { placeholderWallpaper = it },
+                            subtitle = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                                "Material You requires Android 12 or later"
+                            } else {
+                                "Material You, Android 12 and later"
+                            },
+                            checked = useWallpaperColors,
+                            onCheckedChange = onToggleWallpaperColors,
+                            enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
                             showDivider = false
                         )
                     }

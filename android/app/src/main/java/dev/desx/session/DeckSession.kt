@@ -25,6 +25,11 @@ import dev.desx.pairing.PairingManager
 import dev.desx.screen.ScreenSharePrefs
 import dev.desx.service.DeckService
 import dev.desx.service.ReconnectWorker
+import dev.desx.ui.theme.ThemePrefs
+import dev.desx.update.ApkDownloader
+import dev.desx.update.GitHubUpdateApi
+import dev.desx.update.UpdateManager
+import dev.desx.update.UpdatePreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,6 +72,26 @@ class DeckSession(context: Context) {
         }
     )
     val screenSharePrefs = ScreenSharePrefs(appContext)
+    val themePrefs = ThemePrefs(appContext)
+
+    private val updateUserAgent: String = runCatching {
+        @Suppress("DEPRECATION")
+        appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?.let { "MConnect-Android/$it" }
+        ?: "MConnect-Android"
+
+    val updateManager = UpdateManager(
+        context = appContext,
+        scope = scope,
+        api = GitHubUpdateApi(updateUserAgent),
+        preferences = UpdatePreferences(appContext),
+        downloader = ApkDownloader(
+            baseDir = java.io.File(appContext.cacheDir, "updates"),
+            client = GitHubUpdateApi.buildUpdateHttpClient(callTimeoutSeconds = 0L),
+            userAgent = updateUserAgent
+        )
+    )
 
     private val networkMonitor: NetworkConnectivityMonitor = NetworkConnectivityMonitor(
         appContext,

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -23,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberDrawerState
@@ -56,10 +58,12 @@ import dev.desx.ui.UpdatesScreen
 import dev.desx.ui.components.MConnectDrawerContent
 import dev.desx.ui.notifications.InstalledAppsLoader
 import dev.desx.ui.notifications.NotificationAppEntry
-import dev.desx.ui.theme.DeckDarkBg
 import dev.desx.ui.theme.DesxTheme
+import dev.desx.update.UpdateInstaller
+import dev.desx.update.UpdateNotifier
 import dev.desx.widget.DeckActionsWidgetProvider
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class AppScreen {
     HOME,
@@ -80,11 +84,41 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionManager: DeckConnectionManager
     private var isBatteryOptimizationExempt by mutableStateOf(true)
     private var pendingWidgetAction by mutableStateOf<String?>(null)
+    private var pendingOpenUpdates by mutableStateOf(false)
+    private var pendingInstallUpdate by mutableStateOf(false)
+    private var lastInstallLaunchPath: String? = null
+    private var lastInstallLaunchAtMs: Long = 0L
+    private var pendingInstallApkPath: String? = null
 
     private fun captureWidgetAction(incoming: Intent?) {
         val action = incoming?.getStringExtra(DeckActionsWidgetProvider.EXTRA_WIDGET_ACTION) ?: return
         incoming.removeExtra(DeckActionsWidgetProvider.EXTRA_WIDGET_ACTION)
         pendingWidgetAction = action
+    }
+
+    private fun captureUpdateIntent(incoming: Intent?) {
+        if (incoming == null) return
+        if (incoming.getBooleanExtra(UpdateNotifier.EXTRA_OPEN_UPDATES, false)) {
+            incoming.removeExtra(UpdateNotifier.EXTRA_OPEN_UPDATES)
+            pendingOpenUpdates = true
+        }
+        if (incoming.getBooleanExtra(UpdateNotifier.EXTRA_INSTALL_UPDATE, false)) {
+            incoming.removeExtra(UpdateNotifier.EXTRA_INSTALL_UPDATE)
+            pendingInstallUpdate = true
+        }
+    }
+
+    private fun openAppNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        }
+        runCatching { startActivity(intent) }
+            .onFailure {
+                runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                    .onFailure {
+                        Toast.makeText(this, "Open Android notification settings for MConnect", Toast.LENGTH_LONG).show()
+                    }
+            }
     }
 
     private fun checkBatteryOptimizationExempt(): Boolean {
@@ -120,6 +154,7 @@ class MainActivity : ComponentActivity() {
         pairingManager = session.pairingManager
         connectionManager = session.connectionManager
         captureWidgetAction(intent)
+        captureUpdateIntent(intent)
 
         val appVersionLabel = runCatching {
             @Suppress("DEPRECATION")
@@ -131,10 +166,14 @@ class MainActivity : ComponentActivity() {
                 androidx.lifecycle.compose.LocalLifecycleOwner provides this,
                 androidx.compose.ui.platform.LocalLifecycleOwner provides this
             ) {
-                DesxTheme {
+                val themeState by session.themePrefs.state.collectAsStateWithLifecycle()
+                DesxTheme(
+                    colorPreset = themeState.preset,
+                    dynamicColor = themeState.useWallpaperColors
+                ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
-                        color = DeckDarkBg
+                        color = MaterialTheme.colorScheme.background
                     ) {
                         val pairingStoreState by pairingManager.storeState.collectAsStateWithLifecycle()
                         val isPairingStoreLoaded by pairingManager.isLoaded.collectAsStateWithLifecycle()
@@ -183,6 +222,16 @@ class MainActivity : ComponentActivity() {
                         val isPermissionMonitoringDisabled by session.wirelessAdbManager.isPermissionMonitoringDisabled.collectAsStateWithLifecycle()
                         val lastErrorMessage by session.lastErrorMessage.collectAsStateWithLifecycle()
 
+                        val updateManager = session.updateManager
+                        val updateCheckStatus by updateManager.checkStatus.collectAsStateWithLifecycle()
+                        val availableUpdate by updateManager.availableUpdate.collectAsStateWithLifecycle()
+                        val latestRelease by updateManager.latestRelease.collectAsStateWithLifecycle()
+                        val updateDownloadState by updateManager.downloadState.collectAsStateWithLifecycle()
+                        val autoCheckUpdates by updateManager.autoCheck.collectAsStateWithLifecycle()
+                        val autoInstallUpdates by updateManager.autoInstall.collectAsStateWithLifecycle()
+                        val updateNotifications by updateManager.updateNotifications.collectAsStateWithLifecycle()
+                        val lastUpdateCheckedAt by updateManager.lastCheckedAt.collectAsStateWithLifecycle()
+
                         val initialScreen = if (pairingManager.getPairedDecks().isNotEmpty()) AppScreen.CONTROL else AppScreen.HOME
                         var currentScreen by rememberSaveable { mutableStateOf(initialScreen) }
                         var previousRoot by rememberSaveable { mutableStateOf(initialScreen) }
@@ -190,6 +239,7 @@ class MainActivity : ComponentActivity() {
                         // AUI-02: whether this SCAN visit actually started a pairing connect. Only
                         // then may Back / Cancel tear the connection down.
                         var pairingConnectionInitiated by rememberSaveable { mutableStateOf(false) }
+                        var launchDecisionApplied by remember { mutableStateOf(false) }
 
                         val settingsListState = rememberLazyListState()
                         var installedApps by remember { mutableStateOf<List<NotificationAppEntry>>(emptyList()) }
@@ -343,6 +393,64 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        val installPermissionLauncher = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.StartActivityForResult()
+                        ) { _ ->
+                            val path = pendingInstallApkPath
+                            if (path != null) {
+                                val file = File(path)
+                                if (UpdateInstaller.canInstallPackages(this@MainActivity) && file.exists()) {
+                                    lastInstallLaunchPath = file.absolutePath
+                                    lastInstallLaunchAtMs = SystemClock.elapsedRealtime()
+                                    if (!UpdateInstaller.launchInstaller(this@MainActivity, file)) {
+                                        Toast.makeText(this@MainActivity, "Could not open the installer", Toast.LENGTH_LONG).show()
+                                    }
+                                    pendingInstallApkPath = null
+                                }
+                            }
+                        }
+
+                        val requestInstall: (File) -> Unit = { file ->
+                            val now = SystemClock.elapsedRealtime()
+                            val duplicate = lastInstallLaunchPath == file.absolutePath &&
+                                now - lastInstallLaunchAtMs < INSTALL_LAUNCH_DEDUPE_MS
+                            if (!duplicate) {
+                                if (UpdateInstaller.canInstallPackages(this@MainActivity)) {
+                                    lastInstallLaunchPath = file.absolutePath
+                                    lastInstallLaunchAtMs = now
+                                    if (!UpdateInstaller.launchInstaller(this@MainActivity, file)) {
+                                        Toast.makeText(this@MainActivity, "Could not open the installer", Toast.LENGTH_LONG).show()
+                                    }
+                                    pendingInstallApkPath = null
+                                } else if (pendingInstallApkPath != file.absolutePath) {
+                                    lastInstallLaunchPath = file.absolutePath
+                                    lastInstallLaunchAtMs = now
+                                    pendingInstallApkPath = file.absolutePath
+                                    runCatching {
+                                        installPermissionLauncher.launch(
+                                            UpdateInstaller.buildUnknownSourcesSettingsIntent(this@MainActivity)
+                                        )
+                                    }.onFailure {
+                                        pendingInstallApkPath = null
+                                        Toast.makeText(
+                                            this@MainActivity,
+                                            "Allow installs from this app to update MConnect",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
+
+                        LaunchedEffect(Unit) {
+                            launch {
+                                updateManager.installRequests.collect { file ->
+                                    requestInstall(file)
+                                }
+                            }
+                            updateManager.requestInstallIfReady()
+                        }
+
                         LaunchedEffect(Unit) {
                             // Audio preferences are idempotent (Settings persists each change
                             // immediately), so re-applying them on recreation is safe and stays
@@ -380,6 +488,29 @@ class MainActivity : ComponentActivity() {
                                     requestNotificationPermissionIfNeeded()
                                     session.connect(paired)
                                 }
+                            }
+                            launchDecisionApplied = true
+                            if (pendingOpenUpdates) {
+                                pendingOpenUpdates = false
+                                navigateTo(AppScreen.UPDATES)
+                            }
+                            if (pendingInstallUpdate) {
+                                pendingInstallUpdate = false
+                                navigateTo(AppScreen.UPDATES)
+                                updateManager.installUpdate()
+                            }
+                        }
+
+                        LaunchedEffect(pendingOpenUpdates, pendingInstallUpdate, launchDecisionApplied) {
+                            if (!launchDecisionApplied) return@LaunchedEffect
+                            if (pendingOpenUpdates) {
+                                pendingOpenUpdates = false
+                                navigateTo(AppScreen.UPDATES)
+                            }
+                            if (pendingInstallUpdate) {
+                                pendingInstallUpdate = false
+                                navigateTo(AppScreen.UPDATES)
+                                updateManager.installUpdate()
                             }
                         }
 
@@ -619,6 +750,10 @@ class MainActivity : ComponentActivity() {
                                     AppScreen.SETTINGS -> {
                                         SettingsScreen(
                                             appVersionLabel = appVersionLabel,
+                                            colorPreset = themeState.preset,
+                                            useWallpaperColors = themeState.useWallpaperColors,
+                                            onSelectColorPreset = { session.themePrefs.selectPreset(it) },
+                                            onToggleWallpaperColors = { session.themePrefs.setUseWallpaperColors(it) },
                                             isBatteryOptimizationExempt = isBatteryOptimizationExempt,
                                             onDisableBatteryOptimization = { requestDisableBatteryOptimization() },
                                             autoAudioRoutingEnabled = audioRoutingState.enabled,
@@ -756,6 +891,29 @@ class MainActivity : ComponentActivity() {
                                     AppScreen.UPDATES -> {
                                         UpdatesScreen(
                                             appVersionLabel = appVersionLabel,
+                                            checkStatus = updateCheckStatus,
+                                            availableUpdate = availableUpdate,
+                                            latestRelease = latestRelease,
+                                            downloadState = updateDownloadState,
+                                            autoCheck = autoCheckUpdates,
+                                            autoInstall = autoInstallUpdates,
+                                            updateNotifications = updateNotifications,
+                                            lastCheckedAt = lastUpdateCheckedAt,
+                                            onCheckForUpdates = {
+                                                coroutineScope.launch {
+                                                    updateManager.checkForUpdate(dev.desx.update.UpdateCheckTrigger.MANUAL)
+                                                }
+                                            },
+                                            onInstallUpdate = { updateManager.installUpdate() },
+                                            onSetAutoCheck = { updateManager.setAutoCheck(it) },
+                                            onSetAutoInstall = { updateManager.setAutoInstall(it) },
+                                            onSetUpdateNotifications = { updateManager.setUpdateNotifications(it) },
+                                            onOpenNotificationSettings = { openAppNotificationSettings() },
+                                            onOpenReleasePage = { url ->
+                                                runCatching {
+                                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                                }
+                                            },
                                             onBack = { navigateBack() }
                                         )
                                     }
@@ -783,12 +941,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         captureWidgetAction(intent)
+        captureUpdateIntent(intent)
     }
 
     override fun onStart() {
         super.onStart()
         discoveryService.startDiscovery()
         discoveryService.triggerDiscoveryBurst()
+        if (::session.isInitialized) {
+            session.updateManager.notifyAppForeground(true)
+            if (pendingInstallApkPath == null) {
+                session.updateManager.requestInstallIfReady()
+            }
+        }
     }
 
     override fun onResume() {
@@ -813,6 +978,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (::session.isInitialized) {
+            session.updateManager.notifyAppForeground(false)
+        }
         // Discovery is application-scoped under DeckSession so background reconnections continue
     }
 
@@ -820,5 +988,9 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         // The deck session is application-scoped on purpose: Activity recreation
         // (rotation, theme change) must not drop the socket or the microphone.
+    }
+
+    private companion object {
+        private const val INSTALL_LAUNCH_DEDUPE_MS = 1500L
     }
 }

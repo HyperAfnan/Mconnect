@@ -23,6 +23,10 @@ class BootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         receiverScope.launch {
             try {
+                if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                    runCatching { (appContext as? DesxApp)?.session?.updateManager?.onPackageReplaced() }
+                        .onFailure { Log.w(TAG, "Failed to reset updater state after package replace", it) }
+                }
                 val pairingManager = (appContext as? DesxApp)?.session?.pairingManager
                     ?: PairingManager(appContext)
                 val hasPairedDecks = runCatching {

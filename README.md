@@ -60,7 +60,7 @@
   </tbody>
 </table>
 <p align="center">
-  <sub>Dux Modular Shell (DMS) screenshots automatically switch between light and dark to match your GitHub theme. The Android app currently uses a dark Material 3 theme only.</sub>
+  <sub>Dux Modular Shell (DMS) screenshots automatically switch between light and dark to match your GitHub theme. The Android app uses a dark Material 3 theme only (Lavender, Ocean, and Forest presets, or Material You wallpaper colors on Android 12+).</sub>
 </p>
 
 ---

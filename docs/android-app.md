@@ -27,7 +27,7 @@ flowchart TD
         FGS["DeckService (connectedDevice|microphone|camera|mediaProjection)"]
         NotifListener["DeckNotificationListenerService"]
         Boot["BootReceiver"]
-        Worker["ReconnectWorker (WorkManager)"]
+        Worker["ReconnectWorker + UpdateCheckWorker (WorkManager)"]
         Widget["DeckActionsWidgetProvider + WidgetActionReceiver"]
         Tiles["7 Quick Settings TileServices"]
     end
@@ -37,6 +37,7 @@ flowchart TD
         Tls["TlsPinningTrustManager + ClientKeyManager"]
         Auto["AutoConnectCoordinator"]
         Pairing["PairingManager (DataStore + Tink AEAD)"]
+        Updater["UpdateManager + GitHubUpdateApi + ApkDownloader"]
         Discovery["DeckDiscoveryService + NetworkConnectivityMonitor"]
         Audio["PhoneMicStreamer + OpusEncoderWrapper + OggOpusStitcher + AudioBridge"]
         Camera["PhoneCameraStreamer + CameraStreamClient"]
@@ -51,13 +52,14 @@ flowchart TD
         Control["ControlScreen (5x2 Tiles + Clipboard + High RAM Tasks)"]
         Scan["PairingScreen (QR Scanner + Manual JSON)"]
         Settings["SettingsScreen + AppNotificationsScreen"]
-        Sub["AboutScreen + UpdatesScreen* + RequestFeatureScreen*"]
+        Sub["AboutScreen + UpdatesScreen + RequestFeatureScreen*"]
     end
 
     App --> Session
     Session --> Conn
     Session --> Auto
     Session --> Pairing
+    Session --> Updater
     Session --> Layout
     Session --> Discovery
     Session --> Audio
@@ -67,6 +69,7 @@ flowchart TD
     Conn --> Tls
     Conn --> Camera
     Boot --> Worker
+    Worker --> Updater
     Widget --> FGS
     Tiles --> FGS
     Activity --> Chrome
@@ -77,15 +80,16 @@ flowchart TD
     Settings --> Sub
 ```
 
-<sub>*`UpdatesScreen`, `RequestFeatureScreen`, and the Settings `Theme` section are currently local UI placeholders.</sub>
+<sub>*`RequestFeatureScreen` is currently a local UI placeholder.</sub>
 
 ### Module Responsibilities
 
 | Package | Key Classes | Responsibility |
 |---|---|---|
 | `dev.desx` | `MainActivity`, `DesxApp`, `AppScreen` | Process lifecycle anchor, permission launchers, `ModalNavigationDrawer`, and `AppScreen` navigation host. |
-| `dev.desx.session` | `DeckSession` | Application-scoped coordinator owning connection, pairing, discovery, clipboard, ADB, and audio managers. |
-| `dev.desx.service` | `DeckService`, `BootReceiver`, `ReconnectWorker` | Foreground service anchor (`connectedDevice\|microphone\|camera\|mediaProjection`, wake lock, ongoing notification), boot/update receiver, and WorkManager reconnect scheduling. |
+| `dev.desx.session` | `DeckSession` | Application-scoped coordinator owning connection, pairing, discovery, clipboard, ADB, audio, theme, and update managers. |
+| `dev.desx.service` | `DeckService`, `BootReceiver`, `ReconnectWorker`, `UpdateCheckWorker` | Foreground service anchor (`connectedDevice\|microphone\|camera\|mediaProjection`, wake lock, ongoing notification), boot/update receiver, WorkManager reconnect scheduling, and daily GitHub release check. |
+| `dev.desx.update` | `UpdateManager`, `UpdatePolicy`, `UpdateVersion`, `UpdatePreferences`, `GitHubUpdateApi`, `ApkDownloader`, `UpdateNotifier`, `UpdateInstaller`, `UpdateModels` | GitHub Releases update check (startup/daily/manual), SemVer selection, notification channel `desx_updates`, SHA-256 verified APK download, and foreground install handoff. |
 | `dev.desx.notifications` | `DeckNotificationListenerService`, `NotificationFilterManager` | Notification listener service (mirroring/dismissals) and per-package filter preferences. |
 | `dev.desx.connection` | `DeckConnectionManager`, `ConnectionMessageRouter`, `RecordingChunkSync`, `AutoConnectCoordinator`, `TlsPinningTrustManager`, `ClientKeyManager` | OkHttp WSS client with mandatory mTLS, command correlation (10 s timeout), auto-reconnect coordination, and SHA-256 certificate pinning. |
 | `dev.desx.discovery` | `DeckDiscoveryService`, `NetworkConnectivityMonitor` | mDNS (`NsdManager`) + UDP broadcast discovery with `MulticastLock`, plus network-change callbacks. |
@@ -97,7 +101,7 @@ flowchart TD
 | `dev.desx.screen` | `ScreenSharePrefs`, `ScreenShareTileService` | Persisted `scrcpy` options and Quick Settings tile for wireless screen sharing. |
 | `dev.desx.widget` | `DeckActionsWidgetProvider`, `WidgetActionReceiver` | Exported home-screen widget provider paired with unexported (`exported="false"`) action receiver for `TOGGLE_*` intents. |
 | `dev.desx.model` | `WireMessage`, `DeckTile`, `DiscoveredDeck`, `Protocol.kt` | Wire protocol v2 models, endpoint validation, and tile definitions. |
-| `dev.desx.ui.theme` | `Color.kt`, `Theme.kt`, `ExtendedColors.kt`, `Type.kt` | Material 3 Lavender dark surface container palette, semantic tokens (`success`, `warning`, `info`), and typography. |
+| `dev.desx.ui.theme` | `Color.kt`, `ColorPreset.kt`, `Theme.kt`, `ThemePrefs.kt`, `ExtendedColors.kt`, `Type.kt` | Material 3 dark palettes with Lavender/Ocean/Forest presets, persisted theme prefs and Material You wallpaper colors (Android 12+), semantic tokens (`success`, `warning`, `info`), and typography. |
 | `dev.desx.ui` | `HomeScreen`, `ControlScreen`, `PairingScreen`, `SettingsScreen`, `AppNotificationsScreen`, `AboutScreen`, `UpdatesScreen`, `RequestFeatureScreen`, `CameraBlackoutOverlay`, `V2Formatters` | Active v2 Compose screens, OLED camera blackout overlay, and pure formatting/filtering helpers. |
 | `dev.desx.ui.components` | `MConnectTopBar`, `MConnectDrawerContent`, `SettingsWidgets` | Shared `72.dp` top bar (`ScanQr`, `LinkOff` disconnect, `Back`), `300.dp` navigation drawer, and reusable settings list controls. |
 | `dev.desx.ui.notifications` | `InstalledAppsLoader` | Async IO helper loading installed/system apps for `AppNotificationsScreen`. |
@@ -107,16 +111,18 @@ flowchart TD
 
 ## 2. v2 Material 3 Design System & Navigation
 
-1. **Dark Lavender Palette (`M3DarkColorScheme`):** `dynamicColor` currently defaults to `false` so the app renders the
-   exact curated M3 dark tokens (`#141218` bg, `#1D1B20` / `#211F26` / `#2B2930` surface containers, `#D0BCFF` primary,
-   `#4F378B` primaryContainer). The **Theme** preset picker and wallpaper switch in `SettingsScreen` are currently local UI
-   placeholders.
+1. **Dark Material 3 Theme (`ColorPreset` + `ThemePrefs`):** the app is dark-only. `ColorPreset` defines curated dark
+   schemes — `Lavender` (default: `#D0BCFF` primary, `#141218` bg, `#1D1B20` / `#211F26` / `#2B2930` surface containers),
+   `Ocean` (`#8AD0EC` primary), and `Forest` (`#9CD49F` primary) — sharing neutral surface, outline, and error tokens.
+   `ThemePrefs` persists the selected preset and the **Use wallpaper colors** toggle (`desx_theme_prefs`); the toggle applies
+   Material You (`dynamicDarkColorScheme`) on Android 12+ and is disabled on older versions. Picking a preset turns wallpaper
+   colors off.
 2. **Semantic Color Tokens (`ExtendedColorScheme`):** Composition local providing `success`, `warning`, and `info` roles
    with paired container/content colors (used for the `ControlScreen` Audio Bridge permission banner and blackout/status cues).
 3. **Navigation Model (`AppScreen`):**
    - Root screens: `HOME` (saved & nearby devices) and `CONTROL` (conditional Audio Bridge `mediaProjection` banner, 5×2 quick tile grid, latest clipboard card, inline High RAM tasks card + `ConfirmEndTaskDialog`).
    - Drawer destinations (`MConnectDrawerContent`): `SCAN` (QR pairing + manual JSON fallback), `REQUEST_FEATURE` (placeholder), and `SETTINGS` (top bar has no `Back` button; system back returns to `previousRoot`).
-   - Settings sub-screens (preserving `settingsListState` scroll position): `APP_NOTIFICATIONS`, `UPDATES` (placeholder), and `ABOUT` (reuses `ic_launcher_foreground.xml`, dynamic version/ABI, GitHub links).
+   - Settings sub-screens (preserving `settingsListState` scroll position): `APP_NOTIFICATIONS`, `UPDATES` (in-app updater state, toggles, changelog, and install actions), and `ABOUT` (reuses `ic_launcher_foreground.xml`, dynamic version/ABI, GitHub links).
 4. **Canonical v2 Components:** `ModalNavigationDrawer`, `MConnectTopBar`, `LazyColumn`, custom `52×32` switch pills, choice chips, smooth sliders (`steps = 0`), rounded `24.dp` / `20.dp` cards, and `28.dp`↔`18.dp` animated quick tiles.
 
 ---
@@ -188,7 +194,40 @@ sequenceDiagram
 | `RECORD_AUDIO` | Phone microphone streaming | Runtime (mic feature) |
 | `POST_NOTIFICATIONS` | Ongoing foreground service notification (API 33+) | Runtime (first connect) |
 | `WRITE_SECURE_SETTINGS` | Toggle Android Wireless Debugging directly (`adb_wifi_enabled`) | Manual `adb shell pm grant` |
+| `REQUEST_INSTALL_PACKAGES` | Launch the system installer for a downloaded, SHA-256-verified update APK | User toggle in Android "Install unknown apps" settings |
 | `QUERY_ALL_PACKAGES` | Populate installed apps in `AppNotificationsScreen` | Install |
+
+---
+
+## 5b. In-App Updater
+
+Android-only GitHub Releases updater for `HyperAfnan/Mconnect` (no Linux daemon or protocol involvement):
+
+- **Triggers:** throttled cold-start check (at most once per 24 h), daily `UpdateCheckWorker` (WorkManager,
+  `NetworkType.CONNECTED`), and the manual **Check for updates** button on `UpdatesScreen`. Checks are
+  serialized with a mutex.
+- **Release selection (`UpdatePolicy` / `UpdateVersion`):** queries
+  `https://api.github.com/repos/HyperAfnan/Mconnect/releases?per_page=30` with its own plain (unpinned)
+  `OkHttpClient`, ignores drafts, ignores prereleases unless the installed `versionName` itself contains `-`
+  (prerelease/dev build), and compares SemVer tags (`v` stripped) against the installed `versionName`
+  (falling back to `longVersionCode` vs `MAJOR*10000 + MINOR*100 + PATCH`). The signed asset
+  `mconnect-<version>.apk` (never `-unsigned`) and `SHA256SUMS.txt` are selected; asset URLs must start with
+  `https://github.com/HyperAfnan/Mconnect/releases/download/`. Empty release lists show "No releases published yet".
+- **Preferences (`desx_update_prefs`):** `Automatically check for updates` (default on), `Install updates
+  automatically` (default off), `Update notifications` (default on), plus `last_checked_at`, `last_notified_tag`,
+  cached release JSON, and the verified APK path/version.
+- **Notifications:** channel `desx_updates` (`IMPORTANCE_DEFAULT`, created in `DesxApp.onCreate`). When auto-install
+  is off, an update notification is posted once per tag (content intent opens `UpdatesScreen`, action opens the
+  install flow). When auto-install is on, the APK is downloaded to `cacheDir/updates/`, streamed SHA-256 is verified
+  against `SHA256SUMS.txt`, and "Update ready to install" notification / foreground install request is raised.
+  Notifications respect `Update notifications` and the Android 13+ `POST_NOTIFICATIONS` permission.
+- **Install handoff (`UpdateInstaller` + `MainActivity`):** always foreground-initiated from `MainActivity`
+  (`EXTRA_OPEN_UPDATES` / `EXTRA_INSTALL_UPDATE` deep links). If `canRequestPackageInstalls()` is false, it opens
+  `Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES` for the package and continues on return; otherwise it launches the
+  system installer via `FileProvider` (`dev.desx.fileprovider`, `cache-path updates/`). Android still asks the user
+  to confirm the install; the system enforces matching signing keys.
+- **Cleanup:** reaching an up-to-date check cancels the update notification and prunes cached APKs; `BootReceiver`
+  on `MY_PACKAGE_REPLACED` calls `UpdateManager.onPackageReplaced()` to drop stale notifications/cache.
 
 ---
 
@@ -202,7 +241,7 @@ sequenceDiagram
   `DiscoveredDeckTest`, `OggOpusStitcherTest`, `RecordingSessionValidationTest`, `ScreenShareProtocolTest`,
   `TlsPinningTrustManagerTest`, `WidgetActionReceiverTest`, `WirelessAdbProtocolTest`,
   `TempDevModeControllerTest`, `TempDevModeFeatureTest`, `LaunchPolicyTest`, `PairingExitPolicyTest`,
-  `ScreenShareAdbPolicyTest`).
+  `ScreenShareAdbPolicyTest`, `UpdateVersionTest`, `UpdatePolicyTest`, `UpdateApiTest`, `ApkDownloaderTest`).
 
 ```bash
 cd android

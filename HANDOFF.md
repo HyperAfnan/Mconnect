@@ -1,11 +1,92 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Removed daemon browser/terminal launch and OBS opener/focus actions and dropped their plugin dependencies; plus prior DMS plugin review fixes, `mconnect.service` enable/autostart fix; working tree uncommitted)
+2026-12-27 (Implemented Android in-app updater for Issue #94 + concurrent Android color presets/wallpaper colors; plus prior daemon browser/terminal/OBS opener removal, DMS plugin review fixes, `mconnect.service` enable/autostart fix; working tree uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
-> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+> **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#94` Android updater, `#96` live-verified, and `#97` implemented locally pending commit.)
+
+## 📦 Session 2026-12-27 — Implemented Android In-App Updater (Issue #94)
+
+**Current State:**
+- Android-only GitHub Releases updater is wired end-to-end: checks `HyperAfnan/Mconnect` releases on throttled cold start (24 h), daily via WorkManager, and manually from `Settings → Updates`; compares SemVer tags against the installed build; notifies on update (or downloads + SHA-256-verifies the signed APK and opens the system installer when "Install updates automatically" is enabled).
+- `UpdatesScreen` now reflects real check/download state, wires all three toggles (`Automatically check for updates`, `Install updates automatically`, `Update notifications`), the notification-settings row, changelog (latest release notes), install button, and "View release" link.
+- No Linux daemon or protocol changes (Linux update notifications intentionally out of scope per user).
+- Uncommitted in a working tree that also contains the concurrent theme-preset session's changes.
+
+**Recent Changes:**
+- Added `android/app/src/main/java/dev/desx/update/`: `UpdateModels.kt` (GitHub API + cached `UpdateInfo` models), `UpdateVersion.kt` (SemVer 2.0 parse/compare, `versionCode` derivation, prerelease detection), `UpdatePolicy.kt` (eligible release selection, asset/checksum pick, URL allowlist, 24 h startup throttle), `UpdatePreferences.kt` (`desx_update_prefs` toggles + cached release + ready APK path/version), `UpdateApi.kt` (plain unpinned OkHttp GitHub client + `parseSha256Sums`), `ApkDownloader.kt` (streamed SHA-256 download/verify/atomic rename under `cacheDir/updates/`), `UpdateNotifier.kt` (channel `desx_updates`, update/install-ready notifications, deep-link extras), `UpdateInstaller.kt` (unknown-sources settings + FileProvider installer intents), `UpdateManager.kt` (serialized checks, download/install orchestration, StateFlow/SharedFlow state).
+- Added `android/app/src/main/java/dev/desx/service/UpdateCheckWorker.kt` (24 h periodic WorkManager check, `NetworkType.CONNECTED`).
+- Added tests under `android/app/src/test/java/dev/desx/update/`: `UpdateVersionTest.kt` (6), `UpdatePolicyTest.kt` (9), `UpdateApiTest.kt` (3), `ApkDownloaderTest.kt` (3).
+- Modified `session/DeckSession.kt` (`updateManager`), `DesxApp.kt` (`UpdateNotifier.createChannel`, worker schedule, throttled startup check), `service/BootReceiver.kt` (`onPackageReplaced` on `MY_PACKAGE_REPLACED`), `MainActivity.kt` (update StateFlows, `EXTRA_OPEN_UPDATES`/`EXTRA_INSTALL_UPDATE` deep links, foreground tracking, install permission/installer handoff with dedupe + permission-return guard, `UpdatesScreen` wiring), `ui/UpdatesScreen.kt`, `AndroidManifest.xml` (`REQUEST_INSTALL_PACKAGES`), `res/xml/file_paths.xml` (`updates` cache path), `res/values/strings.xml` (update strings), `docs/android-app.md` (architecture diagram/module table/updater section/permissions/tests).
+- Smoke-test follow-up: `UpdateManager.init` now restores `UpToDate`/`NoReleases` from cached release + `lastCheckedAt` so a relaunch inside the 24 h throttle no longer shows the generic Idle card.
+
+**Verified:**
+- `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleRelease --no-daemon --offline` — **BUILD SUCCESSFUL in 2m 40s**; **123 tests across 26 suites, 0 failures, 0 errors, 0 skipped** (incl. 21 new update tests); R8 + `lintVitalRelease` passed; `app-release-unsigned.apk` `2.5M`.
+- Live API check: `curl -sS -H "User-Agent: MConnect-Android/0.1.0" "https://api.github.com/repos/HyperAfnan/Mconnect/releases?per_page=30"` → `[]` (no tags published yet; manual check surfaces "No releases published yet").
+- **On-device smoke tests (`realme RMX3868`, `dev.desx` 0.1.0, user-signed V3 cert `c70b80b5…`, installed & verified with `apksigner`):**
+  - `EXTRA_OPEN_UPDATES` cold/hot deep links open `Settings → Updates`; defaults Auto-check ON / Install-auto OFF / Notifications ON and all toggles persist across force-stop + relaunch.
+  - Manual check → "No releases published yet · Installed: 0.1.0 · Checked N minutes ago"; offline check (airplane mode + Wi-Fi/data off) renders "Couldn't check for updates — Unable to resolve host api.github.com…" and logs `UpdateManager: Update check failed (trigger=MANUAL)`; zero crashes / FATAL exceptions in logcat.
+  - Channel `desx_updates` registered (`IMPORTANCE_DEFAULT`, badge); "Android notification settings → Open" opens system MConnect notification settings showing **MConnect session** + **MConnect updates**.
+  - Auto-check toggle cancels the `UpdateCheckWorker` JobScheduler job OFF and reschedules (`+23h59m`) ON; ReconnectWorker job unaffected.
+  - Back navigation `Updates → Settings → Control` works.
+  - Post-restart status restore fix verified: relaunch 9 min after a successful check (inside throttle) shows "No releases published yet · Checked 9 minutes ago".
+- `git diff --check` clean.
+- Note: the first test attempt collided with a concurrent Gradle build (`testDebugUnitTest assembleDebug` from the theme session) and failed with `NoSuchFileException: .../in-progress-results-generic*.bin`; the rerun after that build finished passed.
+
+**Next Steps:**
+1. Review/commit the updater changes alongside the concurrent theme-preset work (or split commits), then push when ready to close `#94`.
+2. Publish a newer tag (e.g. `v0.1.0`) so the live update-available notification, SHA-256 APK download, and installer handoff flow can be exercised end-to-end on device.
+3. Optional: on-device check of the "Update ready" notification + unknown-sources permission prompt once a release exists.
+
+**Decisions & Rationales:**
+- Version comparison uses SemVer from `tag_name` (leading `v` stripped) vs installed `versionName`, with `longVersionCode` fallback derived as `MAJOR*10000 + MINOR*100 + PATCH` (matches `.github/workflows/release.yml`); unknown/malformed versionNames fall back to versionCode.
+- Stable, prerelease-aware channel: prerelease tags are ignored unless the installed `versionName` contains `-` (prerelease/dev build), so release builds stay stable while dev/rc installs can receive prereleases.
+- Startup check is throttled to 24 h; daily worker uses 24 h initial delay; manual check always runs; all checks serialize behind a `Mutex`.
+- `Install updates automatically` ON downloads the signed `mconnect-<version>.apk`, verifies SHA-256 against the release's `SHA256SUMS.txt` (fail closed), then requests install (foreground direct, background via "Update ready" notification); OFF posts an "Update available" notification once per tag and opens `UpdatesScreen`.
+- Install handoff always goes through `MainActivity` (avoids Android background activity-launch restrictions), uses `REQUEST_INSTALL_PACKAGES` + `ACTION_MANAGE_UNKNOWN_APP_SOURCES` when needed, and hands the verified APK to the system installer via `FileProvider`; Android still asks the user to confirm (silent install requires Device Owner).
+- Dedicated unpinned OkHttp client for GitHub (never the pinned deck client); only HTTPS and `https://github.com/HyperAfnan/Mconnect/releases/download/` asset URLs are accepted; cached APKs live in app-private `cacheDir/updates/`.
+- Left the "Share app APK" row untouched as an out-of-scope placeholder.
+
+**Known Issues & Blockers:**
+- Repo has no release tags yet, so the live update-notification/installer path is covered only by unit tests + API schema/empty-list check; on-device smoke test pending.
+- Background check failures are logged and keep cached state silently; manual checks render the error in `UpdatesScreen`.
+- Concurrent theme-preset changes from another session share the same uncommitted working tree; updater work layered onto `MainActivity.kt`/`DeckSession.kt` without touching theme code.
+
+## 🎨 Session 2026-12-27 — Implemented Android Theme Presets and Wallpaper Colors
+
+**Current State:**
+- Settings → Theme is no longer a placeholder: the **Lavender / Ocean / Forest** color presets and the **Use wallpaper colors** toggle now apply app-wide, update immediately, and persist across restarts (`desx_theme_prefs`). Resolves the REPORT.md audit item AUI-25 Theme-section placeholder.
+- App remains dark-only. Material You uses `dynamicDarkColorScheme` on Android 12+ (API 31); the toggle is disabled with an explanatory subtitle on older versions.
+- Unrelated uncommitted Update-checker work is present in the working tree from a concurrent session; not touched by this session.
+
+**Recent Changes:**
+- `android/app/src/main/java/dev/desx/ui/theme/ColorPreset.kt` (new): `ColorPreset` enum (`LAVENDER`/`OCEAN`/`FOREST`) with curated dark M3 schemes built via a shared `presetColorScheme` helper (shared neutral surfaces/outline/error; only primary/secondary/tertiary accents vary so Lavender stays identical to the old `M3DarkColorScheme`); `swatch` = `colorScheme.primary`; `fromName` falls back to `LAVENDER`.
+- `android/app/src/main/java/dev/desx/ui/theme/ThemePrefs.kt` (new): `ThemeState` + `ThemePrefs` (`SharedPreferences` + `MutableStateFlow`/`StateFlow`); `selectPreset` also turns wallpaper colors off; `setUseWallpaperColors` keeps the stored preset.
+- `android/app/src/main/java/dev/desx/ui/theme/Theme.kt`: `MConnectTheme`/`DesxTheme` accept `colorPreset` + `dynamicColor`; `shouldUseDynamicColor(dynamicColor, sdkInt)` gates API 31; `M3DarkColorScheme` moved to `ColorPreset.kt`.
+- `android/app/src/main/java/dev/desx/session/DeckSession.kt`: owns `themePrefs` alongside `screenSharePrefs`.
+- `android/app/src/main/java/dev/desx/MainActivity.kt`: collects theme state above `DesxTheme`, passes preset/dynamic flag, root `Surface` uses `MaterialTheme.colorScheme.background` instead of `DeckDarkBg`, passes state and callbacks to `SettingsScreen`.
+- `android/app/src/main/java/dev/desx/ui/SettingsScreen.kt`: removed `placeholderTheme`/`placeholderWallpaper`; options built from `ColorPreset.entries`; toggle bound to state/callbacks with API 31 `enabled` gate.
+- `android/app/src/test/java/dev/desx/ui/theme/ColorPresetTest.kt` (new): `fromName` round-trip/fallback, distinct swatches, Material You API gate.
+- `docs/android-app.md`, `README.md`, `HANDOFF.md`: updated theme descriptions and module responsibilities.
+
+**Verified:**
+- `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest assembleDebug --no-daemon --offline` → **BUILD SUCCESSFUL**; 26 test suites, `ColorPresetTest` 3/3 pass, 0 failures (an earlier run hit a transient `ApkDownloaderTest` failure while the concurrent session was writing that file mid-build; re-run passed).
+- Manual emulator/device check not performed in this session (no display/device attached).
+
+**Next Steps:**
+1. Review/commit the theme changes (alongside the concurrent session's update-checker diff).
+2. On-device check: Settings → Theme → switch presets, restart app, toggle wallpaper colors on Android 12+, verify disabled toggle on API < 31.
+
+**Decisions & Rationales:**
+- Dark-only preserved (documented in README); presets are hand-authored dark M3 schemes (no new dependencies) with Lavender byte-for-byte unchanged.
+- Semantic `ExtendedColorScheme` (`success`/`warning`/`info`) stays fixed across presets; only accent roles change, keeping status colors reserved for alerts.
+- Widget (`DeckActionsWidgetProvider`, RemoteViews) and `CameraBlackoutOverlay` keep their own hardcoded colors — out of scope for Compose theming.
+- Reused `ChoiceOption.borderColor` for preset swatches without changing `SettingsChoiceRow` API.
+
+**Known Issues & Blockers:**
+- None for theme implementation; visual Material You behavior only verified by compilation and JVM tests.
 
 ## 🧹 Session 2026-12-27 — Removed Browser/Terminal Launch and OBS Opener
 
