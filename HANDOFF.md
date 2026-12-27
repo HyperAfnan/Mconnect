@@ -1,11 +1,34 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Implemented and validated DMS plugin review fixes; changes committed locally for user review, not pushed)
+2026-12-27 (Reviewed DMS plugin registry PR #1352; two issues remain open)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🔎 Session 2026-12-27 — Reviewed DMS Registry PR #1352
+
+**Current State:**
+- DMS v2.2.1 reports MConnect as disabled on the final status check (an earlier check reported loaded). Review verdict for registry PR #1352 is needs-changes.
+- No plugin source or registry files were changed; `SECURITY-REVIEW.md` records the findings.
+
+**Recent Changes:**
+- Reviewed the registry entry, PR body, plugin manifest, README, and all files under `dux-plugin/`.
+- Confirmed two issues: the registry entry omits `requires_dms: ">=2.0.0"` despite the plugin manifest declaring it, and `PairingModal.qml` uses a hardcoded white background.
+- Added `SECURITY-REVIEW.md` with the verdict, footprint, all issues and notes, and review limitations.
+
+**Next Steps:**
+1. Address the registry `requires_dms` omission and the QR panel's hardcoded color before merging PR #1352.
+2. Consider the non-blocking description, overlap, and fixed-geometry notes documented in the report.
+
+**Decisions & Rationales:**
+- Classified the missing registry minimum and hardcoded UI color as issues under the supplied review criteria.
+- Confirmed commands are launched as argument arrays rather than shell strings; plugin actions use the `mconnect` CLI and `systemctl --user`.
+
+**Known Issues & Blockers:**
+- The registry checkout has no `review/CONTEXT.md` or `review/dms` snapshot. The open PR body was checked remotely; component/API availability could not be independently checked against the missing DMS source snapshot.
+- DMS plugin status differed between checks (`loaded`, then `disabled`); pairing and device control were not smoke-tested during this review.
 
 ## 🎛️ Session 2026-12-27 — Implemented DMS Plugin Review Fixes
 
