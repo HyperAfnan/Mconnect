@@ -1,11 +1,42 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Accessibility/layout pass: scrollable popout, 48px targets, DBadge, unified padding; uncommitted, pending user review)
+2026-12-27 (External review fixes: recording mute behavior, default-source restore, DMS bar scale config, metadata; uncommitted, pending user review)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🔧 Session 2026-12-27 — Addressed External Review Findings (uncommitted)
+
+**Current State:**
+- All findings from the latest MConnect footprint review are addressed in the working trees of `MConnect` and `dux-plugin-registry`; changes are uncommitted.
+- Recording no longer unmutes the user's default sink/source, phone-mic stop restores the pre-start default source, DMS bar icons/text follow `barConfig` scale settings, and plugin metadata reflects LAN behavior, paired-phone actions, and full dependencies.
+
+**Recent Changes:**
+- `linux/mconnect/src/actions/discord.rs`: removed both mute calls from `ensure_audio_devices()`; added `previous_default_source: Mutex<Option<String>>` to `DiscordService`, a `get_default_source()` helper, save on `start_phone_mic()`, and restore-with-fallback on `stop_phone_mic()`.
+- `dux-plugin/MConnectWidget.qml`: passed `barConfig.maximizeWidgetIcons`/`iconScale` to `Theme.barIconSize` calls (ternary), used `root.iconSize` for the -4 icon, passed `barConfig.fontScale`/`maximizeWidgetText` to `Theme.barTextSize`, removed the no-op `showCloseButton: true`.
+- `dux-plugin/{plugin.json,hyperafnan-mconnect.json}` and registry `plugins/hyperafnan-mconnect.json`: expanded description (own app/daemon distinction, LAN listen/broadcast, paired-phone app launch/session lock/process kill/OBS control) and dependencies (`ffmpeg`, `v4l2loopback`, `scrcpy`, `adb`, `wl-clipboard`).
+- `docs/audio.md` and `docs/dux-plugin.md`: synced recording/phone-mic behavior and manifest/registry snippets.
+
+**Verified:**
+- `cargo test --manifest-path linux/mconnect/Cargo.toml --locked`: **171 passed, 0 failed, 1 ignored**.
+- `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked`: succeeded, 0 warnings.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0.
+- `jq .` passed for all three JSON files; registry `python3 .github/generate.py --validate`: `Validation successful!`; `git diff --check` clean in both repos.
+
+**Next Steps:**
+1. Review uncommitted diffs in both repos.
+2. Optional live checks: mute default sink/source then `mconnect toggle record`; note default source, toggle phone mic on/off, confirm restoration; reload DMS plugin and verify non-default `iconScale`/`fontScale`.
+3. Commit and push when approved.
+
+**Decisions & Rationales:**
+- Used ternary `root.barConfig ? root.barConfig.x : undefined` instead of optional chaining (`?.`) because the installed `qmllint` exits 255 silently on `?.` in `MConnectWidget.qml`; `Theme.barIconSize`/`barTextSize` already default `undefined` arguments.
+- Used `root.iconSize` for the -4 icon call because `PluginComponent.iconSize` is exactly `Theme.barIconSize(barThickness, -4, barConfig?.maximizeWidgetIcons, barConfig?.iconScale)`.
+- Restoration checks `pactl set-default-source` success and falls back to the detected physical microphone only when the saved source is unavailable.
+
+**Known Issues & Blockers:**
+- Pending user review; live PipeWire/DMS smoke tests were not run this session.
 
 ## ♿ Session 2026-12-27 — Accessibility and Layout Fixes (uncommitted)
 

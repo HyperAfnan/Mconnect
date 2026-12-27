@@ -30,6 +30,7 @@ pub struct DiscordService {
     record_child: Mutex<Option<Child>>,
     mic_stdin: Mutex<Option<ChildStdin>>,
     mic_module_ids: Mutex<Vec<String>>,
+    previous_default_source: Mutex<Option<String>>,
     pacat_child: Mutex<Option<Child>>,
     opus_decode_errors: AtomicU64,
     jitter_buffer: Arc<JitterBuffer>,
@@ -58,6 +59,7 @@ impl DiscordService {
             record_child: Mutex::new(None),
             mic_stdin: Mutex::new(None),
             mic_module_ids: Mutex::new(Vec::new()),
+            previous_default_source: Mutex::new(None),
             pacat_child: Mutex::new(None),
             opus_decode_errors: AtomicU64::new(0),
             jitter_buffer: Arc::new(JitterBuffer::new(MIC_FRAME_BYTES, 3, 8)),
@@ -470,11 +472,17 @@ fn find_duplex_alsa_card(pactl_cards_output: &str) -> Option<(String, String)> {
     fallback_input
 }
 
-async fn ensure_audio_devices() {
-    // Unmute default sink and source
-    let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "0"]).status().await;
-    let _ = Command::new("pactl").args(["set-source-mute", "@DEFAULT_SOURCE@", "0"]).status().await;
+async fn get_default_source() -> Option<String> {
+    Command::new("pactl")
+        .arg("get-default-source")
+        .output()
+        .await
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .filter(|src| !src.is_empty())
+}
 
+async fn ensure_audio_devices() {
     // Check if default source is missing or pointing to idle virtual sink
     if let Ok(out) = Command::new("pactl").arg("get-default-source").output().await {
         let src = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1408,7 +1416,15 @@ pub async fn start_phone_mic(self: &Arc<Self>, runtime: &crate::runtime_state::R
     // 1. Ensure virtual microphone exists (prefers static PipeWire node)
     self.ensure_virtual_mic().await?;
 
-    // 2. Set default source to 'desx_mic'
+    // 2. Save the current default source and switch to 'desx_mic'
+    if let Some(prev_source) = get_default_source().await {
+        if prev_source != "desx_mic" {
+            let mut saved = self.previous_default_source.lock().await;
+            if saved.is_none() {
+                *saved = Some(prev_source);
+            }
+        }
+    }
     let _ = Command::new("pactl")
         .arg("set-default-source")
         .arg("desx_mic")
@@ -1624,10 +1640,34 @@ pub async fn stop_phone_mic(&self, runtime: &crate::runtime_state::RuntimeState)
             .await;
     }
 
-    // Restore physical microphone as default source and move Discord stream back to it
-    if let Some(phys_mic) = get_physical_microphone().await {
-        let _ = Command::new("pactl").args(["set-default-source", &phys_mic]).status().await;
-        redirect_discord_capture(&phys_mic).await;
+    // Restore the default source that was active before the phone mic started,
+    // falling back to a detected physical microphone.
+    let saved_source = {
+        let mut saved = self.previous_default_source.lock().await;
+        saved.take()
+    };
+    let mut restored_source = None;
+    if let Some(source) = saved_source {
+        if source != "desx_mic" {
+            let ok = Command::new("pactl")
+                .args(["set-default-source", &source])
+                .status()
+                .await
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if ok {
+                restored_source = Some(source);
+            }
+        }
+    }
+    if restored_source.is_none() {
+        if let Some(phys_mic) = get_physical_microphone().await {
+            let _ = Command::new("pactl").args(["set-default-source", &phys_mic]).status().await;
+            restored_source = Some(phys_mic);
+        }
+    }
+    if let Some(source) = restored_source {
+        redirect_discord_capture(&source).await;
     }
 
     let _ = Command::new("notify-send")

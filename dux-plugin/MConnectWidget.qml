@@ -144,13 +144,13 @@ PluginComponent {
             }
             return btnMouse.containsMouse ? Theme.withAlpha(Theme.widgetIconColor, 0.14) : "transparent";
         }
-        implicitWidth: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6))
-        implicitHeight: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6))
+        implicitWidth: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6, root.barConfig ? root.barConfig.maximizeWidgetIcons : undefined, root.barConfig ? root.barConfig.iconScale : undefined))
+        implicitHeight: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6, root.barConfig ? root.barConfig.maximizeWidgetIcons : undefined, root.barConfig ? root.barConfig.iconScale : undefined))
 
         DIcon {
             anchors.centerIn: parent
             name: btn.iconName
-            size: Theme.barIconSize(root.barThickness, -4)
+            size: root.iconSize
             color: {
                 if (btn.active) return btn.danger ? Theme.error : Theme.widgetActiveIconColor;
                 return btnMouse.containsMouse ? Theme.widgetIconColor : Theme.withAlpha(Theme.widgetIconColor, 0.65);
@@ -185,7 +185,7 @@ PluginComponent {
             // Phone Icon
             DIcon {
                 name: "phonelink"
-                size: Theme.barIconSize(root.barThickness, -2)
+                size: Theme.barIconSize(root.barThickness, -2, root.barConfig ? root.barConfig.maximizeWidgetIcons : undefined, root.barConfig ? root.barConfig.iconScale : undefined)
                 color: {
                     if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
@@ -225,7 +225,7 @@ PluginComponent {
                     if (MConnectService.isPairing) return "Pairing...";
                     return "MConnect";
                 }
-                font.pixelSize: (typeof Theme.barTextSize === "function") ? Theme.barTextSize(root.barThickness, 1.0) : Theme.fontSizeSmall
+                font.pixelSize: (typeof Theme.barTextSize === "function") ? Theme.barTextSize(root.barThickness, root.barConfig ? root.barConfig.fontScale : undefined, root.barConfig ? root.barConfig.maximizeWidgetText : undefined) : Theme.fontSizeSmall
                 color: MConnectService.connected ? Theme.widgetActiveTextColor : Theme.widgetTextColor
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -314,7 +314,7 @@ PluginComponent {
 
             DIcon {
                 name: "phonelink"
-                size: Theme.barIconSize(root.barThickness, -2)
+                size: Theme.barIconSize(root.barThickness, -2, root.barConfig ? root.barConfig.maximizeWidgetIcons : undefined, root.barConfig ? root.barConfig.iconScale : undefined)
                 color: {
                     if (MConnectService.connected) return Theme.widgetActiveIconColor;
                     if (MConnectService.isPairing) return Theme.warning;
@@ -411,7 +411,6 @@ PluginComponent {
         PopoutComponent {
             id: popout
             headerText: "MConnect Control Deck"
-            showCloseButton: true
 
             DFlickable {
                 id: popoutFlickable

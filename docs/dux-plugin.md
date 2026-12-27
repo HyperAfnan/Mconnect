@@ -221,7 +221,7 @@ PluginComponent {
 {
   "id": "mconnect",
   "name": "MConnect",
-  "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
+  "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can launch apps, lock the session, kill processes, and control OBS",
   "version": "1.0.0",
   "author": "Afnan",
   "icon": "phonelink",
@@ -235,7 +235,12 @@ PluginComponent {
   "requires_dms": ">=2.2.0",
   "dependencies": [
     "mconnect",
-    "systemd"
+    "systemd",
+    "ffmpeg",
+    "v4l2loopback",
+    "scrcpy",
+    "adb",
+    "wl-clipboard"
   ],
   "permissions": [
     "settings_read",
@@ -259,8 +264,8 @@ Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.j
     "repo": "https://github.com/HyperAfnan/Mconnect",
     "path": "dux-plugin",
     "author": "Afnan",
-    "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
-    "dependencies": ["mconnect", "systemd"],
+    "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can launch apps, lock the session, kill processes, and control OBS",
+    "dependencies": ["mconnect", "systemd", "ffmpeg", "v4l2loopback", "scrcpy", "adb", "wl-clipboard"],
     "compositors": ["any"],
     "requires_dms": ">=2.2.0",
     "distro": ["arch", "any"],

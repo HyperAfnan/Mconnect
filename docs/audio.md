@@ -83,11 +83,11 @@ flowchart LR
 
 1. Clean up any stale MConnect-owned `pacat` process recorded in `$XDG_RUNTIME_DIR/mconnect-pacat.pid` (verified via `/proc/<pid>/cmdline` matching `pacat` and `--device=desx_mic_sink`; never `pkill -f`).
 2. `ensure_virtual_mic()` prefers the static PipeWire configuration (`~/.config/pipewire/pipewire.conf.d/50-mconnect-mic.conf`) when `desx_mic` and `desx_mic_sink` already exist. Only when absent does it dynamically load `module-null-sink` (`sink_name=desx_mic_sink`, mono 48 kHz) and `module-remap-source` (`master=desx_mic_sink.monitor`, `source_name=desx_mic`, mono `channels=1` matching the sink and phone capture pipeline). The remap makes the node appear as a genuine `Audio/Source`; exposing the raw monitor caused Discord to treat it as a loopback and duck it.
-3. Set `desx_mic` as the default source, unmute, normalise volumes to 100%, and redirect Discord's active capture stream to `desx_mic`.
+3. Save the current default source (when it is not already `desx_mic`), set `desx_mic` as the default source, normalise volumes to 100%, and redirect Discord's active capture stream to `desx_mic`.
 4. Spawn `pacat --playback --device=desx_mic_sink --format=s16le --rate=48000 --channels=1 --latency-msec=100 --process-time-msec=40`.
 5. Start the 20 ms feeder and, if a recording is active, switch it to the dual-stream configuration.
 
-`stop_phone_mic` stops the feeder, resets the decoder and jitter buffer, closes stdin, kills `pacat`, and restores the physical microphone as default source (redirecting Discord capture back). Static virtual audio nodes are **preserved**; only modules loaded dynamically by `ensure_virtual_mic()` are unloaded.
+`stop_phone_mic` stops the feeder, resets the decoder and jitter buffer, closes stdin, kills `pacat`, and restores the default source saved at start, falling back to the detected physical microphone if it is unavailable (redirecting Discord capture back either way). Static virtual audio nodes are **preserved**; only modules loaded dynamically by `ensure_virtual_mic()` are unloaded.
 
 ## Start and stop contract
 
@@ -136,6 +136,7 @@ Recording:
 - `ffmpeg` with `-f segment -segment_time 10 -c:a libopus -b:a 64k` into `$XDG_STATE_HOME/mconnect/recordings/<session>/chunk_%04d.opus` (`0700` private dir; UUID-suffixed session IDs).
 - Inputs: `@DEFAULT_SINK@.monitor` plus `desx_mic` **only when the phone mic is active** (mixed with `normalize=0`).
   The laptop's own microphone is never captured.
+- Recording setup never changes the mute state of the default sink or source; muted devices record silence until the user unmutes them.
 - Toggling the mic mid-recording finalizes the current ffmpeg process and restarts it with the next segment number, so
   the segment sequence stays contiguous.
 - A dispatcher (1 s poll) base64-encodes completed segments with a SHA-256 digest and broadcasts `discord_recording_chunk`.
