@@ -71,13 +71,13 @@ Rectangle {
             Rectangle {
                 width: 24
                 height: 24
-                radius: 12
+                radius: width / 2
                 color: Theme.withAlpha(Theme.surfaceVariantText, 0.2)
 
                 DIcon {
                     anchors.centerIn: parent
                     name: "close"
-                    size: 16
+                    size: Theme.iconSizeSmall
                     color: Theme.surfaceText
                 }
 
@@ -102,7 +102,7 @@ Rectangle {
             Layout.alignment: Qt.AlignHCenter
             width: 180
             height: 180
-            radius: 8
+            radius: Theme.cornerRadius
             color: "#ffffff"
             border.color: Theme.withAlpha(Theme.outline, 0.3)
             border.width: 1
@@ -119,15 +119,15 @@ Rectangle {
                 DIcon {
                     anchors.centerIn: parent
                     name: "sync"
-                    size: 32
+                    size: Theme.iconSizeLarge
                     color: Theme.primary
-                    visible: !MConnectService.qrImageReady
+                    visible: MConnectService.isPairing && !MConnectService.qrImageReady
                     RotationAnimator on rotation {
                         from: 0
                         to: 360
                         duration: 1000
                         loops: Animation.Infinite
-                        running: !MConnectService.qrImageReady
+                        running: MConnectService.isPairing && !MConnectService.qrImageReady
                     }
                 }
             }
@@ -141,7 +141,7 @@ Rectangle {
             Rectangle {
                 width: 8
                 height: 8
-                radius: 4
+                radius: Theme.cornerRadius
                 color: Theme.primary
             }
 

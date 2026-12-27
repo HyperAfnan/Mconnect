@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Common
@@ -19,6 +18,8 @@ PluginComponent {
     // Configuration from settings
     readonly property bool showDeviceNameInBar: (pluginData && pluginData.showDeviceNameInBar !== undefined) ? pluginData.showDeviceNameInBar : true
     readonly property bool hideWhenOffline: (pluginData && pluginData.hideWhenOffline !== undefined) ? pluginData.hideWhenOffline : false
+
+    onHideWhenOfflineChanged: root.updateVisibility()
 
     function updateVisibility() {
         if (typeof root.setVisibilityOverride === "function") {
@@ -60,14 +61,16 @@ PluginComponent {
     ccDetailHeight: 520
 
     ccDetailContent: Component {
-        ScrollView {
+        DFlickable {
+            id: detailFlickable
             anchors.fill: parent
-            clip: false
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+            clip: true
+            contentWidth: width
+            contentHeight: detailColumn.implicitHeight
 
             Column {
-                width: parent.width
+                id: detailColumn
+                width: detailFlickable.width
                 spacing: Theme.spacingM
 
                 // Dismissible banner for failed CLI actions (auto-clears after 10s)
@@ -117,15 +120,15 @@ PluginComponent {
         property string tooltipText: ""
         signal clicked()
 
-        radius: 5
+        radius: Theme.cornerRadius
         color: {
             if (btn.active) {
                 return Theme.withAlpha(btn.danger ? Theme.error : Theme.success, btnMouse.containsMouse ? 0.30 : 0.20);
             }
             return btnMouse.containsMouse ? Theme.withAlpha(Theme.widgetIconColor, 0.14) : "transparent";
         }
-        implicitWidth: Math.max(24, Theme.barIconSize(root.barThickness, 6))
-        implicitHeight: Math.max(24, Theme.barIconSize(root.barThickness, 6))
+        implicitWidth: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6))
+        implicitHeight: Math.max(Theme.iconSize, Theme.barIconSize(root.barThickness, 6))
 
         DIcon {
             anchors.centerIn: parent
@@ -148,9 +151,11 @@ PluginComponent {
             }
         }
 
-        ToolTip.visible: btnMouse.containsMouse && btn.tooltipText.length > 0
-        ToolTip.text: btn.tooltipText
-        ToolTip.delay: 350
+        DTooltipHost {
+            target: btn
+            hoverArea: btnMouse
+            text: btn.tooltipText
+        }
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -176,7 +181,7 @@ PluginComponent {
             Rectangle {
                 width: 6
                 height: 6
-                radius: 3
+                radius: width / 2
                 color: {
                     if (MConnectService.connected) return Theme.success;
                     if (MConnectService.isPairing) return Theme.warning;
@@ -190,7 +195,7 @@ PluginComponent {
                 visible: MConnectService.hasError
                 width: 6
                 height: 6
-                radius: 3
+                radius: width / 2
                 color: Theme.error
                 Layout.alignment: Qt.AlignVCenter
             }
@@ -274,7 +279,9 @@ PluginComponent {
                 active: MConnectService.recordingActive
                 danger: true
                 iconName: "fiber_manual_record"
-                tooltipText: MConnectService.recordingActive ? "Stop Recording" : "Start Recording"
+                tooltipText: MConnectService.recordingActive
+                    ? "Stop desktop audio recording sent to the phone"
+                    : "Record desktop audio and send it to the phone"
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: MConnectService.toggleRecord()
             }
@@ -302,7 +309,7 @@ PluginComponent {
             Rectangle {
                 width: 6
                 height: 6
-                radius: 3
+                radius: width / 2
                 color: {
                     if (MConnectService.recordingActive) return Theme.error;
                     if (MConnectService.connected) return Theme.success;
@@ -316,7 +323,7 @@ PluginComponent {
                 visible: MConnectService.hasError
                 width: 6
                 height: 6
-                radius: 3
+                radius: width / 2
                 color: Theme.error
                 Layout.alignment: Qt.AlignHCenter
             }
@@ -368,7 +375,9 @@ PluginComponent {
                 active: MConnectService.recordingActive
                 danger: true
                 iconName: "fiber_manual_record"
-                tooltipText: MConnectService.recordingActive ? "Stop Recording" : "Start Recording"
+                tooltipText: MConnectService.recordingActive
+                    ? "Stop desktop audio recording sent to the phone"
+                    : "Record desktop audio and send it to the phone"
                 Layout.alignment: Qt.AlignHCenter
                 onClicked: MConnectService.toggleRecord()
             }

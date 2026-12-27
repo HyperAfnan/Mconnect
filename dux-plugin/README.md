@@ -13,11 +13,11 @@ Connects the `mconnect` background daemon and your paired Android phone to your 
 
 ## Features
 
-- **DankBar widget:** Status indicator (connected, listening, pairing), optional device name, and quick toggles/badges for virtual mic, recording, and webcam.
+- **DankBar widget:** Status indicator (connected, listening, pairing), optional device name, and quick toggles for virtual mic, desktop-audio recording to the phone, webcam, wireless ADB, and screen sharing.
 - **Control Center tile:** Shows connected phone name and opens device controls.
-- **Popout control deck:** Displays host telemetry, peripheral statuses (V4L2 camera, PipeWire mic `desx_mic`, clipboard state), trusted device revocation, wireless ADB / screen-share triggers, and daemon restart.
+- **Popout control deck:** Displays host telemetry, peripheral statuses (V4L2 camera, PipeWire mic `desx_mic`, clipboard state), trusted device revocation, wireless ADB / screen-share triggers, bidirectional audio bridge controls, desktop-audio recording, and daemon restart.
 - **In-shell QR pairing:** Runs `mconnect pair --qr-file` and displays the pairing QR modal until approved or cancelled.
-- **State syncing:** Watches `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` and refreshes on a `1500ms` timer in `MConnectService.qml`.
+- **State syncing:** Watches `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` and reloads the state when the file changes.
 
 ## Installation & Local Development
 
@@ -25,6 +25,8 @@ Connects the `mconnect` background daemon and your paired Android phone to your 
 
 - Dux Modular Shell (`dms >= 2.0.0`)
 - `mconnect` daemon running as a `systemd --user` service (`mconnect.service`)
+
+Until the AUR package and release downloads are available with `v0.1.0`, install the daemon from source using the [Linux daemon installation instructions](../README.md#1-linux-daemon-mconnect).
 
 ### Symlink & Hot-Reload
 

@@ -34,13 +34,13 @@ Rectangle {
             Rectangle {
                 width: 22
                 height: 22
-                radius: 11
+                radius: width / 2
                 color: Theme.withAlpha(Theme.primary, 0.15)
 
                 DIcon {
                     anchors.centerIn: parent
                     name: "refresh"
-                    size: 14
+                    size: Theme.iconSizeSmall
                     color: Theme.primary
                 }
 
@@ -70,13 +70,13 @@ Rectangle {
 
                     DIcon {
                         name: "smartphone"
-                        size: 18
+                        size: Theme.iconSizeSmall
                         color: Theme.primary
                     }
 
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 1
+                        spacing: Theme.spacingXS / 4
 
                         StyledText {
                             text: modelData.device_name || "Unknown Device"
@@ -99,13 +99,13 @@ Rectangle {
                     Rectangle {
                         width: 26
                         height: 26
-                        radius: 13
+                        radius: width / 2
                         color: Theme.withAlpha(Theme.error, 0.12)
 
                         DIcon {
                             anchors.centerIn: parent
                             name: "delete"
-                            size: 14
+                            size: Theme.iconSizeSmall
                             color: Theme.error
                         }
 
@@ -147,7 +147,7 @@ Rectangle {
 
                     DIcon {
                         name: "qr_code_2"
-                        size: 16
+                        size: Theme.iconSizeSmall
                         color: Theme.primary
                     }
 
@@ -175,7 +175,7 @@ Rectangle {
                 DIcon {
                     anchors.centerIn: parent
                     name: "restart_alt"
-                    size: 16
+                    size: Theme.iconSizeSmall
                     color: Theme.surfaceVariantText
                 }
 

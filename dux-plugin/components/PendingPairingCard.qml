@@ -16,7 +16,7 @@ Rectangle {
 
     readonly property var pending: MConnectService.pendingPairing
     readonly property string deviceName: (pending && pending.device_name) ? pending.device_name : "Unknown Device"
-    readonly property string clientIp: (pending && pending.client_ip) ? pending.client_ip : ""
+    readonly property string clientIp: (pending && pending.ip) ? pending.ip : ""
     readonly property string requestId: (pending && pending.request_id) ? pending.request_id : ""
 
     ColumnLayout {
@@ -38,14 +38,14 @@ Rectangle {
                 DIcon {
                     anchors.centerIn: parent
                     name: "smartphone"
-                    size: 18
+                    size: Theme.iconSizeSmall
                     color: Theme.primary
                 }
             }
 
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 1
+                spacing: Theme.spacingXS / 4
 
                 StyledText {
                     text: "Pairing Request"

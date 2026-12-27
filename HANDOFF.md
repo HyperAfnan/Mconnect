@@ -1,11 +1,41 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 05:07:00 IST (Implemented & live smoke-tested Issue #96 clipboard image sync on `archlinux`, `realme RMX3868`, and `samsung SM-X200`; caught & fixed `wl-paste --watch` circular pipe deadlock on images `> 64 KiB`)
+2026-12-27 (Implemented and validated DMS plugin review fixes; changes committed locally for user review, not pushed)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🎛️ Session 2026-12-27 — Implemented DMS Plugin Review Fixes
+
+**Current State:**
+- DMS plugin reload succeeds and reports `loaded`; registry metadata parses and includes the DMS minimum version and reviewed features.
+- Changes are intended for user review in a local commit; they have not been pushed.
+
+**Recent Changes:**
+- `dux-plugin/services/MConnectService.qml`: removed the always-running 1.5-second state poll; state reloads through `FileView.watchChanges`.
+- `dux-plugin/MConnectWidget.qml` and `dux-plugin/components/PairingModal.qml`: apply hide-setting changes immediately, gate the QR animation to active pairing, replace raw `ScrollView`/`ToolTip` with `DFlickable`/`DTooltipHost`, and clarify both recording tooltips.
+- `dux-plugin/components/PendingPairingCard.qml` and `dux-plugin/components/HardwareStatusCard.qml`: read pending IP from `ip`, use `DTextField`, and clarify desktop-audio recording to phone.
+- `dux-plugin/components/{DeviceHeader,ErrorBanner,PairedDevicesSheet,PairingModal,PendingPairingCard,HardwareStatusCard}.qml`: use DMS spacing, corner-radius, and icon-size tokens for applicable values; circular indicators retain geometry-based radii.
+- `dux-plugin/hyperafnan-mconnect.json`: add `requires_dms` and expand the feature description.
+- `dux-plugin/README.md`: document the reviewed feature set, event-driven state updates, and source-install link for the daemon.
+
+**Verified:**
+- `dms ipc call plugins reload mconnect`: `PLUGIN_RELOAD_SUCCESS: mconnect` (repeated after final QML changes).
+- `dms ipc call plugins status mconnect`: `loaded`.
+- `jq` metadata validation passed; stale-reference scan found no polling timer, old recording labels, raw `ScrollView`/`ToolTip`, incorrect `client_ip`, or numeric radius/spacing/icon-size values.
+- `git diff --check` passed. Interactive device pairing/recording behavior was not separately smoke-tested.
+
+**Next Steps:**
+1. Review the local commit. Do not push until review is complete and explicitly requested.
+
+**Decisions & Rationales:**
+- No daemon or protocol changes were required: the daemon already publishes `pending_pairing.ip`.
+- Used `Theme.spacing*`, `Theme.cornerRadius`, and `Theme.iconSize*` tokens, retaining proportional radii for circular indicators.
+
+**Known Issues & Blockers:**
+- No known blockers. Interactive pairing and recording flows were not live-tested in this session.
 
 ## 🖼️ Session 2026-12-27 (98) [05:07 IST] — Implemented & Live Smoke-Tested Issue #96: Clipboard Image Sync
 

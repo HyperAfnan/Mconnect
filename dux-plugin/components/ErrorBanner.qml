@@ -23,7 +23,7 @@ Rectangle {
 
         DIcon {
             name: "error_outline"
-            size: 18
+            size: Theme.iconSizeSmall
             color: Theme.error
             Layout.alignment: Qt.AlignTop
             Layout.topMargin: 1
@@ -31,7 +31,7 @@ Rectangle {
 
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 2
+            spacing: Theme.spacingXS / 2
 
             StyledText {
                 text: MConnectService.lastErrorAction || "Command failed"
@@ -56,14 +56,14 @@ Rectangle {
         Rectangle {
             width: 24
             height: 24
-            radius: 4
+            radius: Theme.cornerRadius
             color: dismissMouse.containsMouse ? Theme.withAlpha(Theme.error, 0.22) : "transparent"
             Layout.alignment: Qt.AlignTop
 
             DIcon {
                 anchors.centerIn: parent
                 name: "close"
-                size: 15
+                size: Theme.iconSizeSmall
                 color: Theme.error
             }
 

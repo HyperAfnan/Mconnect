@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import qs.Common
 import qs.Widgets
 import qs.DCommon.Widgets
@@ -57,7 +56,7 @@ Rectangle {
 
                 DIcon {
                     name: MConnectService.cameraActive ? "videocam" : "videocam_off"
-                    size: 18
+                    size: Theme.iconSizeSmall
                     color: MConnectService.cameraActive ? Theme.success : Theme.surfaceVariantText
                 }
 
@@ -70,7 +69,7 @@ Rectangle {
                 }
 
                 Rectangle {
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.cameraActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
                     implicitWidth: camText.implicitWidth + 12
                     implicitHeight: 20
@@ -87,7 +86,7 @@ Rectangle {
 
                 Rectangle {
                     visible: MConnectService.connected || MConnectService.cameraActive
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.cameraActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
@@ -129,7 +128,7 @@ Rectangle {
 
                 DIcon {
                     name: MConnectService.micActive ? "mic" : "mic_off"
-                    size: 18
+                    size: Theme.iconSizeSmall
                     color: MConnectService.micActive ? Theme.success : Theme.surfaceVariantText
                 }
 
@@ -142,7 +141,7 @@ Rectangle {
                 }
 
                 Rectangle {
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.micActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
                     implicitWidth: micText.implicitWidth + 12
                     implicitHeight: 20
@@ -159,7 +158,7 @@ Rectangle {
 
                 Rectangle {
                     visible: MConnectService.connected || MConnectService.micActive
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.micActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
@@ -205,7 +204,7 @@ Rectangle {
                 id: abCol
                 anchors.fill: parent
                 anchors.margins: Theme.spacingS
-                spacing: 6
+                spacing: Theme.spacingS
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -213,7 +212,7 @@ Rectangle {
 
                     DIcon {
                         name: MConnectService.audioBridgeActive ? "headset" : "headphones"
-                        size: 18
+                        size: Theme.iconSizeSmall
                         color: MConnectService.audioBridgeActive
                             ? Theme.success
                             : (MConnectService.audioBridgeStatus === "awaiting_projection"
@@ -230,7 +229,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.audioBridgeActive
                             ? Theme.success
                             : (MConnectService.audioBridgeStatus === "awaiting_projection"
@@ -258,7 +257,7 @@ Rectangle {
 
                     Rectangle {
                         visible: MConnectService.connected || MConnectService.audioBridgeActive
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.audioBridgeActive
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
@@ -285,10 +284,10 @@ Rectangle {
                 RowLayout {
                     visible: MConnectService.connected || MConnectService.audioBridgeActive
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: Theme.spacingS
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.audioBridgeDirection === "pc_to_phone"
                             ? Theme.withAlpha(Theme.success, 0.22)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
@@ -315,7 +314,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.audioBridgeDirection === "phone_to_pc"
                             ? Theme.withAlpha(Theme.success, 0.22)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
@@ -344,7 +343,7 @@ Rectangle {
                     Item { Layout.fillWidth: true }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.audioBridgeAutoEnabled
                             ? Theme.withAlpha(Theme.primary, 0.18)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
@@ -370,8 +369,9 @@ Rectangle {
             }
         }
 
-        // Mic Recording Row
+        // Desktop Audio Recording Row
         Rectangle {
+            id: recordingRow
             Layout.fillWidth: true
             height: 38
             radius: Theme.cornerRadius
@@ -387,12 +387,12 @@ Rectangle {
 
                 DIcon {
                     name: "fiber_manual_record"
-                    size: 18
+                    size: Theme.iconSizeSmall
                     color: MConnectService.recordingActive ? Theme.error : Theme.surfaceVariantText
                 }
 
                 StyledText {
-                    text: "Mic Recording"
+                    text: "Desktop Audio → Phone"
                     font.pixelSize: Theme.fontSizeSmall
                     font.weight: Font.Medium
                     color: Theme.surfaceText
@@ -400,7 +400,7 @@ Rectangle {
                 }
 
                 Rectangle {
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
                     implicitWidth: recText.implicitWidth + 12
                     implicitHeight: 20
@@ -416,7 +416,7 @@ Rectangle {
                 }
 
                 Rectangle {
-                    radius: 4
+                    radius: Theme.cornerRadius
                     color: MConnectService.recordingActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
@@ -438,6 +438,12 @@ Rectangle {
                         onClicked: MConnectService.toggleRecord()
                     }
                 }
+            }
+
+            DTooltipHost {
+                target: recordingRow
+                text: "Records desktop audio and sends audio chunks to the phone."
+                multiline: true
             }
         }
 
@@ -463,7 +469,7 @@ Rectangle {
                 id: adbCol
                 anchors.fill: parent
                 anchors.margins: Theme.spacingS
-                spacing: 4
+                spacing: Theme.spacingXS
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -471,7 +477,7 @@ Rectangle {
 
                     DIcon {
                         name: "developer_mode"
-                        size: 18
+                        size: Theme.iconSizeSmall
                         color: {
                             if (MConnectService.adbConnected) return Theme.success;
                             if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
@@ -489,7 +495,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: {
                             if (MConnectService.adbConnected) return Theme.success;
                             if (adbRow.isBusy || adbRow.isWarn) return Theme.warning;
@@ -523,7 +529,7 @@ Rectangle {
                         visible: MConnectService.connected
                         enabled: !adbRow.isBusy
                         opacity: enabled ? 1.0 : 0.45
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.adbConnected
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
@@ -567,22 +573,21 @@ Rectangle {
                 RowLayout {
                     visible: MConnectService.connected && MConnectService.adbState === "pair_required"
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: Theme.spacingS
 
-                    TextField {
+                    DTextField {
                         id: adbPairInput
                         placeholderText: "6-digit code"
                         maximumLength: 6
                         inputMethodHints: Qt.ImhDigitsOnly
+                        outlined: true
                         font.pixelSize: Theme.fontSizeSmall - 1
                         Layout.fillWidth: true
-                        implicitHeight: 28
-                        topPadding: 4
-                        bottomPadding: 4
+                        implicitHeight: Theme.fieldHeight
                     }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         enabled: /^\d{6}$/.test(adbPairInput.text) && !adbRow.isBusy
                         opacity: enabled ? 1.0 : 0.45
                         color: Theme.withAlpha(Theme.warning, 0.22)
@@ -631,7 +636,7 @@ Rectangle {
                 id: screenCol
                 anchors.fill: parent
                 anchors.margins: Theme.spacingS
-                spacing: 4
+                spacing: Theme.spacingXS
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -639,7 +644,7 @@ Rectangle {
 
                     DIcon {
                         name: "screen_share"
-                        size: 18
+                        size: Theme.iconSizeSmall
                         color: {
                             if (MConnectService.screenShareActive) return Theme.success;
                             if (screenRow.isBusy) return Theme.warning;
@@ -657,7 +662,7 @@ Rectangle {
                     }
 
                     Rectangle {
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: {
                             if (MConnectService.screenShareActive) return Theme.success;
                             if (screenRow.isBusy) return Theme.warning;
@@ -687,7 +692,7 @@ Rectangle {
 
                     Rectangle {
                         visible: !MConnectService.screenShareActive && MConnectService.connected
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: screenRow.showOptions
                             ? Theme.withAlpha(Theme.primary, 0.2)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
@@ -697,7 +702,7 @@ Rectangle {
                         DIcon {
                             anchors.centerIn: parent
                             name: "tune"
-                            size: 14
+                            size: Theme.iconSizeSmall
                             color: screenRow.showOptions ? Theme.primary : Theme.surfaceVariantText
                         }
 
@@ -712,7 +717,7 @@ Rectangle {
                         visible: MConnectService.connected || MConnectService.screenShareActive
                         enabled: !screenRow.isBusy
                         opacity: enabled ? 1.0 : 0.45
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: MConnectService.screenShareActive
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
@@ -756,7 +761,7 @@ Rectangle {
                 RowLayout {
                     visible: screenRow.showOptions && !MConnectService.screenShareActive
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: Theme.spacingXS
 
                     Repeater {
                         model: [
@@ -765,7 +770,7 @@ Rectangle {
                             { key: "native", label: "Native" }
                         ]
                         delegate: Rectangle {
-                            radius: 4
+                            radius: Theme.cornerRadius
                             color: MConnectService.screenPreset === modelData.key
                                 ? Theme.withAlpha(Theme.primary, 0.24)
                                 : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
@@ -794,7 +799,7 @@ Rectangle {
                 RowLayout {
                     visible: screenRow.showOptions && !MConnectService.screenShareActive
                     Layout.fillWidth: true
-                    spacing: 4
+                    spacing: Theme.spacingXS
 
                     Repeater {
                         model: [
@@ -803,7 +808,7 @@ Rectangle {
                             { key: "virtual", label: "Virtual", active: MConnectService.screenNewDisplay }
                         ]
                         delegate: Rectangle {
-                            radius: 4
+                            radius: Theme.cornerRadius
                             color: modelData.active
                                 ? Theme.withAlpha(Theme.success, 0.2)
                                 : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
@@ -846,7 +851,7 @@ Rectangle {
                 id: clipCol
                 anchors.fill: parent
                 anchors.margins: Theme.spacingS
-                spacing: 4
+                spacing: Theme.spacingXS
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -854,7 +859,7 @@ Rectangle {
 
                     DIcon {
                         name: "content_copy"
-                        size: 16
+                        size: Theme.iconSizeSmall
                         color: Theme.primary
                     }
 

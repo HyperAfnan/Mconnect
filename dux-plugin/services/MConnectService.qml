@@ -22,15 +22,6 @@ Singleton {
         onFileChanged: root.reloadState()
     }
 
-    // Periodic tmpfs refresh fallback so atomic rename() replacing the inode can never freeze UI
-    Timer {
-        id: retryTimer
-        interval: 1500
-        repeat: true
-        running: true
-        onTriggered: root.reloadState()
-    }
-
     readonly property bool daemonRunning: (stateData && stateData.running) ? true : false
     readonly property bool connected: (stateData && stateData.connected) ? true : false
     readonly property int connectedCount: (stateData && stateData.connected_count) ? stateData.connected_count : 0

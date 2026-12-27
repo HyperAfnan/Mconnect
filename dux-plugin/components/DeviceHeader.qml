@@ -39,7 +39,7 @@ Rectangle {
                 DIcon {
                     anchors.centerIn: parent
                     name: isConnected ? "phonelink" : (isRunning ? "phonelink_off" : "error")
-                    size: 24
+                    size: Theme.iconSize
                     color: isConnected ? Theme.success : (isRunning ? Theme.primary : Theme.error)
                 }
             }
@@ -47,7 +47,7 @@ Rectangle {
             // Text Info
             ColumnLayout {
                 Layout.fillWidth: true
-                spacing: 2
+                spacing: Theme.spacingXS / 2
 
                 StyledText {
                     text: isConnected ? MConnectService.clientName : (isRunning ? "MConnect Ready" : "Daemon Offline")
@@ -64,7 +64,7 @@ Rectangle {
                     Rectangle {
                         width: 8
                         height: 8
-                        radius: 4
+                        radius: Theme.cornerRadius
                         color: isConnected ? Theme.success : (isRunning ? Theme.surfaceVariantText : Theme.error)
                     }
 
