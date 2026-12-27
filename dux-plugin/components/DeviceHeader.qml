@@ -29,8 +29,8 @@ Rectangle {
 
             // Icon with status badge
             Rectangle {
-                width: 44
-                height: 44
+                width: Theme.iconSizeLarge + Theme.spacingM
+                height: Theme.iconSizeLarge + Theme.spacingM
                 radius: Theme.cornerRadius
                 color: isConnected ? Theme.withAlpha(Theme.success, 0.15) : (isRunning ? Theme.withAlpha(Theme.primary, 0.15) : Theme.withAlpha(Theme.error, 0.15))
                 border.color: isConnected ? Theme.withAlpha(Theme.success, 0.3) : Theme.withAlpha(Theme.outline, 0.2)
@@ -62,8 +62,8 @@ Rectangle {
                     spacing: Theme.spacingXS
 
                     Rectangle {
-                        width: 8
-                        height: 8
+                        width: Theme.spacingS
+                        height: Theme.spacingS
                         radius: Theme.cornerRadius
                         color: isConnected ? Theme.success : (isRunning ? Theme.surfaceVariantText : Theme.error)
                     }

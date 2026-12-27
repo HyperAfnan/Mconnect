@@ -14,6 +14,13 @@ Rectangle {
     border.color: Theme.withAlpha(Theme.outline, 0.15)
     border.width: 1
 
+    readonly property real rowHeight: Theme.fieldHeight
+    readonly property real badgeHeight: Theme.spacingL + Theme.spacingXS
+    readonly property real actionHeight: Theme.iconSize
+    readonly property real badgePadding: Theme.spacingM
+    readonly property real actionPadding: Theme.spacingM + Theme.spacingXS / 2
+    readonly property real compactPadding: Theme.spacingS + Theme.spacingXS / 2
+
     function formatCameraBadge(res) {
         const raw = (res || "").trim();
         if (raw === "1920x1080") return "LIVE 1080p";
@@ -42,7 +49,7 @@ Rectangle {
         // Virtual Camera Row
         Rectangle {
             Layout.fillWidth: true
-            height: 38
+            height: root.rowHeight
             radius: Theme.cornerRadius
             color: MConnectService.cameraActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
             border.color: MConnectService.cameraActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
@@ -71,8 +78,8 @@ Rectangle {
                 Rectangle {
                     radius: Theme.cornerRadius
                     color: MConnectService.cameraActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: camText.implicitWidth + 12
-                    implicitHeight: 20
+                    implicitWidth: camText.implicitWidth + root.badgePadding
+                    implicitHeight: root.badgeHeight
 
                     StyledText {
                         id: camText
@@ -90,8 +97,8 @@ Rectangle {
                     color: MConnectService.cameraActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: camActionText.implicitWidth + 14
-                    implicitHeight: 22
+                    implicitWidth: camActionText.implicitWidth + root.actionPadding
+                    implicitHeight: root.actionHeight
 
                     StyledText {
                         id: camActionText
@@ -114,7 +121,7 @@ Rectangle {
         // Phone Microphone Row
         Rectangle {
             Layout.fillWidth: true
-            height: 38
+            height: root.rowHeight
             radius: Theme.cornerRadius
             color: MConnectService.micActive ? Theme.withAlpha(Theme.success, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
             border.color: MConnectService.micActive ? Theme.withAlpha(Theme.success, 0.3) : "transparent"
@@ -143,8 +150,8 @@ Rectangle {
                 Rectangle {
                     radius: Theme.cornerRadius
                     color: MConnectService.micActive ? Theme.success : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: micText.implicitWidth + 12
-                    implicitHeight: 20
+                    implicitWidth: micText.implicitWidth + root.badgePadding
+                    implicitHeight: root.badgeHeight
 
                     StyledText {
                         id: micText
@@ -162,8 +169,8 @@ Rectangle {
                     color: MConnectService.micActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: micActionText.implicitWidth + 14
-                    implicitHeight: 22
+                    implicitWidth: micActionText.implicitWidth + root.actionPadding
+                    implicitHeight: root.actionHeight
 
                     StyledText {
                         id: micActionText
@@ -235,8 +242,8 @@ Rectangle {
                             : (MConnectService.audioBridgeStatus === "awaiting_projection"
                                 ? Theme.warning
                                 : Theme.withAlpha(Theme.surfaceVariantText, 0.2))
-                        implicitWidth: abBadgeText.implicitWidth + 12
-                        implicitHeight: 20
+                        implicitWidth: abBadgeText.implicitWidth + root.badgePadding
+                        implicitHeight: root.badgeHeight
 
                         StyledText {
                             id: abBadgeText
@@ -261,8 +268,8 @@ Rectangle {
                         color: MConnectService.audioBridgeActive
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: abActionText.implicitWidth + 14
-                        implicitHeight: 22
+                        implicitWidth: abActionText.implicitWidth + root.actionPadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: abActionText
@@ -291,8 +298,8 @@ Rectangle {
                         color: MConnectService.audioBridgeDirection === "pc_to_phone"
                             ? Theme.withAlpha(Theme.success, 0.22)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: p2phText.implicitWidth + 12
-                        implicitHeight: 22
+                        implicitWidth: p2phText.implicitWidth + root.badgePadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: p2phText
@@ -318,8 +325,8 @@ Rectangle {
                         color: MConnectService.audioBridgeDirection === "phone_to_pc"
                             ? Theme.withAlpha(Theme.success, 0.22)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: ph2pText.implicitWidth + 12
-                        implicitHeight: 22
+                        implicitWidth: ph2pText.implicitWidth + root.badgePadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: ph2pText
@@ -347,8 +354,8 @@ Rectangle {
                         color: MConnectService.audioBridgeAutoEnabled
                             ? Theme.withAlpha(Theme.primary, 0.18)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.12)
-                        implicitWidth: abAutoText.implicitWidth + 12
-                        implicitHeight: 22
+                        implicitWidth: abAutoText.implicitWidth + root.badgePadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: abAutoText
@@ -373,7 +380,7 @@ Rectangle {
         Rectangle {
             id: recordingRow
             Layout.fillWidth: true
-            height: 38
+            height: root.rowHeight
             radius: Theme.cornerRadius
             color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.12) : Theme.withAlpha(Theme.surface, 0.4)
             border.color: MConnectService.recordingActive ? Theme.withAlpha(Theme.error, 0.35) : "transparent"
@@ -402,8 +409,8 @@ Rectangle {
                 Rectangle {
                     radius: Theme.cornerRadius
                     color: MConnectService.recordingActive ? Theme.error : Theme.withAlpha(Theme.surfaceVariantText, 0.2)
-                    implicitWidth: recText.implicitWidth + 12
-                    implicitHeight: 20
+                    implicitWidth: recText.implicitWidth + root.badgePadding
+                    implicitHeight: root.badgeHeight
 
                     StyledText {
                         id: recText
@@ -420,8 +427,8 @@ Rectangle {
                     color: MConnectService.recordingActive
                         ? Theme.withAlpha(Theme.error, 0.16)
                         : Theme.withAlpha(Theme.primary, 0.18)
-                    implicitWidth: recActionText.implicitWidth + 14
-                    implicitHeight: 22
+                    implicitWidth: recActionText.implicitWidth + root.actionPadding
+                    implicitHeight: root.actionHeight
 
                     StyledText {
                         id: recActionText
@@ -440,8 +447,16 @@ Rectangle {
                 }
             }
 
+            MouseArea {
+                id: recordingHover
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.NoButton
+            }
+
             DTooltipHost {
                 target: recordingRow
+                hoverArea: recordingHover
                 text: "Records desktop audio and sends audio chunks to the phone."
                 multiline: true
             }
@@ -502,8 +517,8 @@ Rectangle {
                             if (adbRow.isErr) return Theme.error;
                             return Theme.withAlpha(Theme.surfaceVariantText, 0.2);
                         }
-                        implicitWidth: adbBadgeText.implicitWidth + 12
-                        implicitHeight: 20
+                        implicitWidth: adbBadgeText.implicitWidth + root.badgePadding
+                        implicitHeight: root.badgeHeight
 
                         StyledText {
                             id: adbBadgeText
@@ -533,8 +548,8 @@ Rectangle {
                         color: MConnectService.adbConnected
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: adbActionText.implicitWidth + 14
-                        implicitHeight: 22
+                        implicitWidth: adbActionText.implicitWidth + root.actionPadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: adbActionText
@@ -579,7 +594,6 @@ Rectangle {
                         id: adbPairInput
                         placeholderText: "6-digit code"
                         maximumLength: 6
-                        inputMethodHints: Qt.ImhDigitsOnly
                         outlined: true
                         font.pixelSize: Theme.fontSizeSmall - 1
                         Layout.fillWidth: true
@@ -591,8 +605,8 @@ Rectangle {
                         enabled: /^\d{6}$/.test(adbPairInput.text) && !adbRow.isBusy
                         opacity: enabled ? 1.0 : 0.45
                         color: Theme.withAlpha(Theme.warning, 0.22)
-                        implicitWidth: adbPairBtnText.implicitWidth + 14
-                        implicitHeight: 26
+                        implicitWidth: adbPairBtnText.implicitWidth + root.actionPadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: adbPairBtnText
@@ -669,8 +683,8 @@ Rectangle {
                             if (screenRow.isErr) return Theme.error;
                             return Theme.withAlpha(Theme.surfaceVariantText, 0.2);
                         }
-                        implicitWidth: screenBadgeText.implicitWidth + 12
-                        implicitHeight: 20
+                        implicitWidth: screenBadgeText.implicitWidth + root.badgePadding
+                        implicitHeight: root.badgeHeight
 
                         StyledText {
                             id: screenBadgeText
@@ -696,8 +710,8 @@ Rectangle {
                         color: screenRow.showOptions
                             ? Theme.withAlpha(Theme.primary, 0.2)
                             : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                        implicitWidth: 22
-                        implicitHeight: 22
+                        implicitWidth: root.actionHeight
+                        implicitHeight: root.actionHeight
 
                         DIcon {
                             anchors.centerIn: parent
@@ -721,8 +735,8 @@ Rectangle {
                         color: MConnectService.screenShareActive
                             ? Theme.withAlpha(Theme.error, 0.16)
                             : Theme.withAlpha(Theme.primary, 0.18)
-                        implicitWidth: screenActionText.implicitWidth + 14
-                        implicitHeight: 22
+                        implicitWidth: screenActionText.implicitWidth + root.actionPadding
+                        implicitHeight: root.actionHeight
 
                         StyledText {
                             id: screenActionText
@@ -774,8 +788,8 @@ Rectangle {
                             color: MConnectService.screenPreset === modelData.key
                                 ? Theme.withAlpha(Theme.primary, 0.24)
                                 : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                            implicitWidth: presetLbl.implicitWidth + 10
-                            implicitHeight: 20
+                            implicitWidth: presetLbl.implicitWidth + root.compactPadding
+                            implicitHeight: root.badgeHeight
 
                             StyledText {
                                 id: presetLbl
@@ -812,8 +826,8 @@ Rectangle {
                             color: modelData.active
                                 ? Theme.withAlpha(Theme.success, 0.2)
                                 : Theme.withAlpha(Theme.surfaceVariantText, 0.14)
-                            implicitWidth: optLbl.implicitWidth + 10
-                            implicitHeight: 20
+                            implicitWidth: optLbl.implicitWidth + root.compactPadding
+                            implicitHeight: root.badgeHeight
 
                             StyledText {
                                 id: optLbl

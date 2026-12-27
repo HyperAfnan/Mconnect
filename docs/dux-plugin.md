@@ -7,7 +7,7 @@
 | **Verified against** | `123bec2`, 2026-12-26 |
 | **Source of truth** | `dux-plugin/`, `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json`, `~/.config/dms/plugins/mconnect` |
 
-The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.0.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView` with a `1500ms` timer fallback, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
+The MConnect Dux Modular Shell plugin is a Qt 6 / QML extension for Dux Modular Shell (DMS 2.0.0+). It integrates MConnect into the top/side bar (DankBar) and the Control Center. It reads atomic daemon state from `$XDG_RUNTIME_DIR/mconnect-state.json` via `Quickshell.Io.FileView`, and runs short-lived `mconnect` / `systemctl` subprocesses for interactive actions.
 
 ---
 
@@ -26,7 +26,7 @@ flowchart TD
     end
 
     subgraph DuxPlugin["Dux Shell Plugin (dux-plugin)"]
-        Service["MConnectService.qml (FileView + 1500ms Timer)"]
+        Service["MConnectService.qml (FileView)"]
         BarPill["DankBar Widget (MConnectWidget.qml)"]
         CCWidget["Control Center Tile (ccWidget*)"]
         CCDetail["Control Center Drawer (ccDetailContent)"]
@@ -34,7 +34,7 @@ flowchart TD
     end
 
     RS -->|atomic rename| StateFile
-    StateFile -->|watchChanges + 1500ms fallback| Service
+    StateFile -->|watchChanges| Service
     Service --> BarPill
     Service --> CCWidget
     Service --> CCDetail
@@ -62,7 +62,7 @@ The plugin exposes two presentation topologies in DMS:
 
 ## 2. Communication Model
 
-### Runtime State Sync (`Quickshell.Io.FileView` + `Timer`)
+### Runtime State Sync (`Quickshell.Io.FileView`)
 
 The daemon atomically publishes state to `$XDG_RUNTIME_DIR/mconnect-state.json` (fallback `/run/user/1000/mconnect-state.json` in `MConnectService.qml`):
 
@@ -117,7 +117,6 @@ The daemon atomically publishes state to `$XDG_RUNTIME_DIR/mconnect-state.json` 
 
 In `services/MConnectService.qml`:
 - `FileView` (`watchChanges: true`, `blockAllReads: true`) triggers `reloadState()` when the file changes.
-- A repeating `Timer` (`interval: 1500`) calls `reloadState()` as a fallback so atomic `rename()` inode replacement on tmpfs cannot leave the UI stale.
 - `reloadState()` compares raw file text against `lastStateRaw` before parsing JSON and updating reactive properties.
 
 ### Subprocess Execution for Discrete Actions
@@ -222,7 +221,7 @@ PluginComponent {
 {
   "id": "mconnect",
   "name": "MConnect",
-  "description": "Desktop companion for MConnect: monitor phone connection, webcam, mic, clipboard sync, and instant QR pairing",
+  "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
   "version": "1.0.0",
   "author": "Afnan",
   "icon": "phonelink",
@@ -234,6 +233,10 @@ PluginComponent {
   "component": "./MConnectWidget.qml",
   "settings": "./MConnectSettings.qml",
   "requires_dms": ">=2.0.0",
+  "dependencies": [
+    "mconnect",
+    "systemd"
+  ],
   "permissions": [
     "settings_read",
     "settings_write",
@@ -256,9 +259,10 @@ Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.j
     "repo": "https://github.com/HyperAfnan/Mconnect",
     "path": "dux-plugin",
     "author": "Afnan",
-    "description": "Desktop companion for MConnect: monitor phone connection, webcam, mic, clipboard sync, and instant QR pairing",
-    "dependencies": ["mconnect"],
+    "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
+    "dependencies": ["mconnect", "systemd"],
     "compositors": ["any"],
+    "requires_dms": ">=2.0.0",
     "distro": ["arch", "any"],
     "screenshot": "https://raw.githubusercontent.com/HyperAfnan/Mconnect/main/docs/assets/dms-expanded-dark.png"
 }

@@ -18,6 +18,7 @@ Rectangle {
     readonly property string deviceName: (pending && pending.device_name) ? pending.device_name : "Unknown Device"
     readonly property string clientIp: (pending && pending.ip) ? pending.ip : ""
     readonly property string requestId: (pending && pending.request_id) ? pending.request_id : ""
+    readonly property real actionHeight: Theme.iconSizeLarge + Theme.spacingXS / 2
 
     ColumnLayout {
         id: col
@@ -30,8 +31,8 @@ Rectangle {
             spacing: Theme.spacingS
 
             Rectangle {
-                width: 32
-                height: 32
+                width: Theme.iconSizeLarge
+                height: Theme.iconSizeLarge
                 radius: Theme.cornerRadius
                 color: Theme.withAlpha(Theme.primary, 0.16)
 
@@ -71,7 +72,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 34
+                height: root.actionHeight
                 radius: Theme.cornerRadius
                 color: Theme.withAlpha(Theme.error, 0.14)
                 border.color: Theme.withAlpha(Theme.error, 0.35)
@@ -94,7 +95,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 34
+                height: root.actionHeight
                 radius: Theme.cornerRadius
                 color: Theme.success
 

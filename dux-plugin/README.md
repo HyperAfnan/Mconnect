@@ -4,6 +4,8 @@ Desktop companion plugin for **MConnect** on [Dux Modular Shell](https://duxlabs
 
 Connects the `mconnect` background daemon and your paired Android phone to your DankBar and Control Center.
 
+MConnect pairs with the MConnect Android app and its own `mconnect` Linux daemon; it is distinct from KDE Connect/Valent plugins such as Phone Connect.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/dms-expanded-dark.png">

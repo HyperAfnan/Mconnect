@@ -1,11 +1,46 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Reviewed DMS plugin registry PR #1352; two issues remain open)
+2026-12-27 (Fixed all DMS plugin review findings in working tree; uncommitted, pending user review)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🛠️ Session 2026-12-27 — Fixed DMS Plugin Review Findings (uncommitted)
+
+**Current State:**
+- All findings from the MConnect DMS plugin review are addressed in `/home/afnan/Projects/MConnect/dux-plugin` and `/home/afnan/Projects/dux-plugin-registry/plugins/hyperafnan-mconnect.json`.
+- Changes are left in the working trees, uncommitted, for user review.
+
+**Recent Changes:**
+- `dux-plugin/components/HardwareStatusCard.qml`: removed unsupported `inputMethodHints` from `DTextField` (the blocker that aborted HardwareStatusCard creation), added `recordingHover` MouseArea and `hoverArea` for the recording-row tooltip, and replaced fixed row/badge/action sizes and text padding with `Theme`-derived properties.
+- `dux-plugin/components/PairingModal.qml`: replaced hardcoded `#ffffff` with `Theme.surface`; replaced fixed QR, close, dot and cancel geometry with `Theme`-derived sizes.
+- `dux-plugin/{MConnectWidget.qml,components/{DeviceHeader,ErrorBanner,PairedDevicesSheet,PendingPairingCard}.qml}`: replaced remaining fixed dot, icon, box, button and row sizes and the top margin with `Theme` tokens; border widths, fallback widths and popup/CC dimensions remain intentional.
+- `dux-plugin/{plugin.json,hyperafnan-mconnect.json}` and registry `plugins/hyperafnan-mconnect.json`: added `requires_dms: ">=2.0.0"` to the registry entry (mirrored in source), added `"systemd"` to `dependencies` (code runs `systemctl --user restart mconnect.service`), and updated the description consistently across all three files.
+- `dux-plugin/README.md`: documented that MConnect pairs with its own Android app and daemon and is distinct from KDE Connect/Valent plugins such as Phone Connect.
+- `docs/dux-plugin.md`: synced the manifest/registry snippets and removed stale `1500ms` Timer fallback references.
+
+**Verified:**
+- `jq .` validation passed for `dux-plugin/plugin.json`, `dux-plugin/hyperafnan-mconnect.json` and `dux-plugin-registry/plugins/hyperafnan-mconnect.json`.
+- `python3 .github/generate.py --validate` in `dux-plugin-registry`: `Validation successful!`.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0.
+- Static scan: no `inputMethodHints` or `#ffffff` remains; remaining numeric dimensions are only 1px borders, 340 fallback widths and `radius: width / 2`.
+- `git diff --check` passed in both repos.
+- Runtime DMS smoke was not run because the local `~/.config/dms/plugins/mconnect` symlink points at `/home/afnan/Projects/bhang-bhosda/dux-plugin` and reports `disabled`.
+
+**Next Steps:**
+1. Review the uncommitted working-tree diffs in both repos.
+2. Reload/test in DMS if desired (point the plugin symlink at `MConnect/dux-plugin` first), then approve committing/pushing.
+
+**Decisions & Rationales:**
+- Removed `inputMethodHints` instead of replacing it because `DTextField` exposes no such property and the service/button already enforce six digits.
+- Used only existing documented `Theme` spacing/font/icon tokens and `Theme.fieldHeight` for geometry, keeping `requires_dms >=2.0.0`.
+- Kept border widths, fallback widths and popup/CC dimensions fixed because no Theme token exists for them.
+- Did not commit or push per user request.
+
+**Known Issues & Blockers:**
+- Pending user review; runtime DMS smoke test not run against this checkout.
 
 ## 🔎 Session 2026-12-27 — Reviewed DMS Registry PR #1352
 

@@ -14,6 +14,7 @@ PluginComponent {
     id: root
 
     layerNamespacePlugin: "mconnect"
+    readonly property real statusDotSize: Theme.spacingXS + Theme.spacingXS / 2
 
     // Configuration from settings
     readonly property bool showDeviceNameInBar: (pluginData && pluginData.showDeviceNameInBar !== undefined) ? pluginData.showDeviceNameInBar : true
@@ -179,8 +180,8 @@ PluginComponent {
 
             // Connection Indicator Dot
             Rectangle {
-                width: 6
-                height: 6
+                width: root.statusDotSize
+                height: root.statusDotSize
                 radius: width / 2
                 color: {
                     if (MConnectService.connected) return Theme.success;
@@ -193,8 +194,8 @@ PluginComponent {
             // CLI Error Indicator Dot (visible while a recent action error is active)
             Rectangle {
                 visible: MConnectService.hasError
-                width: 6
-                height: 6
+                width: root.statusDotSize
+                height: root.statusDotSize
                 radius: width / 2
                 color: Theme.error
                 Layout.alignment: Qt.AlignVCenter
@@ -307,8 +308,8 @@ PluginComponent {
             }
 
             Rectangle {
-                width: 6
-                height: 6
+                width: root.statusDotSize
+                height: root.statusDotSize
                 radius: width / 2
                 color: {
                     if (MConnectService.recordingActive) return Theme.error;
@@ -321,8 +322,8 @@ PluginComponent {
 
             Rectangle {
                 visible: MConnectService.hasError
-                width: 6
-                height: 6
+                width: root.statusDotSize
+                height: root.statusDotSize
                 radius: width / 2
                 color: Theme.error
                 Layout.alignment: Qt.AlignHCenter

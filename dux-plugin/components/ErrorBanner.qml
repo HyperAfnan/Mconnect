@@ -26,7 +26,7 @@ Rectangle {
             size: Theme.iconSizeSmall
             color: Theme.error
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: 1
+            Layout.topMargin: Theme.spacingXS / 4
         }
 
         ColumnLayout {
@@ -54,8 +54,8 @@ Rectangle {
         }
 
         Rectangle {
-            width: 24
-            height: 24
+            width: Theme.iconSize
+            height: Theme.iconSize
             radius: Theme.cornerRadius
             color: dismissMouse.containsMouse ? Theme.withAlpha(Theme.error, 0.22) : "transparent"
             Layout.alignment: Qt.AlignTop

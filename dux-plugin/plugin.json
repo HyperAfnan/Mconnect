@@ -1,7 +1,7 @@
 {
   "id": "mconnect",
   "name": "MConnect",
-  "description": "Desktop companion for MConnect: monitor phone connection, webcam, mic, clipboard sync, and instant QR pairing",
+  "description": "Desktop companion for MConnect: phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management",
   "version": "1.0.0",
   "author": "Afnan",
   "icon": "phonelink",
@@ -13,6 +13,10 @@
   "component": "./MConnectWidget.qml",
   "settings": "./MConnectSettings.qml",
   "requires_dms": ">=2.0.0",
+  "dependencies": [
+    "mconnect",
+    "systemd"
+  ],
   "permissions": [
     "settings_read",
     "settings_write",

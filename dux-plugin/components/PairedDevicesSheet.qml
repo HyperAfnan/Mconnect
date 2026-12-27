@@ -13,6 +13,7 @@ Rectangle {
     color: Theme.withAlpha(Theme.surfaceContainerHigh, 0.4)
     border.color: Theme.withAlpha(Theme.outline, 0.15)
     border.width: 1
+    readonly property real actionHeight: Theme.iconSizeLarge + Theme.spacingXS / 2
 
     ColumnLayout {
         id: col
@@ -32,8 +33,8 @@ Rectangle {
             }
 
             Rectangle {
-                width: 22
-                height: 22
+                width: Theme.iconSize
+                height: Theme.iconSize
                 radius: width / 2
                 color: Theme.withAlpha(Theme.primary, 0.15)
 
@@ -58,7 +59,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 38
+                height: Theme.fieldHeight
                 radius: Theme.cornerRadius
                 color: Theme.withAlpha(Theme.surface, 0.4)
 
@@ -97,8 +98,8 @@ Rectangle {
                     }
 
                     Rectangle {
-                        width: 26
-                        height: 26
+                        width: Theme.iconSize
+                        height: Theme.iconSize
                         radius: width / 2
                         color: Theme.withAlpha(Theme.error, 0.12)
 
@@ -135,7 +136,7 @@ Rectangle {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: 34
+                height: root.actionHeight
                 radius: Theme.cornerRadius
                 color: Theme.withAlpha(Theme.primary, 0.15)
                 border.color: Theme.withAlpha(Theme.primary, 0.3)
@@ -167,8 +168,8 @@ Rectangle {
             }
 
             Rectangle {
-                width: 34
-                height: 34
+                width: root.actionHeight
+                height: root.actionHeight
                 radius: Theme.cornerRadius
                 color: Theme.withAlpha(Theme.surfaceVariantText, 0.12)
 

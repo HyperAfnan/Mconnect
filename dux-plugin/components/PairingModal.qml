@@ -15,6 +15,8 @@ Rectangle {
     border.width: 1
 
     property int remainingSecs: 60
+    readonly property real qrBoxSize: Theme.spacingXL * 7 + Theme.spacingM
+    readonly property real qrImageSize: qrBoxSize - Theme.spacingM
 
     Timer {
         id: countdownTimer
@@ -69,8 +71,8 @@ Rectangle {
             }
 
             Rectangle {
-                width: 24
-                height: 24
+                width: Theme.iconSize
+                height: Theme.iconSize
                 radius: width / 2
                 color: Theme.withAlpha(Theme.surfaceVariantText, 0.2)
 
@@ -100,17 +102,17 @@ Rectangle {
         // QR Code Box
         Rectangle {
             Layout.alignment: Qt.AlignHCenter
-            width: 180
-            height: 180
+            width: root.qrBoxSize
+            height: root.qrBoxSize
             radius: Theme.cornerRadius
-            color: "#ffffff"
+            color: Theme.surface
             border.color: Theme.withAlpha(Theme.outline, 0.3)
             border.width: 1
 
             Image {
                 anchors.centerIn: parent
-                width: 168
-                height: 168
+                width: root.qrImageSize
+                height: root.qrImageSize
                 source: MConnectService.qrImageReady ? ("file://" + MConnectService.qrImagePath) : ""
                 cache: false
                 fillMode: Image.PreserveAspectFit
@@ -139,8 +141,8 @@ Rectangle {
             spacing: Theme.spacingXS
 
             Rectangle {
-                width: 8
-                height: 8
+                width: Theme.spacingS
+                height: Theme.spacingS
                 radius: Theme.cornerRadius
                 color: Theme.primary
             }
@@ -155,7 +157,7 @@ Rectangle {
         // Cancel Button
         Rectangle {
             Layout.fillWidth: true
-            height: 32
+            height: Theme.iconSizeLarge
             radius: Theme.cornerRadius
             color: Theme.withAlpha(Theme.surface, 0.6)
             border.color: Theme.withAlpha(Theme.outline, 0.2)
