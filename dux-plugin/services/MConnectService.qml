@@ -24,30 +24,21 @@ Singleton {
 
     readonly property bool daemonRunning: (stateData && stateData.running) ? true : false
     readonly property bool connected: (stateData && stateData.connected) ? true : false
-    readonly property int connectedCount: (stateData && stateData.connected_count) ? stateData.connected_count : 0
     readonly property var client: (stateData && stateData.client) ? stateData.client : null
     readonly property string clientName: (client && client.device_name) ? client.device_name : (connected ? "Android Phone" : "")
     readonly property string clientIp: (client && client.ip) ? client.ip : ""
-    readonly property string clientId: (client && client.device_id) ? client.device_id : ""
 
     readonly property bool cameraActive: (stateData && stateData.camera && stateData.camera.active) ? true : false
-    readonly property string cameraDevice: (stateData && stateData.camera && stateData.camera.device) ? stateData.camera.device : "/dev/video10"
     readonly property string cameraResolution: (stateData && stateData.camera && stateData.camera.resolution) ? stateData.camera.resolution : "1920x1080"
-    readonly property int cameraFps: (stateData && stateData.camera && stateData.camera.fps) ? stateData.camera.fps : 30
 
     readonly property bool micActive: (stateData && stateData.audio && stateData.audio.mic_active) ? true : false
     readonly property bool recordingActive: (stateData && stateData.audio && stateData.audio.recording_active) ? true : false
-    readonly property bool headphoneActive: (stateData && stateData.audio && stateData.audio.headphone_active) ? true : false
     readonly property var audioBridge: (stateData && stateData.audio_bridge) ? stateData.audio_bridge : null
     readonly property string audioBridgeDirection: (audioBridge && audioBridge.active_direction) ? audioBridge.active_direction : "off"
     readonly property bool audioBridgeActive: audioBridgeDirection !== "off"
     readonly property bool audioBridgeAutoEnabled: (audioBridge && audioBridge.auto_enabled !== undefined) ? audioBridge.auto_enabled : true
     readonly property string audioBridgeStatus: (audioBridge && audioBridge.status) ? audioBridge.status : "idle"
-    readonly property string audioBridgePcHeadset: (audioBridge && audioBridge.pc_headset_name) ? audioBridge.pc_headset_name : ""
-    readonly property string audioBridgePhoneHeadset: (audioBridge && audioBridge.phone_headset_name) ? audioBridge.phone_headset_name : ""
-    readonly property bool audioBridgeProjectionReady: (audioBridge && audioBridge.projection_ready) ? true : false
     readonly property var wirelessAdb: (stateData && stateData.wireless_adb) ? stateData.wireless_adb : null
-    readonly property bool adbEnabled: (wirelessAdb && wirelessAdb.enabled) ? true : false
     readonly property bool adbConnected: (wirelessAdb && wirelessAdb.connected) ? true : false
     readonly property string adbEndpoint: (wirelessAdb && wirelessAdb.endpoint) ? wirelessAdb.endpoint : ""
     readonly property string adbState: (wirelessAdb && wirelessAdb.state) ? wirelessAdb.state : "disconnected"
@@ -64,19 +55,14 @@ Singleton {
     readonly property string lastClipboardSnippet: (stateData && stateData.last_clipboard_snippet) ? stateData.last_clipboard_snippet : ""
     readonly property int pairedDevicesCount: (stateData && stateData.paired_devices_count) ? stateData.paired_devices_count : 0
     readonly property int port: (stateData && stateData.port) ? stateData.port : 8765
-    readonly property string daemonId: (stateData && stateData.daemon_id) ? stateData.daemon_id : ""
 
     readonly property var pendingPairing: (stateData && stateData.pending_pairing) ? stateData.pending_pairing : null
     readonly property bool hasPendingPairing: pendingPairing !== null
 
     // Devices & Pairing state
     property var pairedDevices: []
-    property bool isLoadingDevices: false
 
-    property var pairingSession: null
     property bool isPairing: false
-    property string pairingQrPayload: ""
-    property string pairingToken: ""
     property int pairingExpiresAt: 0
     property int pairingTimeoutSecs: 60
     property double pairingClockMs: Date.now()
@@ -150,7 +136,6 @@ Singleton {
     // Reactive CLI error state (auto-dismisses after 10s)
     property string lastError: ""
     property string lastErrorAction: ""
-    property int lastErrorCode: 0
     readonly property bool hasError: lastError.length > 0
 
     Timer {
@@ -183,7 +168,6 @@ Singleton {
         const label = actionLabel || "Command";
         const message = root.formatErrorMessage(label, rawStderr, exitCode);
         root.lastErrorAction = label;
-        root.lastErrorCode = exitCode;
         root.lastError = message;
         errorDismissTimer.restart();
         console.warn("[MConnect]", label, "failed (exit " + exitCode + "):", message);
@@ -193,7 +177,6 @@ Singleton {
         errorDismissTimer.stop();
         root.lastError = "";
         root.lastErrorAction = "";
-        root.lastErrorCode = 0;
     }
 
     function clearErrorIfAction(actionLabel) {
@@ -207,7 +190,6 @@ Singleton {
         id: listDevicesProc
         actionLabel: "Load paired devices"
         onSucceeded: output => {
-            root.isLoadingDevices = false;
             try {
                 const text = output.trim();
                 if (text.length > 0) {
@@ -219,7 +201,6 @@ Singleton {
             }
         }
         onFailed: (label, err, code) => {
-            root.isLoadingDevices = false;
             root.reportError(label, err, code);
         }
     }
@@ -232,9 +213,6 @@ Singleton {
                 const text = output.trim();
                 if (text.length > 0) {
                     const parsed = JSON.parse(text);
-                    root.pairingSession = parsed;
-                    root.pairingQrPayload = parsed.qr_payload || "";
-                    root.pairingToken = parsed.pairing_token || "";
                     root.pairingExpiresAt = parsed.expires_at || (Math.floor(Date.now() / 1000) + root.pairingTimeoutSecs);
                     root.pairingClockMs = Date.now();
                     root.isPairing = true;
@@ -455,9 +433,7 @@ Singleton {
     }
 
     function refreshDevices() {
-        if (listDevicesProc.run(["mconnect", "devices", "--json"])) {
-            root.isLoadingDevices = true;
-        }
+        listDevicesProc.run(["mconnect", "devices", "--json"]);
     }
 
     function startPairing(timeoutSeconds) {
@@ -476,9 +452,6 @@ Singleton {
     function cancelPairing() {
         root.isPairing = false;
         root.pairingRequestSeen = false;
-        root.pairingSession = null;
-        root.pairingQrPayload = "";
-        root.pairingToken = "";
         root.pairingExpiresAt = 0;
         root.qrImageReady = false;
         cancelPairingProc.run(["mconnect", "pair", "--cancel"]);

@@ -1,11 +1,40 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-28 (DMS registry review fixes for the MConnect plugin; release-prep changes committed locally as `8d22f07`, DMS fixes uncommitted)
+2026-12-28 (DMS review dead-code cleanup uncommitted on top of `47d0c70`; prior DMS review fixes also uncommitted on top of `8d22f07`)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in the renamed `v1.0.0` milestone! Open v1.0.0 issues are `#98` (logo, now implemented) and `#99` (DMS registry push); `#95`/`#100` are in `v2.0.0`.
+
+## 🧹 Session 2026-12-28 — Implemented DMS Review Dead-Code Cleanup (uncommitted)
+
+**Current State:**
+- Implemented the plan for the DMS registry review notes: removed the 14 unused service properties reported in the note plus `lastErrorCode` (caught by the pre-fix unused-property POC) and their write-only assignments from `dux-plugin/services/MConnectService.qml`. Changes are uncommitted on top of `47d0c70`; nothing committed and no registry changes.
+
+**Recent Changes:**
+- `dux-plugin/services/MConnectService.qml`: removed `connectedCount`, `clientId`, `cameraDevice`, `cameraFps`, `headphoneActive`, `audioBridgePcHeadset`, `audioBridgePhoneHeadset`, `audioBridgeProjectionReady`, `adbEnabled`, `daemonId`, `isLoadingDevices`, `pairingSession`, `pairingQrPayload`, `pairingToken`, `lastErrorCode`; removed their writes in `listDevicesProc` handlers, `refreshDevices()`, `pairProc.onSucceeded`, `cancelPairing()`, `reportError()`, and `clearError()`. `refreshDevices()` now calls `listDevicesProc.run(...)` directly.
+- `HANDOFF.md`: this entry.
+
+**Verified (pre/post POC):**
+- Scratchpad POC `check_unused_props.py` (reads MConnectService.qml declarations, scans all `dux-plugin/**/*.qml` for read references): pre-fix `POC FAIL: 15 dead properties` (the 14 listed in the review note plus `lastErrorCode`), exit 1; post-fix `POC PASS: no dead properties`, exit 0.
+- `grep` sweep for the 15 removed names in `dux-plugin/`: no matches.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml`: exit 0.
+- `jq` valid for `dux-plugin/plugin.json` and `dux-plugin/hyperafnan-mconnect.json`; registry `python3 .github/generate.py --validate` → `Validation successful!`.
+- Live DMS reload of the linked source (`~/.config/dms/plugins/mconnect` resolves to `dux-plugin`): `dms ipc plugin-scan reload mconnect` → `RELOAD_TRIGGERED: mconnect`; `dms ipc plugin-scan status mconnect` → `loaded widget`.
+
+**Next Steps:**
+1. Review the uncommitted diff in `/home/afnan/Projects/MConnect` (`git diff`); do not commit until approved.
+2. When updating PR #1352's body, add the overlap rationale sentence for Phone Connect (`dankKDEConnect`): MConnect pairs with its own Android app and Linux daemon and exposes different controls.
+3. Commit/push the review fixes and the pending registry metadata diff when approved.
+
+**Decisions & Rationales:**
+- The note's dead-code finding was treated as one cleanup: the POC showed `lastErrorCode` was also write-only, so it was removed with the 14 properties listed in the review.
+- Kept `client`, `audioBridge`, `wirelessAdb`, and `screenShare` helper properties because they are read by other property bindings; the POC only excludes each property's own declaration line.
+- No changes to timers, CLI calls, UI bindings, `plugin.json`, or the registry entry.
+
+**Known Issues & Blockers:**
+- None. Changes intentionally left uncommitted for user review.
 
 ## 🔧 Session 2026-12-28 — Fixed DMS Registry Review Findings
 
