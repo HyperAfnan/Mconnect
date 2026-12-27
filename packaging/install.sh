@@ -131,29 +131,27 @@ if [[ "${WITH_DUX_PLUGIN}" == "true" ]]; then
     fi
 fi
 
-echo "[5/5] Reloading systemd user daemon..."
+echo "[5/5] Enabling and starting systemd user service..."
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload || echo "  [WARN] systemctl --user daemon-reload failed (no active user bus?)"
+    systemctl --user enable --now mconnect.service || echo "  [WARN] systemctl --user enable --now mconnect.service failed (no active user bus?)"
 fi
 
 echo ""
 echo "Installation completed successfully!"
 echo ""
 echo "Next steps:"
-echo "  1. Start the service now:"
-echo "     systemctl --user enable --now mconnect"
-echo ""
-echo "  2. Check status:"
+echo "  1. Check the service status:"
 echo "     systemctl --user status mconnect"
 echo ""
-echo "  3. Generate QR code to pair your Android device:"
+echo "  2. Generate QR code to pair your Android device:"
 echo "     mconnect pair"
 echo ""
-echo "  4. Follow logs:"
+echo "  3. Follow logs:"
 echo "     journalctl --user -u mconnect -f"
 if [[ "${WITH_DUX_PLUGIN}" == "true" ]]; then
     echo ""
-    echo "  5. Enable the Dux/DMS plugin:"
+    echo "  4. Enable the Dux/DMS plugin:"
     echo "     dms ipc call plugins enable mconnect"
 fi
 echo "========================================="

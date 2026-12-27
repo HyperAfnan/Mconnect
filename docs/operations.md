@@ -29,7 +29,7 @@ cd /path/to/MConnect
 ./packaging/install.sh
 ```
 
-This compiles the release binary with ThinLTO, installs it to `~/.local/bin/mconnect`, installs `~/.config/systemd/user/mconnect.service`, and reloads systemd.
+This compiles the release binary with ThinLTO, installs it to `~/.local/bin/mconnect`, installs `~/.config/systemd/user/mconnect.service`, reloads systemd, and enables and starts `mconnect.service` so it starts automatically with `graphical-session.target` on login and reboot.
 
 ### Manual Installation
 

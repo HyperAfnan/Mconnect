@@ -1,11 +1,39 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Fixed all 12 High-severity findings from `REPORT.md` with pre/post-fix POC evidence, regression tests, and docs; uncommitted)
+2026-12-27 (Fixed `mconnect.service` staying stopped after restart: enabled the live unit + made `install.sh` enable/start it; plus prior High-severity audit findings; working tree uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🔁 Session 2026-12-27 — Fixed `mconnect.service` Staying Stopped After Restart
+
+**Current State:**
+- Root cause: `~/.config/systemd/user/mconnect.service` was `disabled` (missing the `graphical-session.target.wants/mconnect.service` symlink), so after the 15:49 reboot the niri session never pulled it in and it stayed `inactive` (current-boot journal had zero mconnect starts). Manual `systemctl --user restart mconnect.service` itself worked normally.
+- Live state fixed: ran `systemctl --user enable --now mconnect.service`; service is now `enabled` and `active (running)` and starts with `graphical-session.target` at login/reboot.
+- `packaging/install.sh` fixed so installs no longer leave the service disabled.
+
+**Recent Changes:**
+- `packaging/install.sh`: `[5/5]` step now runs `systemctl --user daemon-reload` followed by `systemctl --user enable --now mconnect.service` (keeping the no-user-bus warning behavior); next-steps output updated.
+- `docs/operations.md`: automatic install section notes the service is enabled and started so it auto-starts with `graphical-session.target` on login/reboot.
+- Live system state: `systemctl --user enable --now mconnect.service` created `~/.config/systemd/user/graphical-session.target.wants/mconnect.service`.
+
+**Verified (pre/post POC):**
+- Pre-fix: `is-enabled` → `disabled` (rc 1), `is-active` → `inactive` (rc 3), wants symlink missing, `systemctl --user list-dependencies graphical-session.target` had no `mconnect`, current-boot journal had 0 mconnect start entries. Installer POC (scratch HOME + stub `systemctl`, `git show HEAD:packaging/install.sh`) logged only `systemctl --user daemon-reload` (no `enable`).
+- Post-fix: `is-enabled` → `enabled`, `is-active` → `active`, symlink present, `graphical-session.target` dependency list includes `mconnect.service`, `mconnect devices --json` works. Restart test: `systemctl --user restart mconnect.service` logged `Stopping`/`Stopped`/`Started` with `MainPID 6999 → 7112`, still `active`/`enabled`. Post-fix installer POC logged `daemon-reload` + `enable --now mconnect.service`. `bash -n packaging/install.sh` and `git diff --check` clean.
+
+**Next Steps:**
+1. Review/commit the uncommitted `packaging/install.sh`, `docs/operations.md`, and `HANDOFF.md` changes.
+2. Optional: verify autostart on the next real reboot (`systemctl --user status mconnect.service` should be `active (running)` after login).
+
+**Decisions & Rationales:**
+- Enabled the unit on the live machine instead of relying on `Restart=always`, which only recovers crashes while the unit is active and cannot start a disabled unit at boot.
+- Made `install.sh` enable/start the unit so a reinstall/update cannot silently leave the daemon disabled; kept the graceful no-user-bus warning pattern.
+- Left the AUR `mconnect-bin.install` hook as instructions only (standard Arch practice: packages must not enable per-user services).
+
+**Known Issues & Blockers:**
+- None. Note: paired Android devices were revoked before this session, so `mconnect devices --json` returns `[]` until re-paired.
 
 ## 🛠️ Session 2026-12-27 — Fixed All 12 High-Severity Audit Findings (`REPORT.md`)
 
