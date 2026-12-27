@@ -14,45 +14,9 @@ Rectangle {
     border.color: Theme.primary
     border.width: 1
 
-    property int remainingSecs: 60
     readonly property real qrBoxSize: Theme.spacingXL * 7 + Theme.spacingM
     readonly property real qrImageSize: qrBoxSize - Theme.spacingM
     readonly property color chipColor: Theme.foregroundColor(Theme.chipSurfaceNested, Theme.isFloatingWindow(root))
-
-    Timer {
-        id: countdownTimer
-        interval: 1000
-        repeat: true
-        running: MConnectService.isPairing
-        onTriggered: {
-            if (root.remainingSecs > 0) {
-                root.remainingSecs -= 1;
-            } else {
-                MConnectService.cancelPairing();
-            }
-        }
-    }
-
-    Connections {
-        target: MConnectService
-        function onIsPairingChanged() {
-            if (MConnectService.isPairing) {
-                root.remainingSecs = 60;
-            }
-        }
-        function onConnectedChanged() {
-            if (MConnectService.connected && MConnectService.isPairing) {
-                successTimer.start();
-            }
-        }
-    }
-
-    Timer {
-        id: successTimer
-        interval: 1500
-        repeat: false
-        onTriggered: MConnectService.cancelPairing()
-    }
 
     ColumnLayout {
         id: col
@@ -140,7 +104,7 @@ Rectangle {
             }
 
             StyledText {
-                text: "Token expires in " + root.remainingSecs + "s"
+                text: "Token expires in " + MConnectService.pairingRemainingSecs + "s"
                 font.pixelSize: Theme.fontSizeSmall
                 color: Theme.surfaceVariantText
             }

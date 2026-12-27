@@ -139,7 +139,7 @@ After the TLS and WebSocket handshakes complete:
 - A paired client sends `hello` with `protocol_version`, `device_id`, `client_name`, and `auth_token`.
 - The daemon requires an exact `protocol_version` match and a constant-time device-id/token match.
 - Success returns `welcome` with `daemon_id`, `hostname`, and capabilities:
-  `["audio_volume", "audio_mute", "app_launch", "system_metrics", "adb_wireless", "screen_share"]`.
+  `["audio_volume", "audio_mute", "system_metrics", "adb_wireless", "screen_share"]`.
 - Failure returns `auth_error` (e.g., `UNAUTHORIZED`, `VERSION_MISMATCH`, `INVALID_PAYLOAD`, `TOO_MANY_REQUESTS`) and
   closes the socket. Repeated failures trigger progressive backoff and a 60-second IP lockout at 10 failures.
 

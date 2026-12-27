@@ -112,9 +112,8 @@ interpolation:
 
 - **Audio & Routing:** `audio_volume_up`, `audio_volume_down`, `audio_mute_toggle`, `audio_auto_route_toggle`,
   `audio_route_bluetooth_now` / `audio_route_device_now`, `audio_auto_route_get_state`
-- **Apps & System:** `app_launch_browser`, `app_launch_terminal`, `system_lock`, `process_kill`
-- **OBS Studio:** `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`,
-  `obs_toggle_window`
+- **System:** `system_lock`, `process_kill`
+- **OBS Studio:** `obs_set_scene`, `obs_toggle_record`, `obs_toggle_virtual_cam`, `obs_toggle_source`
 - **Discord & Phone Mic:** `discord_record_toggle`, `discord_record_start`, `discord_record_stop`,
   `discord_mic_toggle`, `discord_mic_start`, `discord_mic_stop`, `discord_chunk_ack`
 - **Virtual Camera:** `camera_start`, `camera_stop`, `camera_set_control`, `camera_get_state`

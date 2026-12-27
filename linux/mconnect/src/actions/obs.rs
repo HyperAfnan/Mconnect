@@ -5,10 +5,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
-use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::connect_async;
@@ -19,7 +17,6 @@ const OBS_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const OBS_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const OBS_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
 const OBS_BACKOFF_MAX: Duration = Duration::from_secs(30);
-const NIRI_CMD_TIMEOUT: Duration = Duration::from_secs(2);
 const OBS_CMD_QUEUE_CAPACITY: usize = 32;
 
 /// OBS WebSocket v5 event subscription bitmask:
@@ -939,119 +936,6 @@ async fn run_obs_session(
     }
 }
 
-fn parse_niri_obs_window_id(windows_stdout: &str) -> Option<String> {
-    let mut current_id: Option<String> = None;
-
-    for line in windows_stdout.lines() {
-        if let Some(rest) = line.strip_prefix("Window ID ") {
-            let id = rest.split(':').next().unwrap_or("").trim();
-            current_id = if id.is_empty() {
-                None
-            } else {
-                Some(id.to_string())
-            };
-        } else if line.contains("com.obsproject.Studio") || line.contains("Title: \"OBS ") {
-            if let Some(id) = current_id.clone() {
-                return Some(id);
-            }
-        }
-    }
-
-    None
-}
-
-async fn run_niri_command_with_bin(
-    bin: &str,
-    args: &[&str],
-) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let output = tokio::time::timeout(NIRI_CMD_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| format!("Timed out waiting for {} {}", bin, args.join(" ")))?
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "Window toggling requires the Niri compositor (niri not available)".to_string()
-            } else {
-                format!("Failed to call {} {}: {}", bin, args.join(" "), e)
-            }
-        })?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        return if detail.is_empty() {
-            Err("Window toggling requires an active Niri compositor session".to_string())
-        } else {
-            Err(format!("niri {} failed: {}", args.join(" "), detail))
-        };
-    }
-
-    Ok(output)
-}
-
-async fn spawn_obs_detached() -> Result<String, String> {
-    let spawn_result = Command::new("obs")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-
-    match spawn_result {
-        Ok(mut child) => {
-            tokio::spawn(async move {
-                let _ = child.wait().await;
-            });
-            Ok("OBS window not open, launched OBS".to_string())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut child = Command::new("flatpak")
-                .args(["run", "com.obsproject.Studio"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|fe| format!("Could not launch OBS (native or Flatpak): {fe}"))?;
-            tokio::spawn(async move {
-                let _ = child.wait().await;
-            });
-            Ok("OBS window not open, launched OBS (Flatpak)".to_string())
-        }
-        Err(e) => Err(format!("Could not launch OBS: {e}")),
-    }
-}
-
-/// Toggles OBS window focus in the Niri Wayland compositor without blocking Tokio workers.
-pub async fn toggle_obs_window() -> Result<String, String> {
-    if std::env::var_os("NIRI_SOCKET").is_none() {
-        return Err("Window toggling requires the Niri compositor (NIRI_SOCKET not set)".to_string());
-    }
-
-    let focused_output = run_niri_command_with_bin("niri", &["msg", "focused-window"]).await?;
-    let focused_str = String::from_utf8_lossy(&focused_output.stdout);
-    let is_obs_focused =
-        focused_str.contains("com.obsproject.Studio") || focused_str.contains("Title: \"OBS ");
-
-    if is_obs_focused {
-        run_niri_command_with_bin("niri", &["msg", "action", "focus-window-previous"]).await?;
-        return Ok("Toggled OBS to background".to_string());
-    }
-
-    let windows_output = run_niri_command_with_bin("niri", &["msg", "windows"]).await?;
-    let windows_str = String::from_utf8_lossy(&windows_output.stdout);
-
-    if let Some(id) = parse_niri_obs_window_id(&windows_str) {
-        run_niri_command_with_bin("niri", &["msg", "action", "focus-window", "--id", &id]).await?;
-        Ok(format!("Focused OBS window (ID: {})", id))
-    } else {
-        spawn_obs_detached().await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,35 +975,6 @@ mod tests {
         assert!(!matches_obs_process("observer", b"/usr/bin/observer\0"));
         assert!(!matches_obs_process("mconnect", b"/home/user/.local/bin/mconnect\0"));
         assert!(!matches_obs_process("firefox", b"firefox\0https://obsproject.com\0"));
-    }
-
-    #[test]
-    fn test_parse_niri_obs_window_id() {
-        let windows = "\
-Window ID 12: (focused)
-  Title: \"Alacritty\"
-  App ID: \"Alacritty\"
-
-Window ID 42:
-  Title: \"OBS 30.2.3 - Profile: Default\"
-  App ID: \"com.obsproject.Studio\"
-";
-        assert_eq!(parse_niri_obs_window_id(windows).as_deref(), Some("42"));
-
-        let no_obs = "\
-Window ID 12: (focused)
-  Title: \"Firefox\"
-  App ID: \"firefox\"
-";
-        assert_eq!(parse_niri_obs_window_id(no_obs), None);
-    }
-
-    #[tokio::test]
-    async fn test_toggle_obs_window_non_niri_graceful_error() {
-        let err = run_niri_command_with_bin("__mconnect_nonexistent_niri__", &["msg", "windows"])
-            .await
-            .unwrap_err();
-        assert!(err.contains("Niri compositor"), "unexpected error: {err}");
     }
 
     #[tokio::test]

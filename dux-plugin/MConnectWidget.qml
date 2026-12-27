@@ -59,7 +59,7 @@ PluginComponent {
     }
     ccWidgetIsActive: MConnectService.connected
     ccWidgetIsToggle: false
-    ccDetailHeight: 520
+    ccDetailHeight: Theme.listItemHeight * 9 + Theme.spacingL
 
     ccDetailContent: Component {
         DFlickable {
@@ -404,8 +404,8 @@ PluginComponent {
     // ─────────────────────────────────────────────────────────────
     // Popout Drawer
     // ─────────────────────────────────────────────────────────────
-    popoutWidth: 420
-    popoutHeight: MConnectService.isPairing ? 460 : 540
+    popoutWidth: Theme.listItemHeight * 7 + Theme.spacingXL
+    popoutHeight: MConnectService.isPairing ? (Theme.listItemHeight * 8 + Theme.spacingM) : (Theme.listItemHeight * 9 + Theme.spacingXL + Theme.spacingM)
 
     popoutContent: Component {
         PopoutComponent {

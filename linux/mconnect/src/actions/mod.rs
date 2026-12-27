@@ -43,8 +43,6 @@ pub async fn execute_action_for_peer(
         "audio_volume_up" => audio::change_volume(true).await,
         "audio_volume_down" => audio::change_volume(false).await,
         "audio_mute_toggle" => audio::toggle_mute().await,
-        "app_launch_browser" => apps::launch_browser().await,
-        "app_launch_terminal" => apps::launch_terminal().await,
         "system_lock" => apps::lock_session().await,
         "process_kill" => processes::kill_process(params).await,
         "obs_set_scene" => {
@@ -75,7 +73,6 @@ pub async fn execute_action_for_peer(
                 .unwrap_or(true);
             app.obs.toggle_source(scene, item_id, enabled).await
         }
-        "obs_toggle_window" => obs::toggle_obs_window().await,
         "discord_record_toggle" => app.discord.toggle_vc_record(&app.runtime).await,
         "discord_record_start" => app.discord.start_vc_record(&app.runtime).await,
         "discord_record_stop" => app.discord.stop_vc_record(&app.runtime).await,

@@ -155,7 +155,7 @@ sequenceDiagram
 
 1. **Local Network Exposure:** The daemon binds to the local interface. While discoverable over mDNS, unauthorized clients cannot execute commands without a valid bearer token.
 2. **Cryptographic Device Pairing:** Ephemeral pairing tokens generated via `mconnect pair` live for 60 seconds and are verified against cryptographic UUIDs stored in `trusted_devices.toml`.
-3. **Strict Action Allowlisting:** There is no arbitrary shell execution over the wire. All actions (`audio_volume_set`, `app_launch`, `obs_set_scene`, etc.) are mapped to hardcoded, validated handler functions in `actions/`.
+3. **Strict Action Allowlisting:** There is no arbitrary shell execution over the wire. All actions (`audio_volume_up`, `system_lock`, `obs_set_scene`, etc.) are mapped to hardcoded, validated handler functions in `actions/`.
 4. **Echo Suppression:** Desktop and phone clipboards are hashed with SHA-256 before synchronization to eliminate infinite replication loops.
 
 ---

@@ -50,13 +50,13 @@ The plugin exposes two presentation topologies in DMS:
 1. **DankBar Pill Widget (`horizontalBarPill` & `verticalBarPill`):**
    - Shows connectivity status dot (connected, pairing, recording, offline/idle) and optional phone model name.
    - Displays active peripheral badges/toggles (webcam, microphone, recording) on the horizontal bar pill.
-   - Clicking opens the popout drawer (`popoutWidth: 360`, `popoutHeight: 460/540`) with peripheral controls, pairing prompts, and device management.
+   - Clicking opens the popout drawer (`popoutWidth: Theme.listItemHeight * 7 + Theme.spacingXL`, `popoutHeight: Theme.listItemHeight * 8 + Theme.spacingM` when pairing, `Theme.listItemHeight * 9 + Theme.spacingXL + Theme.spacingM` otherwise) with peripheral controls, pairing prompts, and device management.
    - Optional auto-hide when disconnected via plugin settings.
 
 2. **Control Center Integration (`ccWidget*` & `ccDetailContent`):**
    - Appears in the Control Center quick-settings grid as an action tile (`plugin_mconnect`).
    - Displays connection status (`Offline`, `Pairing request`, connected phone name, `Pairing...`, or `Ready`).
-   - Clicking opens the expanded detail drawer (`ccDetailHeight: 520`) directly inside the Control Center.
+   - Clicking opens the expanded detail drawer (`ccDetailHeight: Theme.listItemHeight * 9 + Theme.spacingL`) directly inside the Control Center.
 
 ---
 
@@ -145,7 +145,7 @@ In `services/MConnectService.qml`:
 | `HardwareStatusCard.qml` | `components/HardwareStatusCard.qml` | Controls and status chips for Virtual Webcam, Phone Mic, Mic Recording, Wireless ADB, Screen Share, and Clipboard Sync. |
 | `PendingPairingCard.qml` | `components/PendingPairingCard.qml` | Interactive Approve / Deny prompt when `pending_pairing` is present in state JSON. |
 | `PairedDevicesSheet.qml` | `components/PairedDevicesSheet.qml` | Trusted devices list with device ID, refresh/revoke actions, and pairing trigger. |
-| `PairingModal.qml` | `components/PairingModal.qml` | QR pairing dialog displaying `mconnect-qr.png` and 60-second countdown. |
+| `PairingModal.qml` | `components/PairingModal.qml` | QR pairing dialog displaying `mconnect-qr.png` and a countdown computed from `pairingExpiresAt` in `MConnectService`. |
 | `MConnectSettings.qml` | `MConnectSettings.qml` | Plugin settings UI (show device name in bar, hide when disconnected). |
 
 ---
@@ -173,7 +173,7 @@ PluginComponent {
     }
     ccWidgetIsActive: MConnectService.connected
     ccWidgetIsToggle: false
-    ccDetailHeight: 520
+    ccDetailHeight: Theme.listItemHeight * 9 + Theme.spacingL
 
     ccDetailContent: Component {
         ScrollView {
@@ -221,7 +221,7 @@ PluginComponent {
 {
   "id": "mconnect",
   "name": "MConnect",
-  "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can launch apps, lock the session, kill processes, and control OBS",
+  "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (installed from source per dux-plugin/README.md until v0.1.0 is released) and the paired Android app; the plugin does nothing without the daemon",
   "version": "1.0.0",
   "author": "Afnan",
   "icon": "phonelink",
@@ -240,7 +240,16 @@ PluginComponent {
     "v4l2loopback",
     "scrcpy",
     "adb",
-    "wl-clipboard"
+    "wl-clipboard",
+    "pactl",
+    "pacat",
+    "parec",
+    "notify-send",
+    "wpctl",
+    "amixer",
+    "xclip",
+    "which",
+    "niri"
   ],
   "permissions": [
     "settings_read",
@@ -264,8 +273,8 @@ Submitted to `duxlabs-dev/dux-plugin-registry` as `plugins/hyperafnan-mconnect.j
     "repo": "https://github.com/HyperAfnan/Mconnect",
     "path": "dux-plugin",
     "author": "Afnan",
-    "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can launch apps, lock the session, kill processes, and control OBS",
-    "dependencies": ["mconnect", "systemd", "ffmpeg", "v4l2loopback", "scrcpy", "adb", "wl-clipboard"],
+    "description": "Desktop companion for the author's own MConnect Android app and Linux daemon (distinct from KDE Connect/Valent): phone status, QR pairing, virtual webcam and mic, clipboard sync, wireless ADB, screen sharing, audio bridge, desktop-audio recording to the phone, and trusted-device management. The daemon listens on and broadcasts over the LAN; a paired phone can lock the session, kill processes, and control OBS. Requires the separate mconnect Linux daemon (installed from source per dux-plugin/README.md until v0.1.0 is released) and the paired Android app; the plugin does nothing without the daemon",
+    "dependencies": ["mconnect", "systemd", "ffmpeg", "v4l2loopback", "scrcpy", "adb", "wl-clipboard", "pactl", "pacat", "parec", "notify-send", "wpctl", "amixer", "xclip", "which", "niri"],
     "compositors": ["any"],
     "requires_dms": ">=2.2.0",
     "distro": ["arch", "any"],

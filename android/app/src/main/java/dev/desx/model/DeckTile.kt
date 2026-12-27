@@ -50,28 +50,12 @@ class DeckLayoutManager(context: Context) {
                 position = 2
             ),
             DeckTile(
-                id = "browser",
-                title = "Browser",
-                action = "app_launch_browser",
-                iconName = "language",
-                colorHex = "#81C784",
-                position = 3
-            ),
-            DeckTile(
-                id = "terminal",
-                title = "Terminal",
-                action = "app_launch_terminal",
-                iconName = "terminal",
-                colorHex = "#CCC2DC",
-                position = 4
-            ),
-            DeckTile(
                 id = "lock",
                 title = "Lock",
                 action = "system_lock",
                 iconName = "lock",
                 colorHex = "#F2B8B5",
-                position = 5
+                position = 3
             )
         )
     }

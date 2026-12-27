@@ -732,9 +732,6 @@ class DeckConnectionManager(
     fun toggleObsVirtualCam(onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand("obs_toggle_virtual_cam", null, onResult)
 
-    fun toggleObsWindow(onResult: ((CommandResultPayload) -> Unit)? = null) =
-        sendCommand("obs_toggle_window", null, onResult)
-
     fun toggleObsSource(scene: String, itemId: Long, enabled: Boolean, onResult: ((CommandResultPayload) -> Unit)? = null) =
         sendCommand(
             "obs_toggle_source",

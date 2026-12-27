@@ -72,7 +72,6 @@ Current gaps, stated plainly. Each item summarizes the user-visible effect, work
 
 | Limitation | Effect | Workaround | Issue |
 |---|---|---|---|
-| `obs_toggle_window` requires Niri compositor | Returns error outside Niri | Use OBS directly on other compositors | — |
 | `targetSdk` is still `34` | Behind current Android 15/16 targetSdk | Planned upgrade alongside decomposition | [#80](https://github.com/HyperAfnan/Mconnect/issues/80) |
 | Hardware audio test (`test_phone_mic_lifecycle`) is ignored by default | Requires live PipeWire session | Run explicitly with `--ignored` on desktop | — |
 

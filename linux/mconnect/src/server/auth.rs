@@ -15,7 +15,6 @@ use super::MaybeTlsStream;
 const CAPABILITIES: &[&str] = &[
     "audio_volume",
     "audio_mute",
-    "app_launch",
     "system_metrics",
     "adb_wireless",
     "screen_share",

@@ -7,8 +7,7 @@
 | **Verified against** | Batch 10 (`#35`, `#47`, `#89`), 2026-12-26 |
 | **Source of truth** | `linux/mconnect/src/actions/obs.rs`, `linux/mconnect/src/config.rs`, `android/app/src/main/java/dev/desx/ui/cards/ObsStudioCard.kt` |
 
-Remote control of OBS Studio over its WebSocket v5 API: scenes, source visibility, recording, virtual camera, and
-window focus through the Niri compositor.
+Remote control of OBS Studio over its WebSocket v5 API: scenes, source visibility, recording, and virtual camera.
 
 ## Connection & Configuration
 
@@ -39,9 +38,6 @@ websocket_password = "your-obs-password"
 | `obs_toggle_record` | `ToggleRecord` | Record / Stop Rec |
 | `obs_toggle_virtual_cam` | `ToggleVirtualCam` | Virtual Cam / Stop Cam |
 | `obs_toggle_source` | `SetSceneItemEnabled` | Source eye chips |
-| `obs_toggle_window` | Niri `msg` commands | Open-in-new icon |
-
-Window focus uses async `tokio::process::Command("niri")` calls with `2s` timeouts and returns a clear error on non-Niri compositors (when `NIRI_SOCKET` is unset or `niri` is missing). If OBS is not open in Niri, it launches `obs` detached (falling back to `flatpak run com.obsproject.Studio` if `obs` is not in `PATH`).
 
 ## State event
 
@@ -80,7 +76,6 @@ Action failures are currently swallowed by the card (`{ _, _ -> }`) and are not 
 | Card present, no scenes | WebSocket disabled or wrong URL | OBS → Tools → WebSocket Server Settings |
 | Identify rejected (code `4009`) | Missing or wrong `[obs].websocket_password` | Verify password & `journalctl --user -u mconnect` |
 | Scene switch reverts | OBS rejected the request | journal `OBS` warnings |
-| Focus button returns error | Not running Niri (`NIRI_SOCKET` unset) | `niri msg version` |
 
 ## Verification
 

@@ -145,7 +145,7 @@ fun DeckTileButton(
                     )
                 } ?: run {
                     Text(
-                        text = tile.action.replace("audio_", "").replace("app_launch_", "").replace("_", " "),
+                        text = tile.action.replace("audio_", "").replace("_", " "),
                         style = MaterialTheme.typography.labelSmall.copy(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         ),

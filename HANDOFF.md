@@ -1,11 +1,82 @@
 # Project Handoff (`HANDOFF.md`)
 
 ## 📅 Last Updated
-2026-12-27 (Fixed `mconnect.service` staying stopped after restart: enabled the live unit + made `install.sh` enable/start it; plus prior High-severity audit findings; working tree uncommitted)
+2026-12-27 (Removed daemon browser/terminal launch and OBS opener/focus actions and dropped their plugin dependencies; plus prior DMS plugin review fixes, `mconnect.service` enable/autostart fix; working tree uncommitted)
 
 > Older session logs (Sessions 1–39) and superseded issue trackers (`issues.md`, `bugs.md`) are archived in git history (up to commit `30debe7`).
 > **Audit Status:** Confirmed fixed: **AUD-01..08, AUD-10, AUD-14, RST-01, RST-05, CON-03, CON-06, LIF-05, LIF-06, SEC-01..12, PRT-01, LNT-01, DOC-01, W1-B01 (`#1`), W2-B01 (`#17`), W4-B01..06 (`#48`–`#53`), W4-B09..11 (`#56`–`#58`), A12 (`#88`), `#92`, Docs `#59`–`#73` & `#76`, `#86`, Batches 1–15 (all 46 bugs + `#83`, `#84`, `#85`, `#89`, `#90`, `#91`), Tier 4 Batch B16 (`#79`, `#82`, `#80`), Bidirectional Wireless Audio Bridge (`269162d`), Audio Bridge Quick Tile + DMS UI (`f55061e`), and Tier 4 Batch B17 (`#77` `99f8af8`, `#78` committed on top of `99f8af8`)**.
 > **Confirmed Open:** **0** architectural issues remain in `v0.1.0` milestone! (Only feature backlog issues remain: `#93`–`#99`; `#96` live-verified and `#97` implemented locally pending commit.)
+
+## 🧹 Session 2026-12-27 — Removed Browser/Terminal Launch and OBS Opener
+
+**Current State:**
+- Removed daemon browser launch (`launch_browser`), terminal launch (`launch_terminal`), and OBS opener/focus (`spawn_obs_detached`, `toggle_obs_window`) plus the allowlisted actions `app_launch_browser`, `app_launch_terminal`, `obs_toggle_window` and the `app_launch` capability.
+- Kept `system_lock`, `process_kill`, OBS WebSocket control/state, volume/mute, and all other actions.
+- Android v2 UI was untouched; legacy `DeckConnectionManager.toggleObsWindow()`, browser/terminal default tiles, and `app_launch_` label stripping were removed.
+- Plugin metadata drops `obs`, `flatpak`, `xdg-settings`, `gtk-launch` and the "launch apps" description clause. Changes uncommitted in both working trees.
+
+**Recent Changes:**
+- `linux/mconnect/src/actions/apps.rs`: now only `spawn_detached` + `lock_session`; removed `XDG_SETTINGS_TIMEOUT`, `validate_desktop_id`, `resolve_default_browser_desktop_id`, `launch_browser`, `launch_terminal`, and `test_validate_desktop_id`.
+- `linux/mconnect/src/actions/obs.rs`: removed `NIRI_CMD_TIMEOUT`, `parse_niri_obs_window_id`, `run_niri_command_with_bin`, `spawn_obs_detached`, `toggle_obs_window`, and their 2 tests; dropped unused `Stdio`/`Command` imports.
+- `linux/mconnect/src/actions/mod.rs` & `server/auth.rs`: removed the 3 action arms and `"app_launch"` from `CAPABILITIES`.
+- Android `connection/DeckConnectionManager.kt`, `model/DeckTile.kt`, `ui/macro/DeckTileButton.kt`: removed `toggleObsWindow()`, legacy Browser/Terminal defaults (Lock now position 3), and `app_launch_` label trimming.
+- `protocol/{v1,v2}.md`, `docs/{architecture,connectivity,daemon,limitations,security}.md`, `docs/features/{macro-tiles,obs-studio}.md`, `docs/dux-plugin.md`, `dux-plugin/{plugin.json,hyperafnan-mconnect.json}`, registry `plugins/hyperafnan-mconnect.json`: removed action/capability docs, removed `obs`/`flatpak`/`xdg-settings`/`gtk-launch` from `dependencies`, and removed "launch apps" from descriptions.
+
+**Verified:**
+- `cargo test --manifest-path linux/mconnect/Cargo.toml --locked --offline`: **180 passed, 0 failed, 1 ignored** (3 opener tests removed).
+- `cargo build --manifest-path linux/mconnect/Cargo.toml --release --locked --offline`: succeeded (0 warnings).
+- `JAVA_HOME=/usr/lib/jvm/java-17-openjdk ./android/gradlew -p android testDebugUnitTest --no-daemon --offline`: **BUILD SUCCESSFUL**.
+- POC: no `Command::new("obs"|"flatpak"|"xdg-settings"|"gtk-launch")` remains; removed action identifiers absent from `linux/`, `android/`, `dux-plugin/`, `protocol/`, `docs/`; `system_lock` and `obs_toggle_record` still present.
+- `qmllint`, `jq`, registry `python3 .github/generate.py --validate` (`Validation successful!`), `git diff --check` clean.
+
+**Next Steps:**
+1. Review/commit the uncommitted diffs in both repos.
+2. Optional: rebuild/sign the Android release APK to ship the legacy `DeckTile`/`DeckConnectionManager` cleanup.
+
+**Decisions & Rationales:**
+- Removed the full `obs_toggle_window` chain (Niri focus + OBS/flatpak launch) because the v2 Android UI has no OBS card (and the legacy OBS UI is unused); OBS WebSocket control/state remains intact.
+- Left legacy v1 Android screens (`DeckScreen.kt`, `ObsStudioCard.kt`, `ToolsAndDevicesTab.kt`) untouched; only unused command senders/default tiles were removed.
+- Kept `niri` dependency because `discord.rs` still uses `niri msg windows` for Discord VC title detection.
+
+**Known Issues & Blockers:**
+- `cargo fmt --check` reports pre-existing formatting drift across untouched files (`audio_bridge.rs`, `server/tests.rs`, `tls.rs`, etc.); no repo-wide reformat was applied.
+
+## 🧩 Session 2026-12-27 — Fixed Registry & DMS Plugin Review Findings
+
+**Current State:**
+- Addressed the four actionable findings from the MConnect plugin review in both working trees (`MConnect` and `dux-plugin-registry`); changes are uncommitted.
+- Plugin metadata now declares every fixed binary the daemon invokes: the review's four (`pactl`, `pacat`, `parec`, `notify-send`) plus the follow-up audit findings (`wpctl`, `amixer`, `xclip`, `which`, `xdg-settings`, `gtk-launch`, `niri`, `obs`, `flatpak`), and tells users the plugin requires the separate `mconnect` daemon (installed from source until `v0.1.0`).
+- Pairing countdown/expiry/success timers now live in `MConnectService` and countdown is computed from `pairingExpiresAt`, so closing/reopening the DMS popout no longer shows a fresh 60s countdown or resurrects an expired pairing.
+- `ccDetailHeight`, `popoutWidth`, and `popoutHeight` are derived from `Theme.listItemHeight` / spacing tokens instead of hardcoded pixels.
+
+**Recent Changes:**
+- `dux-plugin-registry/plugins/hyperafnan-mconnect.json`, `dux-plugin/hyperafnan-mconnect.json`, `dux-plugin/plugin.json`, `docs/dux-plugin.md`: added `pactl`, `pacat`, `parec`, `notify-send` from the review, plus `wpctl` (`audio.rs`), `amixer` (`audio.rs` fallback), `xclip` (`clipboard.rs` X11 fallback), `which` (`clipboard.rs` probe), `xdg-settings` (`apps.rs`), `gtk-launch` (`apps.rs`), `niri` (`discord.rs`/`obs.rs`), `obs` and `flatpak` (`obs.rs` launch fallback) from the follow-up audit; appended the daemon/source-install requirement to `description` (all three manifests kept identical).
+- `dux-plugin/services/MConnectService.qml`: added `pairingTimeoutSecs`, `pairingClockMs`, `readonly pairingRemainingSecs` (computed from `pairingExpiresAt`), `pairingCountdownTimer` (runs while `isPairing`, cancels at expiry), `pairingSuccessTimer` (1500 ms after `connected`), and `onIsPairingChanged`/`onConnectedChanged` handlers; `expires_at` now falls back to `now + pairingTimeoutSecs` if absent.
+- `dux-plugin/components/PairingModal.qml`: removed local `remainingSecs`, `countdownTimer`, `Connections`, and `successTimer`; the label now reads `MConnectService.pairingRemainingSecs`.
+- `dux-plugin/MConnectWidget.qml`: `ccDetailHeight: Theme.listItemHeight * 9 + Theme.spacingL`; `popoutWidth: Theme.listItemHeight * 7 + Theme.spacingXL`; `popoutHeight` uses `Theme.listItemHeight * 8 + Theme.spacingM` while pairing and `Theme.listItemHeight * 9 + Theme.spacingXL + Theme.spacingM` otherwise.
+- `docs/dux-plugin.md`: synced sizing expressions, manifest/registry snippets, and PairingModal description.
+- `HANDOFF.md`: this session entry.
+
+**Verified (pre/post POC):**
+- Metadata POC (scratchpad `poc-prefix.sh`): pre-fix all three manifests reported `MISSING: pactl/pacat/parec/notify-send` and missing daemon/source notes; post-fix all 13 reviewed/audited binaries (`pactl`, `pacat`, `parec`, `notify-send`, `wpctl`, `amixer`, `xclip`, `which`, `xdg-settings`, `gtk-launch`, `niri`, `obs`, `flatpak`) are present in all three manifests and both description notes matched.
+- Subprocess audit: every literal `Command::new("...")` in `linux/mconnect/src` and every `run([...])` command in `dux-plugin/*.qml` is now covered by `dependencies`; only `kill` (base `util-linux`) and test-only `sleep` remain uncovered, plus user-chosen browser/terminal/locker targets (`BROWSER`/`TERMINAL`/candidate lists) and `loginctl`/`systemctl` covered by `systemd`.
+- Pairing POC (`pairing-poc.qml`, run with `QT_QPA_PLATFORM=offscreen qml6`): pre-fix behavior (modal-local timer/remainingSecs) produced fresh 60s on reopen and left `isPairing` set past expiry while closed; post-fix model computed remaining from `pairingExpiresAt` (35s at t+25, 0 at expiry) and cleared `isPairing` via a service-level Qt timer with no modal loaded — exit 0; deliberately broken copy exited 1.
+- Static POC: `PairingModal.qml` has no `remainingSecs`/`Timer`/`Connections` left; `MConnectWidget.qml` has no hardcoded `popoutWidth`/`popoutHeight`/`ccDetailHeight` values left.
+- `qmllint dux-plugin/*.qml dux-plugin/*/*.qml` → exit 0; `jq` validation passed for all three JSON files; registry `python3 .github/generate.py --validate` → `Validation successful!`; `git diff --check` clean in both repos.
+
+**Next Steps:**
+1. Review uncommitted diffs in both repos (`MConnect` and `dux-plugin-registry`) and commit/push when approved.
+2. Optional live DMS check: point `~/.config/dms/plugins/mconnect` at `MConnect/dux-plugin`, reload, start pairing, close/reopen popout, and confirm the countdown matches `pairingExpiresAt` and expires cleanly.
+
+**Decisions & Rationales:**
+- Kept the existing registry dependency naming style (binary names as listed in the review) so the entry matches its other declared executables and DMS `PluginRanking.dependencyCommands` can probe them via `command -v`.
+- Countdown is derived from daemon-issued `pairingExpiresAt` rather than a client-side counter, and all timers moved into the plugin singleton so DMS unloading popout content cannot lose them.
+- Derived dimensions use `Theme.listItemHeight`/`Theme.spacing*` tokens preserving the prior approximate sizes (520/416/460/540 at default metrics).
+- The overlap note (`dankKDEConnect`) and `AGENTS.md` note from the review require no code change: the description already states the plugin is for the author's own app/daemon and distinct from KDE Connect/Valent, and `AGENTS.md` is a contributor guide for this repo.
+
+**Known Issues & Blockers:**
+- Runtime DMS smoke test not run against this checkout: local `~/.config/dms/plugins/mconnect` symlink points at `/home/afnan/Projects/bhang-bhosda/dux-plugin`.
+- Pending user review; nothing committed or pushed.
 
 ## 🔁 Session 2026-12-27 — Fixed `mconnect.service` Staying Stopped After Restart
 

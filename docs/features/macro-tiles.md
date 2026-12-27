@@ -30,8 +30,8 @@ replies `Screen sharing is not active` without running `adb disconnect`, broadca
 `adb_wireless_set_enabled { enabled: false }`, or changing wireless ADB state. Use the explicit
 Wireless debug tile (`adb_wireless_disconnect`) to disconnect ADB when no share is active.
 
-> Legacy v1 launcher/lock tiles (`app_launch_browser`, `app_launch_terminal`, `system_lock`) remain supported by the
-> Linux daemon allowlist and in the unused `DeckLayoutManager` / `MacroDeckTab.kt` files, but are not shown in the v2 UI.
+> The legacy v1 lock tile (`system_lock`) remains supported by the Linux daemon allowlist and in the unused
+> `DeckLayoutManager` / `MacroDeckTab.kt` files, but is not shown in the v2 UI.
 
 ## Legacy default tiles (`DeckLayoutManager`)
 
@@ -40,8 +40,6 @@ Wireless debug tile (`adb_wireless_disconnect`) to disconnect ADB when no share 
 | Vol + | `audio_volume_up` | Default sink +5% (`wpctl`, `amixer` fallback) |
 | Vol − | `audio_volume_down` | Default sink −5% |
 | Mute | `audio_mute_toggle` | Toggle default sink mute |
-| Browser | `app_launch_browser` | `$BROWSER` / `xdg-open` / allowlist |
-| Terminal | `app_launch_terminal` | `$TERMINAL` / allowlist |
 | Lock | `system_lock` | `loginctl lock-session` / Wayland locker |
 
 The grid is `LazyVerticalGrid(columns = Fixed(2))`. Tiles render icon, title, and the action name; a tap animates,
@@ -69,7 +67,7 @@ sequenceDiagram
 ## State and persistence
 
 - `DeckTile` is a `@Serializable` model (`id`, `title`, `action`, `iconName`, `colorHex`, `position`).
-- `DeckLayoutManager` can read a saved list and falls back to the six defaults. There is currently no UI to edit,
+- `DeckLayoutManager` can read a saved list and falls back to the four defaults. There is currently no UI to edit,
   reorder, add, or persist tiles; `getTiles()` is the only call site.
 - Tile execution status is local Compose state and resets after 1.2 seconds.
 
@@ -80,7 +78,6 @@ sequenceDiagram
 | Tile does nothing | Not connected | Status banner / Toast "Not connected to daemon" |
 | Tile turns red | Daemon rejected the action | Message under the title; journal `Unknown or disallowed action` |
 | Volume command succeeds but nothing changes | Wrong default sink / muted device | `pactl info`, `wpctl status` |
-| Browser/terminal fails | No browser/terminal found | journal `No compatible … found` |
 | Lock fails | No logind session and no Wayland locker | journal `Could not lock desktop session` |
 
 ## Related

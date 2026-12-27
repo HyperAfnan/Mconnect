@@ -78,7 +78,51 @@ Singleton {
     property string pairingQrPayload: ""
     property string pairingToken: ""
     property int pairingExpiresAt: 0
+    property int pairingTimeoutSecs: 60
+    property double pairingClockMs: Date.now()
+    readonly property int pairingRemainingSecs: {
+        if (!isPairing || pairingExpiresAt <= 0) return 0;
+        return Math.max(0, pairingExpiresAt - Math.floor(pairingClockMs / 1000));
+    }
     property bool qrImageReady: false
+
+    Timer {
+        id: pairingCountdownTimer
+        interval: 1000
+        repeat: true
+        running: root.isPairing
+        onTriggered: {
+            root.pairingClockMs = Date.now();
+            if (root.pairingExpiresAt > 0 && root.pairingRemainingSecs <= 0) {
+                root.cancelPairing();
+            }
+        }
+    }
+
+    Timer {
+        id: pairingSuccessTimer
+        interval: 1500
+        repeat: false
+        onTriggered: {
+            if (root.isPairing) {
+                root.cancelPairing();
+            }
+        }
+    }
+
+    onIsPairingChanged: {
+        if (root.isPairing) {
+            root.pairingClockMs = Date.now();
+        } else {
+            pairingSuccessTimer.stop();
+        }
+    }
+
+    onConnectedChanged: {
+        if (root.connected && root.isPairing) {
+            pairingSuccessTimer.restart();
+        }
+    }
 
     readonly property string qrImagePath: runtimeDir.length > 0 ? (runtimeDir + "/mconnect-qr.png") : ""
     property var pendingRevokeQueue: []
@@ -171,7 +215,8 @@ Singleton {
                     root.pairingSession = parsed;
                     root.pairingQrPayload = parsed.qr_payload || "";
                     root.pairingToken = parsed.pairing_token || "";
-                    root.pairingExpiresAt = parsed.expires_at || 0;
+                    root.pairingExpiresAt = parsed.expires_at || (Math.floor(Date.now() / 1000) + root.pairingTimeoutSecs);
+                    root.pairingClockMs = Date.now();
                     root.isPairing = true;
                     root.qrImageReady = true;
                 }
@@ -401,6 +446,7 @@ Singleton {
             return;
         }
         const timeout = timeoutSeconds || 60;
+        root.pairingTimeoutSecs = timeout;
         root.qrImageReady = false;
         pairProc.run(["mconnect", "pair", "--timeout", timeout.toString(), "--qr-file", root.qrImagePath, "--json"]);
     }

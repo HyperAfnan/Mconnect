@@ -30,7 +30,7 @@ linux/mconnect/
     ├── runtime_state.rs  Atomic state publisher ($XDG_RUNTIME_DIR/mconnect-state.json, 0600)
     └── actions/
         ├── mod.rs           Allowlist dispatcher & command execution routing
-        ├── apps.rs          Application launch, session lock, terminal spawns
+        ├── apps.rs          Session lock (loginctl / Wayland lockers)
         ├── audio.rs         PipeWire / PulseAudio volume & mute (wpctl, pactl)
         ├── audio_router.rs  Auto-routing worker (Bluetooth > USB > 3.5mm jack)
         ├── camera.rs        TLS TCP video ingest (:8766) -> FFmpeg H.264 -> V4L2 (/dev/video10)
